@@ -1,0 +1,108 @@
+Luciano@DESKTOP-LKRTSQV UCRT64 ~/korean-skincare-dropshipping/packages/devops/docker
+$ docker compose -f docker-compose.max.yml up -d
+WARN[0000] C:\Users\Luciano\korean-skincare-dropshipping\packages\devops\docker\docker-compose.max.y
+ml: the attribute `version` is obsolete, it will be ignored, please remove it to avoid potential con
+fusion
+[+] Building 18.6s (44/107)
+ => [internal] load local bake definitions                                                     0.0s
+ => => reading from stdin 5.01kB                                                               0.0s
+ => [customer-storefront internal] load build definition from Dockerfile.customer-storefront   0.2s
+ => => transferring dockerfile: 2.58kB                                                         0.0s
+ => [worker-social internal] load build definition from Dockerfile.social-worker               0.7s
+ => => transferring dockerfile: 2.53kB                                                         0.0s
+ => [worker-supplier internal] load build definition from Dockerfile.worker                    0.7s
+ => => transferring dockerfile: 2.90kB                                                         0.0s
+ => [worker-inventory internal] load metadata for docker.io/library/node:20-slim               0.8s
+ => [worker-orders internal] load .dockerignore                                                0.2s
+ => => transferring context: 2B                                                                0.0s
+ => [worker-inventory builder  1/22] FROM docker.io/library/node:20-slim@sha256:2cf067cfed83d  0.2s
+ => => resolve docker.io/library/node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a  0.1s
+ => CACHED [worker-inventory builder  2/22] WORKDIR /app                                       0.1s
+ => CACHED [worker-inventory runner  5/16] RUN useradd --system --uid 1001 --gid 1001 --no-cr  0.0s
+ => CACHED [worker-inventory runner  4/16] RUN groupadd --system --gid 1001 nodejs             0.0s
+ => CACHED [worker-inventory runner  3/16] RUN apt-get update -y && apt-get install -y openss  0.0s
+ => [worker-inventory internal] load build context                                             8.8s
+ => => transferring context: 603.62kB                                                          7.9s
+ => [customer-storefront internal] load build context                                          8.8s
+ => => transferring context: 583.55kB                                                          8.0s
+ => CANCELED [worker-social builder  3/22] RUN apt-get update -y && apt-get install -y opens  13.8s
+ => [worker-social internal] load build context                                                8.4s
+ => => transferring context: 513.01kB                                                          7.8s
+ => CACHED [worker-analytics builder  3/22] RUN apt-get update -y && apt-get install -y opens  0.0s
+ => CACHED [customer-storefront builder  4/23] COPY package*.json ./                           0.0s
+ => CACHED [customer-storefront builder  5/23] COPY turbo.json ./                              0.0s
+ => CACHED [customer-storefront builder  6/23] COPY tsconfig.json ./                           0.0s
+ => CACHED [customer-storefront builder  7/23] COPY packages/customer-storefront/package*.jso  0.0s
+ => CACHED [customer-storefront builder  8/23] COPY packages/ui-components/package*.json ./pa  0.0s
+ => CACHED [customer-storefront builder  9/23] COPY packages/utils/package*.json ./packages/u  0.0s
+ => CACHED [customer-storefront builder 10/23] COPY packages/database/package*.json ./package  0.0s
+ => CACHED [customer-storefront builder 11/23] RUN npm install                                 0.0s
+ => CACHED [customer-storefront builder 12/23] COPY packages/customer-storefront/src ./packag  0.0s
+ => ERROR [customer-storefront builder 13/23] COPY packages/customer-storefront/tsconfig.json  0.0s
+ => ERROR [customer-storefront builder 14/23] COPY packages/customer-storefront/next.config.j  0.0s
+ => ERROR [customer-storefront builder 15/23] COPY packages/customer-storefront/tailwind.conf  0.0s
+ => ERROR [customer-storefront builder 16/23] COPY packages/customer-storefront/postcss.confi  0.0s
+ => [worker-supplier builder  4/22] COPY package*.json ./                                      2.6s
+ => CACHED [worker-social builder  4/22] COPY package*.json ./                                 0.0s
+ => CACHED [worker-social builder  5/22] COPY turbo.json ./                                    0.0s
+ => CACHED [worker-social builder  6/22] COPY tsconfig.json ./                                 0.0s
+ => CACHED [worker-social builder  7/22] COPY packages/social-worker/package*.json ./packages  0.0s
+ => CACHED [worker-social builder  8/22] COPY packages/database/package*.json ./packages/data  0.0s
+ => CACHED [worker-social builder  9/22] COPY packages/utils/package*.json ./packages/utils/   0.0s
+ => CACHED [worker-social builder 10/22] COPY packages/rate-limiter/package*.json ./packages/  0.0s
+ => CACHED [worker-social builder 11/22] RUN npm install                                       0.0s
+ => CACHED [worker-social builder 12/22] COPY packages/social-worker/src ./packages/social-wo  0.0s
+ => ERROR [worker-social builder 13/22] COPY packages/social-worker/tsconfig.json ./packages/  0.0s
+ => [worker-notifications builder  5/22] COPY turbo.json ./                                    1.6s
+ => CACHED [worker-inventory builder  4/22] COPY package*.json ./                              0.0s
+ => CACHED [worker-inventory builder  5/22] COPY turbo.json ./                                 0.0s
+ => [worker-analytics builder  6/22] COPY tsconfig.json ./                                     2.4s
+------
+ > [customer-storefront builder 13/23] COPY packages/customer-storefront/tsconfig.json ./packages/cu
+stomer-storefront/:
+------
+------
+ > [customer-storefront builder 14/23] COPY packages/customer-storefront/next.config.js ./packages/c
+ustomer-storefront/:
+------
+------
+ > [customer-storefront builder 15/23] COPY packages/customer-storefront/tailwind.config.ts ./packag
+es/customer-storefront/:
+------
+------
+ > [customer-storefront builder 16/23] COPY packages/customer-storefront/postcss.config.js ./package
+s/customer-storefront/:
+------
+------
+ > [worker-social builder 13/22] COPY packages/social-worker/tsconfig.json ./packages/social-worker/
+:
+------
+Dockerfile.customer-storefront:23
+
+--------------------
+
+  21 |     COPY packages/customer-storefront/next.config.js ./packages/customer-storefront/
+
+  22 |     COPY packages/customer-storefront/tailwind.config.ts ./packages/customer-storefront/
+
+  23 | >>> COPY packages/customer-storefront/postcss.config.js ./packages/customer-storefront/
+
+  24 |     COPY packages/ui-components/src ./packages/ui-components/src
+
+  25 |     COPY packages/ui-components/tsconfig.json ./packages/ui-components/
+
+--------------------
+
+target customer-storefront: failed to solve: failed to compute cache key: failed to calculate checks
+um of ref wt6fetzlqq1rk6l5ca8oumnw7::ksrpakg8tot31u99d9cppq7p6: "/packages/customer-storefront/postc
+ss.config.js": not found
+
+
+
+View build details: docker-desktop://dashboard/build/default/default/qh49joj1nelmswss1y5hcsz48
+
+
+What's next:
+    Debug this Compose error with Gordon → docker ai "help me fix this compose error"
+
+Luciano@DESKTOP-LKRTSQV UCRT64 ~/korean-skincare-dropshipping/packages/devops/docker

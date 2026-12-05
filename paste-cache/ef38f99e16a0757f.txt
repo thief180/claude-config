@@ -1,0 +1,37 @@
+
+1. El Stack Profesional (Estándar de Industria)
+
+Elige tecnologías con tipado fuerte y documentación masiva para que los agentes cometan el mínimo de errores:
+• IDE + Agente: VS Code o Cursor con la extensión oficial de Claude Code + terminal integrada.
+• Frontend / Fullstack: Next.js (App Router) + TypeScript (modo estricto) + Tailwind CSS + shadcn/ui.
+• Backend / Base de datos: Supabase (PostgreSQL + Auth + Storage) o Prisma / Drizzle ORM.
+• Testing y Calidad: Playwright (pruebas E2E en navegador real), Vitest (unit tests) y ESLint + Prettier.
+• Control de Versiones y Despliegue: GitHub (con ramas protegidas y PRs) + Vercel o Docker.
+
+2. Herramientas Avanzadas (MCP, Hooks y Reglas)
+
+Un Senior no confía en que la IA "se acuerde" de hacer las cosas bien; automatiza los controles:
+1. Archivo CLAUDE.md en la raíz: Define tu arquitectura (ej. Clean Architecture o Feature-Sliced Design), convenciones de nombres, manejo de errores y comandos de test.
+2. Servidores MCP esenciales:
+    • GitHub MCP: Para que Claude cree ramas, revise diffs y redacte Pull Requests.
+    • Supabase / Postgres MCP: Para inspeccionar esquemas reales y ejecutar migraciones seguras.
+    • Playwright MCP: Para que el agente abra tu app en un navegador, haga clic, revise la consola y verifique visualmente que no rompió el diseño.
+    • Context7 MCP: Para que consulte la documentación oficial más reciente de cualquier librería antes de escribir código.
+3. Hooks (Automatización determinista): Configura un hook PostToolUse en .claude/settings.json que ejecute automáticamente npx tsc --noEmit (verificación de tipos) y el linter cada vez que Claude edite un archivo. Si hay un error de compilación, Claude lo ve al instante y lo corrige antes de avanzar.
+
+3. Cómo Dividir el Trabajo (Orquestación de Subagentes)
+
+En lugar de un solo chat gigante que se llena de basura y pierde contexto, divide el proyecto en 4 fases con subagentes aislados (usando Git Worktrees si quieres que trabajen en paralelo sin pisarse archivos):
+
+Rol / Subagente    Modelo Recomendado    Responsabilidad Exclusiva
+1. Arquitecto (Plan Mode)    Claude Opus    Diseña el esquema de base de datos, contratos de API (Zod/TypeScript) y divide el proyecto en tickets pequeños (docs/plan.md). No escribe código de app.
+2. Backend & DB Agent    Claude Sonnet    Implementa migraciones, políticas de seguridad (RLS), endpoints y lógica de negocio siguiendo estrictamente los contratos del Arquitecto.
+3. Frontend & UI Agent    Claude Sonnet    Construye componentes modulares, manejo de estados y consume las APIs tipadas. Usa una Skill de diseño UI para evitar interfaces genéricas.
+4. QA & Security Reviewer    Claude Opus / Sonnet    Audita vulnerabilidades (inyecciones, permisos expuestos), corre Playwright contra localhost y valida que todos los tests pasen antes de hacer commit.
+
+
+4. Tu Flujo de Trabajo Diario como "Tech Lead"
+
+1. Especifica antes de ejecutar: Nunca pidas "hazme un módulo de pagos". Pide al Arquitecto en Plan Mode que redacte la especificación técnica, revísala con tu criterio técnico y apruébala.
+2. Commits atómicos: Exige que cada subagente termine una tarea pequeña, pase los tests y haga commit en una rama (feat/auth, feat/dashboard).
+3. Usa /clear entre tareas: Mantén la ventana de contexto limpia. Cuando termines una funcionalidad, limpia el historial; todo el conocimiento importante debe quedar guardado en el código, en CLAUDE.md o en tus archivos de documentación, nunca atrapado en un chat viejo.

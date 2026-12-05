@@ -1,0 +1,221 @@
+import { Router, Request, Response } from 'express';
+import { z } from 'zod';
+import { queries } from '../db.js';
+import { generateImage, saveImageRecord as saveHfImageRecord, IMAGE_MODELS, ImageModel, getModelInfo as getHfModelInfo } from '../hf-images.js';
+import { generateImageRunComfy, saveImageRecord as saveRunComfyRecord, RUNCOMFY_MODELS, RunComfyModelKey, checkRunComfyAvailable, getModelInfo as getRunComfyModelInfo, getAllModels as getAllRunComfyModels } from '../runcomfy-images.js';
+import { requireAuth } from './auth.js';
+
+export const imagesRouter = Router();
+
+imagesRouter.use(requireAuth);
+
+// Check if RunComfy is available on startup
+let runComfyAvailable = false;
+checkRunComfyAvailable().then(available => {
+  runComfyAvailable = available;
+  console.log(`[Images] RunComfy disponible: ${available}`);
+}).catch(() => {
+  runComfyAvailable = false;
+});
+
+const generateSchema = z.object({
+  prompt: z.string().min(1).max(2000),
+  model: z.string().default('flux-2-klein-9b'), // Default to RunComfy FLUX 2 Klein 9B
+  width: z.number().int().min(256).max(2048).default(1024),
+  height: z.number().int().min(256).max(2048).default(1024),
+  sessionId: z.string().uuid().optional(),
+  provider: z.enum(['auto', 'runcomfy', 'pollinations', 'huggingface']).default('auto'),
+});
+
+const listQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+async function generateWithProvider(
+  prompt: string,
+  model: string,
+  options: { width: number; height: number },
+  provider: 'auto' | 'runcomfy' | 'pollinations' | 'huggingface'
+): Promise<{ url: string; width: number; height: number; model: string; prompt: string; provider: string }> {
+
+  // RunComfy models (preferred when available)
+  const runComfyModels = Object.keys(RUNCOMFY_MODELS);
+  const isRunComfyModel = runComfyModels.includes(model);
+
+  // HF/Pollinations models
+  const hfModels = Object.keys(IMAGE_MODELS);
+  const isHfModel = hfModels.includes(model);
+
+  // Determine provider order based on 'provider' param and availability
+  const providers: Array<'runcomfy' | 'pollinations' | 'huggingface'> = [];
+
+  if (provider === 'runcomfy' || (provider === 'auto' && runComfyAvailable && isRunComfyModel)) {
+    providers.push('runcomfy');
+  }
+  if (provider === 'pollinations' || (provider === 'auto' && (isRunComfyModel || isHfModel))) {
+    providers.push('pollinations');
+  }
+  if (provider === 'huggingface' || (provider === 'auto' && isHfModel)) {
+    providers.push('huggingface');
+  }
+
+  // If no specific model match, default order: runcomfy > pollinations > huggingface
+  if (providers.length === 0) {
+    if (runComfyAvailable) providers.push('runcomfy');
+    providers.push('pollinations');
+    const hfToken = process.env.HF_TOKEN;
+    if (hfToken) providers.push('huggingface');
+  }
+
+  let lastError: Error | null = null;
+
+  for (const prov of providers) {
+    try {
+      console.log(`[Images] Intentando con proveedor: ${prov}, modelo: ${model}`);
+
+      if (prov === 'runcomfy' && runComfyAvailable) {
+        // Use RunComfy model or default
+        const runComfyModel = isRunComfyModel ? model as RunComfyModelKey : 'flux-2-klein-9b';
+        const result = await generateImageRunComfy(prompt, runComfyModel, options);
+        if (result) return { ...result, provider: 'runcomfy' };
+      }
+
+      if (prov === 'pollinations') {
+        // Use Pollinations with model mapping
+        const { tryPollinations } = await import('../hf-images.js');
+        const hfModel = isHfModel ? model as ImageModel : 'flux-schnell';
+        const result = await tryPollinations(prompt, hfModel, options);
+        if (result) return { ...result, provider: 'pollinations' };
+      }
+
+      if (prov === 'huggingface') {
+        const { tryHuggingFace } = await import('../hf-images.js');
+        const hfToken = process.env.HF_TOKEN;
+        if (hfToken) {
+          const hfModel = isHfModel ? model as ImageModel : 'flux-schnell';
+          const result = await tryHuggingFace(prompt, hfModel, options);
+          if (result) return { ...result, provider: 'huggingface' };
+        }
+      }
+    } catch (e: any) {
+      console.error(`[Images] Error con ${prov}:`, e.message);
+      lastError = e;
+      continue;
+    }
+  }
+
+  throw lastError || new Error('Todos los proveedores de imágenes fallaron');
+}
+
+imagesRouter.post('/generate', async (req: Request, res: Response) => {
+  let data;
+  try {
+    data = generateSchema.parse(req.body);
+  } catch (e: any) {
+    console.error('[Images] Validation error:', e);
+    return res.status(400).json({ error: 'Parámetros inválidos', details: e.issues });
+  }
+
+  try {
+    const result = await generateWithProvider(data.prompt, data.model, {
+      width: data.width,
+      height: data.height,
+    }, data.provider);
+
+    // Save record with appropriate function based on provider
+    if (result.provider === 'runcomfy') {
+      await saveRunComfyRecord(
+        req.userId!,
+        data.sessionId || null,
+        data.prompt,
+        data.model,
+        result.url,
+        result.width,
+        result.height
+      );
+    } else {
+      await saveHfImageRecord(
+        req.userId!,
+        data.sessionId || null,
+        data.prompt,
+        data.model as ImageModel,
+        result.url,
+        result.width,
+        result.height
+      );
+    }
+
+    // Get model info
+    let modelInfo;
+    if (result.provider === 'runcomfy') {
+      modelInfo = getRunComfyModelInfo(data.model as RunComfyModelKey);
+    } else {
+      modelInfo = getHfModelInfo(data.model as ImageModel);
+    }
+
+    res.json({
+      image: {
+        ...result,
+        modelInfo
+      }
+    });
+  } catch (e: any) {
+    console.error('[Images] Error generando:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+imagesRouter.get('/my-images', (req: Request, res: Response) => {
+  const { limit, offset } = listQuerySchema.parse(req.query);
+  const images = queries.getUserImages.all(req.userId!);
+  res.json({ images: images.slice(offset, offset + limit) });
+});
+
+imagesRouter.get('/session/:sessionId', (req: Request, res: Response) => {
+  const session = queries.getSession.get(req.params.sessionId, req.userId!);
+  if (!session) return res.status(404).json({ error: 'Sesión no encontrada' });
+
+  const images = queries.getSessionImages.all(req.params.sessionId);
+  res.json({ images });
+});
+
+imagesRouter.get('/models', (_req: Request, res: Response) => {
+  // Combine RunComfy models (if available) with HF/Pollinations models
+  const models: any[] = [];
+
+  // Add RunComfy models first (higher quality)
+  if (runComfyAvailable) {
+    const runComfyModels = getAllRunComfyModels();
+    models.push(...runComfyModels.map(m => ({
+      id: Object.keys(RUNCOMFY_MODELS).find(k => RUNCOMFY_MODELS[k].id === m.id),
+      modelId: m.id,
+      name: m.name,
+      description: m.description,
+      speed: m.speed,
+      quality: m.quality,
+      provider: 'runcomfy',
+      type: m.type,
+    })));
+  }
+
+  // Add HF/Pollinations models
+  const hfModels = Object.entries(IMAGE_MODELS).map(([key, value]) => ({
+    id: key,
+    modelId: value,
+    ...getHfModelInfo(key as ImageModel),
+    provider: 'pollinations',
+    type: 'text-to-image',
+  }));
+  models.push(...hfModels);
+
+  res.json({ models, runComfyAvailable });
+});
+
+imagesRouter.get('/runcomfy/status', (_req: Request, res: Response) => {
+  res.json({
+    available: runComfyAvailable,
+    tokenConfigured: !!process.env.RUNCOMFY_TOKEN,
+    cliPath: process.env.RUNCOMFY_CLI_PATH || 'runcomfy (global)'
+  });
+});

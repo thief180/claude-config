@@ -1,0 +1,313 @@
+"""
+Perfume Database Profiler - Core fragrance data model and profiling engine.
+
+Manages olfactory families, note pyramids, seasonal mapping, occasions,
+price tiers, and brand positioning for perfume content generation.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, Field, field_validator
+from typing_extensions import Self
+
+
+class OlfactoryFamily(str, Enum):
+    """Standard olfactory classification families."""
+    FLORAL = "floral"
+    ORIENTAL_AMBER = "oriental_amber"
+    WOODY = "woody"
+    FRESH = "fresh"
+    GOURMAND = "gourmand"
+    CHYPRE = "chypre"
+    FOUGERE = "fougere"
+
+
+class NotePosition(str, Enum):
+    """Perfume note pyramid positions."""
+    TOP = "top"
+    HEART = "heart"
+    BASE = "base"
+
+
+class Season(str, Enum):
+    """Seasonal mappings for fragrance recommendations."""
+    SPRING = "spring"
+    SUMMER = "summer"
+    AUTUMN = "autumn"
+    WINTER = "winter"
+
+
+class Occasion(str, Enum):
+    """Usage occasion tags."""
+    DAILY_WEAR = "daily_wear"
+    OFFICE = "office"
+    DATE_NIGHT = "date_night"
+    FORMAL_EVENT = "formal_event"
+    GYM = "gym"
+    BEACH = "beach"
+    WEDDING = "wedding"
+    TRAVEL = "travel"
+    LAYERING = "layering"
+
+
+class PriceTier(str, Enum):
+    """Price positioning tiers."""
+    ACCESSIBLE = "accessible"      # <$50
+    MID_RANGE = "mid_range"        # $50-$150
+    PREMIUM = "premium"            # $150-$300
+    LUXURY = "luxury"              # $300-$600
+    ULTRA_LUXURY = "ultra_luxury"  # $600+
+
+
+class Concentration(str, Enum):
+    """Fragrance concentration types."""
+    PARFUM = "parfum"           # 20-30%
+    EAU_DE_PARFUM = "eau_de_parfum"     # 15-20%
+    EAU_DE_TOILETTE = "eau_de_toilette" # 5-15%
+    EAU_DE_COLOGNE = "eau_de_cologne"   # 2-4%
+    EAU_FRAICHE = "eau_fraiche"         # 1-3%
+
+
+class FragranceNote(BaseModel):
+    """Individual fragrance note with position and intensity."""
+    name: str = Field(..., min_length=1, max_length=100)
+    position: NotePosition
+    intensity: int = Field(..., ge=1, le=10, description="Intensity 1-10")
+    description: str | None = Field(None, max_length=500)
+    synonyms: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, v: str) -> str:
+        return v.strip().title()
+
+
+class FragranceProfile(BaseModel):
+    """Complete fragrance profile with all metadata for content generation."""
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    name: str = Field(..., min_length=1, max_length=200)
+    brand: str = Field(..., min_length=1, max_length=100)
+    concentration: Concentration
+    olfactory_family: OlfactoryFamily
+    sub_families: list[OlfactoryFamily] = Field(default_factory=list)
+    notes: list[FragranceNote] = Field(default_factory=list, min_length=1)
+    seasons: list[Season] = Field(default_factory=list, min_length=1)
+    occasions: list[Occasion] = Field(default_factory=list, min_length=1)
+    price_tier: PriceTier
+    price_usd: float = Field(..., gt=0)
+    launch_year: int | None = Field(None, ge=1900, le=2100)
+    perfumer: str | None = Field(None, max_length=200)
+    description: str = Field(..., min_length=10, max_length=2000)
+    marketing_angles: list[str] = Field(default_factory=list)
+    key_selling_points: list[str] = Field(default_factory=list)
+    target_audience: dict[str, Any] = Field(default_factory=dict)
+    longevity_hours: int | None = Field(None, ge=1, le=24)
+    sillage_rating: int | None = Field(None, ge=1, le=10)
+    versatility_score: int | None = Field(None, ge=1, le=10)
+    complementary_fragrances: list[str] = Field(default_factory=list)
+    image_urls: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+    @field_validator("name", "brand")
+    @classmethod
+    def normalize_text(cls, v: str) -> str:
+        return v.strip()
+
+    def get_notes_by_position(self, position: NotePosition) -> list[FragranceNote]:
+        """Get notes filtered by pyramid position."""
+        return [n for n in self.notes if n.position == position]
+
+    def get_top_notes(self) -> list[str]:
+        return [n.name for n in self.get_notes_by_position(NotePosition.TOP)]
+
+    def get_heart_notes(self) -> list[str]:
+        return [n.name for n in self.get_notes_by_position(NotePosition.HEART)]
+
+    def get_base_notes(self) -> list[str]:
+        return [n.name for n in self.get_notes_by_position(NotePosition.BASE)]
+
+    def get_note_pyramid_text(self) -> str:
+        """Format note pyramid for content generation."""
+        top = ", ".join(self.get_top_notes()[:5])
+        heart = ", ".join(self.get_heart_notes()[:5])
+        base = ", ".join(self.get_base_notes()[:5])
+        return f"Top: {top} | Heart: {heart} | Base: {base}"
+
+    def get_seasonal_tags(self) -> list[str]:
+        return [s.value for s in self.seasons]
+
+    def get_occasion_tags(self) -> list[str]:
+        return [o.value for o in self.occasions]
+
+    def to_content_context(self) -> dict[str, Any]:
+        """Export as context dict for template rendering."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "brand": self.brand,
+            "concentration": self.concentration.value,
+            "family": self.olfactory_family.value,
+            "sub_families": [f.value for f in self.sub_families],
+            "note_pyramid": self.get_note_pyramid_text(),
+            "top_notes": self.get_top_notes(),
+            "heart_notes": self.get_heart_notes(),
+            "base_notes": self.get_base_notes(),
+            "seasons": self.get_seasonal_tags(),
+            "occasions": self.get_occasion_tags(),
+            "price_tier": self.price_tier.value,
+            "price_usd": self.price_usd,
+            "launch_year": self.launch_year,
+            "perfumer": self.perfumer,
+            "description": self.description,
+            "marketing_angles": self.marketing_angles,
+            "key_selling_points": self.key_selling_points,
+            "target_audience": self.target_audience,
+            "longevity_hours": self.longevity_hours,
+            "sillage_rating": self.sillage_rating,
+            "versatility_score": self.versatility_score,
+        }
+
+
+class FragranceDatabase:
+    """In-memory fragrance database with search and filtering capabilities."""
+
+    def __init__(self, data_path: Path | None = None):
+        self._fragrances: dict[str, FragranceProfile] = {}
+        self._by_brand: dict[str, list[str]] = {}
+        self._by_family: dict[OlfactoryFamily, list[str]] = {}
+        self._by_season: dict[Season, list[str]] = {}
+        self._by_occasion: dict[Occasion, list[str]] = {}
+        self._by_price_tier: dict[PriceTier, list[str]] = {}
+        if data_path:
+            self.load_from_json(data_path)
+
+    def add(self, fragrance: FragranceProfile) -> None:
+        """Add fragrance to database and update indices."""
+        self._fragrances[fragrance.id] = fragrance
+        self._index_fragrance(fragrance)
+
+    def _index_fragrance(self, f: FragranceProfile) -> None:
+        self._by_brand.setdefault(f.brand.lower(), []).append(f.id)
+        self._by_family.setdefault(f.olfactory_family, []).append(f.id)
+        for sf in f.sub_families:
+            self._by_family.setdefault(sf, []).append(f.id)
+        for s in f.seasons:
+            self._by_season.setdefault(s, []).append(f.id)
+        for o in f.occasions:
+            self._by_occasion.setdefault(o, []).append(f.id)
+        self._by_price_tier.setdefault(f.price_tier, []).append(f.id)
+
+    def get(self, fragrance_id: str) -> FragranceProfile | None:
+        return self._fragrances.get(fragrance_id)
+
+    def get_by_name(self, name: str, brand: str | None = None) -> FragranceProfile | None:
+        for f in self._fragrances.values():
+            if f.name.lower() == name.lower():
+                if brand is None or f.brand.lower() == brand.lower():
+                    return f
+        return None
+
+    def search(
+        self,
+        *,
+        brand: str | None = None,
+        family: OlfactoryFamily | None = None,
+        season: Season | None = None,
+        occasion: Occasion | None = None,
+        price_tier: PriceTier | None = None,
+        concentration: Concentration | None = None,
+        min_price: float | None = None,
+        max_price: float | None = None,
+        notes_contain: list[str] | None = None,
+    ) -> list[FragranceProfile]:
+        """Multi-filter search with AND logic."""
+        candidates = set(self._fragrances.keys())
+
+        if brand:
+            candidates &= set(self._by_brand.get(brand.lower(), []))
+        if family:
+            candidates &= set(self._by_family.get(family, []))
+        if season:
+            candidates &= set(self._by_season.get(season, []))
+        if occasion:
+            candidates &= set(self._by_occasion.get(occasion, []))
+        if price_tier:
+            candidates &= set(self._by_price_tier.get(price_tier, []))
+        if concentration:
+            candidates = {fid for fid in candidates if self._fragrances[fid].concentration == concentration}
+        if min_price is not None:
+            candidates = {fid for fid in candidates if self._fragrances[fid].price_usd >= min_price}
+        if max_price is not None:
+            candidates = {fid for fid in candidates if self._fragrances[fid].price_usd <= max_price}
+        if notes_contain:
+            for note in notes_contain:
+                candidates = {
+                    fid for fid in candidates
+                    if any(note.lower() in n.name.lower() for n in self._fragrances[fid].notes)
+                }
+
+        return [self._fragrances[fid] for fid in candidates]
+
+    def get_seasonal_recommendations(self, season: Season, limit: int = 10) -> list[FragranceProfile]:
+        """Get top fragrances for a season, sorted by versatility."""
+        results = self.search(season=season)
+        results.sort(key=lambda f: f.versatility_score or 0, reverse=True)
+        return results[:limit]
+
+    def get_occasion_recommendations(self, occasion: Occasion, limit: int = 10) -> list[FragranceProfile]:
+        """Get top fragrances for an occasion."""
+        results = self.search(occasion=occasion)
+        results.sort(key=lambda f: f.versatility_score or 0, reverse=True)
+        return results[:limit]
+
+    def load_from_json(self, path: Path) -> None:
+        """Load fragrance database from JSON file."""
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        for item in data.get("fragrances", []):
+            profile = FragranceProfile(**item)
+            self.add(profile)
+
+    def export_to_json(self, path: Path) -> None:
+        """Export database to JSON file."""
+        data = {
+            "version": "1.0",
+            "exported_at": datetime.utcnow().isoformat(),
+            "count": len(self._fragrances),
+            "fragrances": [f.model_dump(mode="json") for f in self._fragrances.values()],
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+    def __len__(self) -> int:
+        return len(self._fragrances)
+
+    def __iter__(self):
+        return iter(self._fragrances.values())
+
+
+# Global database instance
+_database: FragranceDatabase | None = None
+
+
+def get_database(data_path: Path | None = None) -> FragranceDatabase:
+    """Get or create global fragrance database."""
+    global _database
+    if _database is None:
+        _database = FragranceDatabase(data_path)
+    return _database
+
+
+def reset_database() -> None:
+    """Reset global database (for testing)."""
+    global _database
+    _database = None

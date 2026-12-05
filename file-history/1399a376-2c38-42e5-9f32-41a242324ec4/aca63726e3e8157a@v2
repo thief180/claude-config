@@ -1,0 +1,462 @@
+# Test Plan — NetShield
+
+**Version:** 1.0  
+**Date:** 2026-11-25  
+**Status:** Active  
+**Scope:** MVP → v1.0 → v1.5 → v2.0
+
+---
+
+## Testing Strategy Overview
+
+### Test Pyramid
+
+```
+                    ┌─────────────┐
+                    │   E2E       │  ← Few, slow, expensive (10%)
+                    │  (Integration│     Real deployments, red team,
+                    │   + Red Team)│     chaos, compliance
+                    ├─────────────┤
+                    │  INTEGRATION│  ← Some, moderate (20%)
+                    │  (Component  │     Engine↔Controller, Agent↔Controller,
+                    │   Interaction)│    WiFi↔Engine, Dashboard↔API
+                    ├─────────────┤
+                    │   UNIT      │  ← Many, fast, cheap (70%)
+                    │  (Functions, │     Parsers, rules, eBPF programs,
+                    │   Classes)  │     policy eval, crypto
+                    └─────────────┘
+```
+
+### Coverage Targets
+
+| Nivel | Target | Métrica | Tooling |
+|-------|--------|---------|---------|
+| **Unit** | ≥90% | Line coverage | `cargo tarpaulin`, `go test -cover` |
+| **Integration** | ≥80% | Critical paths | `cargo test --test integration`, `go test -tags=integration` |
+| **E2E** | 100% critical flows | Scenario coverage | Custom framework, red team exercises |
+| **Fuzzing** | Continuous | Corpus coverage, crashes | `cargo-fuzz`, `go-fuzz` |
+| **Performance** | Baseline + regression | p50/p95/p99, throughput | `criterion`, `go benchmark`, MoonGen |
+
+---
+
+## Unit Testing
+
+### Engine (Rust)
+
+| Módulo | Qué Testear | Framework | Ejemplos |
+|--------|-------------|-----------|----------|
+| **Parsers** | Cada protocolo: Ethernet, IP, TCP, UDP, DNS, HTTP, TLS, DHCP, ARP, NDP, mDNS | `cargo test` + `proptest` | `test_tcp_parser_handles_fragments`, `test_dns_parser_truncated` |
+| **Rule Engine** | Sigma compilation, DSL evaluation, hot-reload, versioning | `cargo test` | `test_sigma_rule_compiles`, `test_dsl_eval_arp_spoof` |
+| **AF_XDP** | Ring setup, packet copy, zero-copy path, XSK map | `cargo test` + `criterion` | `test_xsk_ring_full`, `benchmark_packet_processing` |
+| **Response Actions** | Drop, reset, quarantine logic (observational by default) | `cargo test` | `test_drop_action_requires_policy`, `test_quarantine_vlan` |
+| **Telemetry** | OTel export format, field minimization, structured JSON | `cargo test` | `test_otel_metrics_format`, `test_sensitive_field_redaction` |
+
+### Agent (Go)
+
+| Módulo | Qué Testear | Framework | Ejemplos |
+|--------|-------------|-----------|----------|
+| **eBPF Manager** | Program load/unload, map ops, CO-RE relocation, BTF parsing | `go test` | `TestLoadXDPProgram`, `TestMapUpdateBatch` |
+| **Telemetry Collector** | OTel batching, compression, retry/backoff, sampling | `go test` | `TestBatchExport`, `TestRetryOnTransientError` |
+| **Local Detection** | Rule eval, baseliner EWMA, anomaly scoring | `go test` | `TestBaselinerEWMA`, `TestAnomalyThreshold` |
+| **Canary Tokens** | File/cred/port/honey-service deployment, access detection | `go test` | `TestCanaryFileTrigger`, `TestHoneySSHPort` |
+
+### Controller (Go)
+
+| Módulo | Qué Testear | Framework | Ejemplos |
+|--------|-------------|-----------|----------|
+| **API Handlers** | gRPC/REST endpoints, authZ, validation, pagination | `go test` + `httptest` | `TestCreatePolicy`, `TestListAlertsPagination` |
+| **Policy Engine (OPA)** | Rego policies: RBAC, enrollment, API access, degraded mode | `go test` + `opa test` | `TestRBACAdminMFA`, `TestAgentEnrollmentAttestation` |
+| **Config Manager** | Versioning, drift detection, signed config, rollback | `go test` | `TestConfigVersionIncrement`, `TestDriftDetection` |
+| **Audit Log** | Hash chain, WORM write, verification CLI, anchoring | `go test` | `TestHashChainIntegrity`, `TestAuditVerification` |
+
+### Dashboard (TypeScript/React)
+
+| Módulo | Qué Testear | Framework | Ejemplos |
+|--------|-------------|-----------|----------|
+| **Components** | Rendering, props, accessibility (axe-core), interactions | `vitest` + `testing-library` + `axe-core` | `render(AlertTimeline)`, `testKeyboardNavigation` |
+| **Hooks** | `useWebSocket`, `useQuery`, `useAuth`, `useTheme` | `vitest` | `testWebSocketReconnect`, `testAuthTokenRefresh` |
+| **API Client** | Request/response types, error handling, retry | `vitest` + `msw` | `testApiClientHandles401`, `testHuntQueryBuilder` |
+
+---
+
+## Integration Testing
+
+### Critical Integration Flows
+
+| Flow | Components | Test Scenario | Validation |
+|------|------------|---------------|------------|
+| **Agent Enrollment** | Agent → SPIRE → Controller | Fresh agent, valid TPM attestation → SVID issued → config pulled | mTLS handshake, config version matches, telemetry flows |
+| **Agent Enrollment (Rejected)** | Agent → SPIRE → Controller | Invalid attestation (bad PCR, wrong binary hash) → rejected | Audit log entry, agent enters recovery mode |
+| **Policy Deploy** | Dashboard → Controller → Agent | Analyst creates policy → Controller signs → Agent pulls → rule active | Rule eval on test packet, alert generated |
+| **Detection → Alert** | Engine → Controller → Dashboard | PCAP replay → rule match → alert → WebSocket push → UI update | End-to-end latency <1s, alert fields correct |
+| **Response Action** | Dashboard → Controller → Agent → Engine | Analyst approves quarantine → Controller sends → Agent executes → VLAN change | Packet drop verified, audit log, rollback works |
+| **Degraded Mode** | Agent/Engine → (no Controller) | Kill controller → wait threshold → cached rules active → local alerts | Cached rule match, no disruptive actions, queue alerts |
+| **HA Failover** | Controller (3-node) → etcd | Kill leader → new leader elected → agents reconnect → no data loss | Failover <30s, agent reconnect <10s, config consistent |
+| **OTA Update** | Controller → Agent | Signed update pushed → Agent verifies → applies → rollback on health fail | Signature verified, rollback <5min, version incremented |
+
+### Test Environment
+
+```yaml
+# docker-compose.integration.yml
+services:
+  spire-server:
+    image: ghcr.io/spiffe/spire-server:1.8
+    # ... config
+  
+  controller:
+    build: ./controller
+    environment:
+      - SPIRE_SOCKET=/run/spire/sockets/agent.sock
+      - ETCD_ENDPOINTS=etcd:2379
+    depends_on: [spire-server, etcd, postgres, kafka]
+  
+  agent:
+    build: ./agent
+    privileged: true  # for eBPF
+    cap_add: [SYS_ADMIN, BPF, PERFMON]
+    volumes:
+      - /sys/fs/bpf:/sys/fs/bpf
+      - /lib/modules:/lib/modules:ro
+    environment:
+      - CONTROLLER_ADDR=controller:50051
+    depends_on: [controller]
+  
+  engine:
+    build: ./engine
+    privileged: true
+    cap_add: [SYS_ADMIN, BPF, NET_ADMIN]
+    devices:
+      - /dev/net/tun
+    environment:
+      - CONTROLLER_ADDR=controller:50051
+    depends_on: [controller]
+  
+  # Test runner
+  integration-tests:
+    build: ./tests/integration
+    depends_on: [controller, agent, engine]
+    command: ["go", "test", "-v", "-tags=integration", "./..."]
+```
+
+---
+
+## E2E / Red Team Testing
+
+### Red Team Scenarios (Prioritized by MITRE ATT&CK)
+
+| Escenario | Técnicas | Objetivo | Validación |
+|-----------|----------|----------|------------|
+| **R01: Network Recon** | T1046, T1069.002 | Escaneo de puertos, enumeración SMB | Engine detecta scan (threshold), alerta generada |
+| **R02: Credential Access** | T1003.001, T1555 | Mimikatz, LSASS dump, browser creds | Agent eBPF + canary detectan acceso, bloquean |
+| **R03: Lateral Movement** | T1021.002, T1021.004 | PsExec, WMI, SMB admin shares, Pass-the-Hash | Agent detecta ejecución remota, canary SMB alerta |
+| **R04: C2 Communication** | T1071.001, T1573.002 | Cobalt Strike/Sliver beacon, DNS tunneling | Engine JA3 + DNS entropy detecta, threat intel enrich |
+| **R05: WiFi Attack** | T1203, T1557.002 | Evil twin, KRACK, PMKID, deauth flood | WiFi module detecta rogue AP, channel analysis |
+| **R06: Persistence** | T1505.003, T1543.003 | Web shell, service creation, scheduled task | Agent syscall monitor + canary detectan |
+| **R07: Defense Evasion** | T1562.001, T1070.004 | Desactivar agente, borrar logs, timestomp | Anti-tampering alerta, audit log inmutable |
+| **R08: Data Exfiltration** | T1041, T1567.002 | Archivos grandes, DNS exfil, cloud storage | Engine egress anomaly + baseliner alerta |
+
+### Red Team Execution
+
+```markdown
+## Red Team Runbook (Weekly)
+
+### Setup (Automated)
+1. Deploy lab environment (Terraform): 3 endpoints (Linux/Win/macOS), 1 edge, controller
+2. Seed with baseline traffic (PCAP replay: normal + noise)
+3. Deploy canaries (files, creds, honey services)
+4. Start recording: PCAP (full), audit logs, agent telemetry
+
+### Execution (Manual + Automated)
+- **Day 1-2**: Automated scenarios (R01, R04, R08) via Atomic Red Team / CALDERA
+- **Day 3-4**: Manual scenarios (R02, R03, R05, R06, R07) by red teamer
+- **Day 5**: Analysis: detection rate, time-to-detect, FP/FN, gaps
+
+### Metrics Captured
+| Métrica | Target MVP | Target v1.0 |
+|---------|------------|-------------|
+| Detection Rate (prioritized techniques) | ≥80% | ≥95% |
+| Time-to-Detect (p50) | <5 min | <1 min |
+| False Positive Rate | <0.1%/type | <0.05%/type |
+| Coverage (MITRE ATT&CK v16) | 25/100 techniques | 60/100 techniques |
+
+### Reporting
+- Weekly Red Team Report → Detection Engineering backlog
+- Quarterly ATT&CK Coverage Map update
+- Annual Red Team Exercise (external)
+```
+
+---
+
+## Fuzzing Strategy
+
+### Targets
+
+| Componente | Fuzzer | Corpus | Duración | Sanitizers |
+|------------|--------|--------|----------|------------|
+| **Parsers (Rust)** | `cargo-fuzz` (libFuzzer) | PCAPs reales + generados | Continuous (CI nightly) | ASAN, MSAN |
+| **DNS Parser** | `cargo-fuzz` | DNS packets (valid/malformed) | Continuous | ASAN |
+| **HTTP Parser** | `cargo-fuzz` | HTTP requests/responses | Continuous | ASAN |
+| **TLS Parser** | `cargo-fuzz` | Client Hello variations | Continuous | ASAN |
+| **eBPF Programs** | `go-fuzz` | Map operations, helpers | Weekly | ASAN |
+| **Rule Engine (DSL)** | `cargo-fuzz` | DSL expressions | Continuous | ASAN |
+| **Protobuf (gRPC)** | `go-fuzz` | Serialized messages | Weekly | ASAN |
+| **Config Parser** | `cargo-fuzz` / `go-fuzz` | YAML/JSON configs | Weekly | ASAN |
+
+### Fuzzing CI Integration
+
+```yaml
+# .github/workflows/fuzz.yml
+name: Fuzzing
+on:
+  schedule:
+    - cron: '0 2 * * *'  # Nightly
+  workflow_dispatch:
+
+jobs:
+  fuzz-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust + cargo-fuzz
+        run: |
+          rustup toolchain install nightly
+          rustup component add llvm-tools-preview --toolchain nightly
+          cargo +nightly install cargo-fuzz
+      - name: Run fuzzers (24h)
+        run: |
+          cd engine
+          cargo +nightly fuzz run parse_dns -- -max_total_time=86400
+          cargo +nightly fuzz run parse_http -- -max_total_time=86400
+          cargo +nightly fuzz run parse_tls -- -max_total_time=86400
+  
+  fuzz-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Go + go-fuzz
+        run: go install github.com/dvyukov/go-fuzz@latest
+      - name: Run fuzzers (24h)
+        run: |
+          cd agent
+          go-fuzz-build -o fuzz.zip ./fuzz
+          go-fuzz -bin=fuzz.zip -workdir=fuzz_workdir -procs=4 -timeout=86400
+```
+
+### Fuzzing Gates
+
+| Hallazgo | Acción |
+|----------|--------|
+| **Crash (panic, segfault, OOM)** | Block release → Fix required antes de merge |
+| **Hang (timeout)** | Block release → Fix required |
+| **New coverage** | Log, track, aim for >80% func coverage |
+| **Existing crash (known)** | Track in `FUZZING_BUGS.md`, ensure regression test |
+
+---
+
+## Performance Testing
+
+### Benchmarks (Continuous en CI)
+
+| Benchmark | Tool | Target MVP | Target v1.0 |
+|-----------|------|------------|-------------|
+| **Packet Processing Throughput** | MoonGen / pktgen | 10 Gbps line rate, 0% loss | 25 Gbps (2×10G + 1×5G) |
+| **Packet Processing Latency** | MoonGen (timestamp) | p50 <10μs, p99 <100μs | p50 <5μs, p99 <50μs |
+| **Rule Evaluation (10k rules)** | `criterion` / `go benchmark` | <5μs/packet | <2μs/packet |
+| **Agent Telemetry Export** | Custom load test | 10k agents, <200ms p99 | 50k agents, <200ms p99 |
+| **Controller API (gRPC)** | `ghz` / `grpcurl` | 10k req/s, p99 <200ms | 50k req/s, p99 <100ms |
+| **Dashboard Query (Hunt)** | k6 / custom | 1M events, <5s | 100M events, <10s |
+| **eBPF Program Overhead** | `bpftool perf` / custom | <3% CPU idle, <10% load | <2% CPU idle, <5% load |
+
+### Performance Regression Detection
+
+```bash
+# En CI: comparar contra baseline (main branch)
+cargo bench --bench packet_processing -- --save-baseline main
+# En PR:
+cargo bench --bench packet_processing -- --baseline main
+# Fail si regression >5% en cualquier métrica crítica
+```
+
+### Hardware para Performance Lab
+
+| Componente | Especificación | Cantidad |
+|------------|----------------|----------|
+| **Traffic Generator** | MoonGen en servidor dual Xeon, NIC Intel E810 (2×25G) | 1 |
+| **DUT (Device Under Test)** | x86_64, 8 cores, 32GB RAM, NIC Intel X710 (4×10G) | 2 (HA) |
+| **Switch** | L2/L3, 10G/25G ports, port mirroring | 1 |
+| **APs (WiFi)** | mt76, ath11k, iwlwifi, rtl88xx (validated list) | 4+ |
+| **Endpoints** | Linux (Ubuntu 24.04), Windows 11, macOS 14 | 3+ each |
+
+---
+
+## Chaos Engineering
+
+### Chaos Experiments (Mensuales)
+
+| Experimento | Inyección | Observación | Success Criteria |
+|-------------|-----------|-------------|------------------|
+| **Agent Crash** | `kill -9` agent process | Controller detecta, alerta, re-enrollment automático | Detection <90s, re-enrollment <5min |
+| **Controller Down** | Scale deployment to 0 | HA failover, agents reconectan a nuevo leader | Failover <30s, agent reconnect <10s |
+| **Network Partition** | `tc qdisc` loss 50% / partition | Degraded mode activado, cached rules, queue alerts | Mode switch <threshold, no disruptive actions |
+| **Feed Corruption** | Inyectar IOCs malformados en Kafka | Pipeline quarantena, alerta, feed scoring baja | Corrupt feed isolated <1min, valid feeds unaffected |
+| **eBPF Map Exhaustion** | Llenar maps via stress test | Agent detecta, alerta, eviction policy activa | No kernel panic, graceful degradation |
+| **Certificate Expiry** | Reloj adelantado 25h | Rotación automática, nueva SVID, sin interrupción | Rotación exitosa, mTLS continúa |
+| **Disk Full (Telemetry)** | `fallocate` llenar disco | Backpressure, alerta, auto-purga logs antiguos | No data loss crítico, alerta generada |
+
+### Chaos Framework
+
+```go
+// chaos/experiment.go
+type Experiment struct {
+    Name        string
+    Inject      func(ctx context.Context) error
+    Observe     func(ctx context.Context) *Observation
+    Success     func(obs *Observation) bool
+    Cleanup     func(ctx context.Context) error
+}
+
+func RunExperiment(ctx context.Context, exp Experiment) *Result {
+    // 1. Pre-check: system healthy
+    // 2. Inject fault
+    // 3. Observe for duration (5-30 min)
+    // 4. Evaluate success criteria
+    // 5. Cleanup
+    // 6. Report
+}
+```
+
+---
+
+## Compliance Testing
+
+| Estándar | Qué Testear | Frecuencia | Evidencia |
+|----------|-------------|------------|-----------|
+| **SOC2 Type II** | CC6.1-CC6.8, CC7.1-CC7.5 (access, monitoring, encryption) | Continuo (audit log), Anual (auditor) | Audit logs, config snapshots, penetration test report |
+| **GDPR** | Art. 25 (privacy by design), Art. 32 (security), DSR APIs | Continuo (PIA), Trimestral (DSR test) | PIA document, DSR API test results, retention policy audit |
+| **PCI-DSS** | Req 1 (firewall), 10 (logging), 11 (testing), 12 (policy) | Anual (QSA), Trimestral (scan) | Network segmentation proof, audit log completeness, ASV scan |
+| **ISO 27001** | Annex A controls mapped to implementation | Anual (auditor interno/externo) | SoA, risk treatment plan, internal audit reports |
+
+---
+
+## Test Data Management
+
+### PCAP Corpus (Versionado)
+
+```
+testdata/
+├── pcaps/
+│   ├── normal/
+│   │   ├── office_traffic_v1.pcapng     # Baseline traffic
+│   │   ├── web_browsing_v1.pcapng
+│   │   └── dns_normal_v1.pcapng
+│   ├── adversary/
+│   │   ├── arp_spoof_bettercap_v1.pcapng
+│   │   ├── dns_tunnel_iodine_v1.pcapng
+│   │   ├── smb_lateral_psexec_v1.pcapng
+│   │   ├── c2_cobaltstrike_v1.pcapng
+│   │   └── wifi_evil_twin_hostapd_v1.pcapng
+│   └── regression/
+│       ├── CVE-2024-XXXX_exploit_v1.pcapng
+│       └── ...
+├── metadata.yaml  # version, source, labels, MITRE tags, expected alerts
+└── checksums.sha256
+```
+
+### PCAP Versioning Policy
+- **Naming**: `{scenario}_{tool}_{version}.pcapng`
+- **Metadata**: YAML con MITRE tags, expected alerts, traffic profile
+- **Immutable**: Una vez committed, no modificar (nueva versión = nuevo archivo)
+- **CI Gate**: PR que añade PCAP debe incluir metadata + expected alerts
+
+---
+
+## CI/CD Pipeline (Testing Gates)
+
+```yaml
+# .github/workflows/test.yml
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust unit tests
+        run: cargo test --workspace --lib
+      - name: Go unit tests
+        run: go test ./... -coverprofile=coverage.out
+      - name: Coverage check
+        run: |
+          cargo tarpaulin --out Xml --fail-under 90
+          go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//' | awk '{if($1<90) exit 1}'
+
+  integration:
+    needs: unit
+    runs-on: [self-hosted, linux, x64, ebpf]  # Requiere hardware/kernel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start test stack
+        run: docker compose -f docker-compose.integration.yml up -d
+      - name: Wait for health
+        run: ./scripts/wait-for-health.sh
+      - name: Run integration tests
+        run: go test -tags=integration -v ./tests/integration/...
+
+  fuzz:
+    needs: unit
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/fuzz.yml
+
+  performance:
+    needs: unit
+    runs-on: [self-hosted, perf-lab]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run benchmarks
+        run: ./scripts/run-benchmarks.sh
+      - name: Check regression
+        run: ./scripts/check-perf-regression.sh
+
+  chaos:
+    if: github.event_name == 'schedule'  # Monthly
+    runs-on: [self-hosted, chaos-lab]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run chaos experiments
+        run: go run ./chaos/main.go --all
+
+  red-team:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, red-team-lab]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy lab
+        run: terraform -chdir=infra/lab apply -auto-approve
+      - name: Run red team scenarios
+        run: ./scripts/run-red-team.sh --scenarios=R01,R02,R03,R04,R05,R06,R07,R08
+      - name: Generate report
+        run: ./scripts/generate-red-team-report.sh
+```
+
+---
+
+## Release Criteria
+
+| Gate | MVP | v1.0 | v1.5 | v2.0 |
+|------|-----|------|------|------|
+| **Unit Coverage** | ≥90% | ≥90% | ≥90% | ≥90% |
+| **Integration Pass** | 100% critical flows | 100% | 100% | 100% |
+| **Fuzzing** | 0 critical crashes (30 días) | 0 critical crashes | 0 critical crashes | 0 critical crashes |
+| **Performance** | Baseline met | ≤5% regression | ≤5% regression | ≤5% regression |
+| **Red Team** | 5/8 scenarios detected | 7/8 scenarios detected | 8/8 + advanced | 8/8 + 0-day simulation |
+| **Chaos** | 5/7 experiments pass | 7/7 experiments pass | 7/7 + DR drill | 7/7 + cross-region DR |
+| **Compliance** | PIA complete, DSR works | SOC2 evidence ready | SOC2 Type II audit | ISO 27001 cert |
+| **Security** | 0 critical/high vulns | 0 critical/high vulns | 0 critical/high vulns | 0 critical/high vulns |
+
+---
+
+## References
+
+- IMPLEMENTATION_PLAN.md — Phase breakdown, milestones
+- RISK_REGISTER.md — Risk register with testing mitigations
+- PRODUCT_SCOPE.md — Exit criteria, quality gates
+- ADR/001-stack-selection.md — Technology choices affecting testing
+- ADR/004-control-plane-security.md — Security testing requirements

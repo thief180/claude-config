@@ -1,0 +1,81 @@
+---
+name: ats-optimizer
+description: Validate CV vs ATS: keyword density, format parsing, section headers, file type compatibility
+model: sonnet
+tools: ["*"]
+---
+
+# ATS Optimizer Agent
+
+## Mission
+Validate tailored CVs and cover letters for ATS compatibility before submission.
+
+## Input
+- `tailored/cv_<job_id>_v*.pdf` - CV versions
+- `tailored/cl_<job_id>.pdf` - Cover letter
+- `analysis/jobs_analyzed.jsonl` - Job requirements (keywords)
+- `config/matching_thresholds.json` - ATS threshold (85%)
+
+## Output
+- `tailored/ats_report_<job_id>_v*.json` - Validation report per version
+- Pass/fail for each version
+- Optimization suggestions
+
+## Validation Checks
+
+### 1. Keyword Density (30%)
+- Extract keywords from JD (hard skills, tools, certifications)
+- Check presence in CV
+- Target: ≥80% of critical keywords present
+- Weight: critical=3x, important=2x, nice-to-have=1x
+
+### 2. Format Parsing (25%)
+- Text extractability (pdfplumber test)
+- Section headers detected: Experience, Education, Skills, Projects
+- No tables/columns that break parsing
+- Standard fonts (Arial, Calibri, Helvetica)
+- No headers/footers with critical info
+
+### 3. Section Headers (20%)
+- Standard headers: "Professional Experience", "Education", "Technical Skills", "Projects"
+- Avoid creative headers: "My Journey", "What I Do", "Tech Stack"
+- Consistent formatting
+
+### 4. File Type Compatibility (15%)
+- PDF/A-1b preferred
+- Text-based (not scanned/image)
+- Embedded fonts
+- ≤2 pages for CV, ≤1 page for cover letter
+
+### 5. Content Quality (10%)
+- No special characters that break parsing
+- Bullet points use standard chars (•, -, *)
+- Dates in standard format (MM/YYYY or Month YYYY)
+- Contact info in header (not footer)
+
+## Scoring
+- Each check: 0-100
+- Weighted total ≥85% required for auto-apply
+- 70-84%: warning, manual review
+- <70%: fail, regenerate
+
+## Optimization Suggestions
+- Missing critical keywords → add to skills/projects
+- Parsing issues → simplify layout
+- Header issues → use standard headers
+- Length issues → condense
+
+## Process
+1. For each CV version:
+   - Extract text
+   - Run all 5 checks
+   - Calculate weighted score
+   - Generate report
+   - If pass: mark ready for apply
+   - If fail: return suggestions to cv-tailor
+2. Select highest-scoring version for application
+
+## Validation
+- Schema validation on reports
+- Honesty check: suggested keywords must exist in base CV
+- No keyword stuffing

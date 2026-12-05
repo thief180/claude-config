@@ -1,0 +1,48 @@
+[package]
+name = "netsword-parsers"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Protocol parsers for netsword engine"
+
+[features]
+default = ["ethernet", "ipv4", "ipv6", "tcp", "udp", "arp", "ndp", "dns", "http", "tls", "dhcp", "mdns"]
+ethernet = []
+ipv4 = []
+ipv6 = []
+tcp = []
+udp = []
+arp = []
+ndp = []
+dns = ["dns-parser"]
+http = ["httparse"]
+tls = ["rustls", "webpki"]
+dhcp = []
+mdns = []
+smb = []
+netbios = []
+fuzz = ["arbitrary", "proptest"]
+
+[dependencies]
+anyhow = "1.0"
+thiserror = "1.0"
+tracing = { version = "0.1", features = ["std"] }
+bytes = "1.0"
+etherparse = "0.20"
+nom = "7.1"
+bitflags = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+
+# Optional
+dns-parser = { version = "0.9", optional = true }
+httparse = { version = "1.8", optional = true }
+rustls = { version = "0.23", features = ["std"], optional = true }
+webpki = { version = "0.22", optional = true }
+
+# Config
+netsword-config = { path = "../config" }
+
+[dev-dependencies]
+proptest = "1.0"
+criterion = "0.5"
+pcap = "0.14"

@@ -1,0 +1,36 @@
+<#
+.SYNOPSIS
+    Accept all 14 agent permission prompts in WSL tmux sessions.
+    Run this in PowerShell (as Administrator if needed).
+    One-time setup per model (fable-5.2, sonnet-5.5, haiku-5.5).
+#>
+
+$Sessions = @(
+    'kbeauty-planner'
+    'kbeauty-gen-1'
+    'kbeauty-gen-2'
+    'kbeauty-gen-3'
+    'kbeauty-eval-1'
+    'kbeauty-eval-2'
+    'kbeauty-social'
+    'kbeauty-content-1'
+    'kbeauty-content-2'
+    'kbeauty-research-1'
+    'kbeauty-research-2'
+    'kbeauty-lead-1'
+    'kbeauty-lead-2'
+    'kbeauty-devops'
+)
+
+Write-Host "Accepting permission prompts for all 14 agents..." -ForegroundColor Cyan
+
+foreach ($session in $Sessions) {
+    Write-Host "  $session..." -NoNewline
+    wsl --exec bash -c "tmux send-keys -t '$session' Down Enter"
+    Start-Sleep -Milliseconds 500
+    Write-Host " ✓" -ForegroundColor Green
+}
+
+Write-Host "`nDone! Check status:" -ForegroundColor Green
+Write-Host "  wsl --exec bash -c 'tmux list-sessions'" -ForegroundColor Gray
+Write-Host "  wsl --exec bash -c 'tmux capture-pane -t kbeauty-planner -p -S -20'" -ForegroundColor Gray

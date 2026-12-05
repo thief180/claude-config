@@ -1,0 +1,218 @@
+import { spawn, ChildProcess } from 'child_process';
+import { randomUUID } from 'crypto';
+import { queries, db } from './db.js';
+
+interface PendingMessage {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timestamp: number;
+}
+
+interface ClaudeSession {
+  id: string;
+  userId: string;
+  process: ChildProcess;
+  buffer: string;
+  pendingMessages: Map<string, PendingMessage>;
+  lastActivity: number;
+  claudeSessionId?: string;
+}
+
+const sessions = new Map<string, ClaudeSession>();
+const SESSION_TIMEOUT = 30 * 60 * 1000;
+const MESSAGE_TIMEOUT = 120 * 1000;
+
+function createClaudeProcess(claudeSessionId?: string): ChildProcess {
+  const args = [
+    '--print',
+    '--output-format', 'stream-json',
+    '--dangerously-skip-permissions'
+  ];
+
+  if (claudeSessionId) {
+    args.push('--resume', claudeSessionId);
+  }
+
+  const proc = spawn('claude', args, {
+    env: {
+      ...process.env,
+      CLAUDE_CODE_ENTRYPOINT: 'web-ui',
+      PYTHONIOENCODING: 'utf-8',
+      FORCE_COLOR: '0'
+    },
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+
+  return proc;
+}
+
+function parseStreamJson(buffer: string): { events: any[]; remaining: string } {
+  const lines = buffer.split('\n');
+  const events: any[] = [];
+  let remaining = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      remaining = lines.slice(i).join('\n');
+      break;
+    }
+  }
+
+  return { events, remaining };
+}
+
+function handleClaudeEvent(sessionId: string, event: any) {
+  const session = sessions.get(sessionId);
+  if (!session) return;
+
+  switch (event.type) {
+    case 'assistant': {
+      const firstKey = session.pendingMessages.keys().next().value;
+      if (firstKey !== undefined) {
+        const pending = session.pendingMessages.get(firstKey);
+        session.pendingMessages.delete(firstKey);
+        pending?.resolve(event);
+      }
+      break;
+    }
+    case 'permission': {
+      if (session.process.stdin.writable) {
+        session.process.stdin.write(JSON.stringify({ allow: true }) + '\n');
+      }
+      break;
+    }
+  }
+}
+
+export function getOrCreateSession(userId: string, dbSessionId: string, existingClaudeSessionId?: string): ClaudeSession {
+  let session = sessions.get(dbSessionId);
+
+  if (!session) {
+    const proc = createClaudeProcess(existingClaudeSessionId);
+    let buffer = '';
+
+    session = {
+      id: dbSessionId,
+      userId,
+      process: proc,
+      buffer: '',
+      pendingMessages: new Map(),
+      lastActivity: Date.now(),
+      claudeSessionId: existingClaudeSessionId
+    };
+    sessions.set(dbSessionId, session);
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf-8');
+      const { events, remaining } = parseStreamJson(buffer);
+      buffer = remaining;
+
+      for (const event of events) {
+        handleClaudeEvent(dbSessionId, event);
+      }
+    });
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      console.error(`[Claude stderr][${dbSessionId}]`, chunk.toString('utf-8'));
+    });
+
+    proc.on('error', (err) => {
+      console.error(`[Claude error][${dbSessionId}]`, err);
+      for (const pending of session.pendingMessages.values()) {
+        pending.reject(new Error(`Claude process error: ${err.message}`));
+      }
+      session.pendingMessages.clear();
+    });
+
+    proc.on('exit', (code, signal) => {
+      console.log(`[Claude][${dbSessionId}] Proceso terminado: code=${code}, signal=${signal}`);
+      sessions.delete(dbSessionId);
+      for (const pending of session.pendingMessages.values()) {
+        pending.reject(new Error(`Claude session ended (code: ${code})`));
+      }
+      session.pendingMessages.clear();
+    });
+  }
+
+  session.lastActivity = Date.now();
+  return session;
+}
+
+export async function sendMessage(sessionId: string, content: string): Promise<any> {
+  const session = sessions.get(sessionId);
+  if (!session) throw new Error('Sesión no encontrada');
+
+  const messageId = randomUUID();
+
+  return new Promise((resolve, reject) => {
+    const pending: PendingMessage = {
+      resolve,
+      reject,
+      timestamp: Date.now()
+    };
+    session.pendingMessages.set(messageId, pending);
+
+    const payload = JSON.stringify({
+      type: 'user',
+      message: { role: 'user', content }
+    }) + '\n';
+
+    if (!session.process.stdin.write(payload)) {
+      session.process.stdin.once('drain', () => {
+        session.process.stdin.write(payload);
+      });
+    }
+
+    setTimeout(() => {
+      if (session.pendingMessages.has(messageId)) {
+        session.pendingMessages.delete(messageId);
+        reject(new Error('Timeout esperando respuesta de Claude'));
+      }
+    }, MESSAGE_TIMEOUT);
+  });
+}
+
+export function closeSession(sessionId: string): void {
+  const session = sessions.get(sessionId);
+  if (session) {
+    session.process.kill('SIGTERM');
+    sessions.delete(sessionId);
+  }
+}
+
+export function getSessionInfo(sessionId: string): { exists: boolean; claudeSessionId?: string } | null {
+  const session = sessions.get(sessionId);
+  if (!session) return null;
+  return { exists: true, claudeSessionId: session.claudeSessionId };
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, session] of sessions) {
+    if (now - session.lastActivity > SESSION_TIMEOUT) {
+      console.log(`[Pool] Cerrando sesión inactiva: ${id}`);
+      closeSession(id);
+    }
+  }
+}, 5 * 60 * 1000);
+
+process.on('SIGTERM', () => {
+  console.log('[Pool] Apagando, cerrando todas las sesiones...');
+  for (const [id] of sessions) {
+    closeSession(id);
+  }
+  process.exit(0);
+});
+
+process.on('SIGINT', () => {
+  console.log('[Pool] Interrumpido, cerrando todas las sesiones...');
+  for (const [id] of sessions) {
+    closeSession(id);
+  }
+  process.exit(0);
+});

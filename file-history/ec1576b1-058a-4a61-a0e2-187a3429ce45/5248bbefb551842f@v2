@@ -1,0 +1,14 @@
+# Grafana dashboard provisioning for Perfume Marketing Automation
+apiVersion: 1
+
+providers:
+  - name: 'Perfume Marketing Dashboards'
+    orgId: 1
+    folder: 'Perfume Marketing'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: true

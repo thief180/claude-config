@@ -1,0 +1,279 @@
+"""
+Tests for rate limiter
+"""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from instagram.rate_limiter import (
+    InMemoryBackend,
+    MultiTierRateLimiter,
+    RateLimitAction,
+    RateLimitConfig,
+    RateLimitScope,
+    TokenBucket,
+    create_instagram_limiter,
+)
+
+
+class TestTokenBucket:
+    """Test token bucket algorithm"""
+
+    def test_initial_state(self):
+        bucket = TokenBucket(capacity=10, refill_rate=1.0)
+        assert bucket.tokens == 10
+        assert bucket.capacity == 10
+
+    def test_consume_success(self):
+        bucket = TokenBucket(capacity=10, refill_rate=1.0)
+        assert bucket.consume(5) is True
+        assert bucket.tokens == 5
+
+    def test_consume_failure(self):
+        bucket = TokenBucket(capacity=10, refill_rate=1.0)
+        bucket.consume(10)
+        assert bucket.consume(1) is False
+
+    def test_refill_over_time(self):
+        bucket = TokenBucket(capacity=10, refill_rate=10.0)  # 10 tokens/sec
+        bucket.consume(10)
+        assert bucket.tokens == 0
+
+        time.sleep(0.5)  # Wait 0.5 seconds
+        bucket._refill()
+        assert bucket.tokens == 5  # 0.5 * 10 = 5
+
+    def test_time_until_ready(self):
+        bucket = TokenBucket(capacity=10, refill_rate=1.0)
+        bucket.consume(10)
+        wait_time = bucket.time_until_ready(5)
+        assert 4.9 < wait_time < 5.1  # ~5 seconds for 5 tokens at 1/sec
+
+
+class TestInMemoryBackend:
+    """Test in-memory rate limiter backend"""
+
+    @pytest.mark.asyncio
+    async def test_acquire_success(self):
+        backend = InMemoryBackend()
+        config = RateLimitConfig(
+            scope=RateLimitScope.USER,
+            capacity=10,
+            refill_rate=1.0,
+            window_seconds=60,
+        )
+
+        success, wait = await backend.acquire("user1", config, tokens=1)
+        assert success is True
+        assert wait == 0.0
+
+    @pytest.mark.asyncio
+    async def test_acquire_failure_reject(self):
+        backend = InMemoryBackend()
+        config = RateLimitConfig(
+            scope=RateLimitScope.USER,
+            capacity=1,
+            refill_rate=0.01,  # Very slow refill
+            window_seconds=60,
+            action=RateLimitAction.REJECT,
+        )
+
+        # First request succeeds
+        success, _ = await backend.acquire("user1", config, tokens=1)
+        assert success is True
+
+        # Second request fails (rejected)
+        success, wait = await backend.acquire("user1", config, tokens=1)
+        assert success is False
+        assert wait > 0
+
+    @pytest.mark.asyncio
+    async def test_acquire_wait(self):
+        backend = InMemoryBackend()
+        config = RateLimitConfig(
+            scope=RateLimitScope.USER,
+            capacity=1,
+            refill_rate=10.0,  # Fast refill for test
+            window_seconds=60,
+            action=RateLimitAction.WAIT,
+            max_wait_seconds=1.0,
+        )
+
+        # First request succeeds
+        success, _ = await backend.acquire("user1", config, tokens=1)
+        assert success is True
+
+        # Second request waits and succeeds
+        start = time.time()
+        success, wait = await backend.acquire("user1", config, tokens=1)
+        elapsed = time.time() - start
+
+        assert success is True
+        assert 0.09 < elapsed < 0.2  # ~0.1 seconds for 1 token at 10/sec
+
+
+class TestMultiTierRateLimiter:
+    """Test multi-tier rate limiter"""
+
+    @pytest.mark.asyncio
+    async def test_multiple_limits(self):
+        backend = InMemoryBackend()
+        limiter = MultiTierRateLimiter(backend, [
+            RateLimitConfig(
+                scope=RateLimitScope.USER,
+                capacity=5,
+                refill_rate=1.0,
+                window_seconds=60,
+                action=RateLimitAction.REJECT,
+            ),
+            RateLimitConfig(
+                scope=RateLimitScope.APP,
+                capacity=10,
+                refill_rate=2.0,
+                window_seconds=60,
+                action=RateLimitAction.REJECT,
+            ),
+        ])
+
+        # First 5 requests should succeed (user limit)
+        for i in range(5):
+            success, results = await limiter.acquire("user1", "/media", tokens=1)
+            assert success is True
+
+        # 6th request should fail (user limit exceeded)
+        success, results = await limiter.acquire("user1", "/media", tokens=1)
+        assert success is False
+        assert results["user"]["success"] is False
+        # App limit not checked due to fail-fast on REJECT
+        assert "app" not in results or results.get("app", {}).get("success") is True
+
+    @pytest.mark.asyncio
+    async def test_different_identifiers_independent(self):
+        backend = InMemoryBackend()
+        limiter = MultiTierRateLimiter(backend, [
+            RateLimitConfig(
+                scope=RateLimitScope.USER,
+                capacity=2,
+                refill_rate=0.1,
+                window_seconds=60,
+                action=RateLimitAction.REJECT,
+            ),
+        ])
+
+        # Exhaust user1's limit
+        await limiter.acquire("user1", "/media", tokens=1)
+        await limiter.acquire("user1", "/media", tokens=1)
+        success, _ = await limiter.acquire("user1", "/media", tokens=1)
+        assert success is False
+
+        # user2 should still have capacity
+        success, _ = await limiter.acquire("user2", "/media", tokens=1)
+        assert success is True
+
+    @pytest.mark.asyncio
+    async def test_get_status(self):
+        backend = InMemoryBackend()
+        limiter = MultiTierRateLimiter(backend, [
+            RateLimitConfig(
+                scope=RateLimitScope.USER,
+                capacity=10,
+                refill_rate=1.0,
+                window_seconds=60,
+            ),
+        ])
+
+        await limiter.acquire("user1", "/media", tokens=3)
+        status = await limiter.get_status("user1", "/media")
+
+        assert "user" in status
+        assert status["user"]["available"] == 7
+        assert status["user"]["capacity"] == 10
+
+    @pytest.mark.asyncio
+    async def test_reset(self):
+        backend = InMemoryBackend()
+        limiter = MultiTierRateLimiter(backend, [
+            RateLimitConfig(
+                scope=RateLimitScope.USER,
+                capacity=2,
+                refill_rate=0.01,
+                window_seconds=60,
+                action=RateLimitAction.REJECT,
+            ),
+        ])
+
+        # Exhaust limit
+        await limiter.acquire("user1", "/media", tokens=1)
+        await limiter.acquire("user1", "/media", tokens=1)
+        success, _ = await limiter.acquire("user1", "/media", tokens=1)
+        assert success is False
+
+        # Reset
+        await limiter.reset("user1", "/media")
+
+        # Should work again
+        success, _ = await limiter.acquire("user1", "/media", tokens=1)
+        assert success is True
+
+
+class TestInstagramLimiter:
+    """Test Instagram-specific limiter factory"""
+
+    def test_create_instagram_limiter(self):
+        limiter = create_instagram_limiter()
+        assert limiter is not None
+        assert len(limiter.default_configs) == 2
+
+        # Check user config
+        user_config = next(c for c in limiter.default_configs if c.scope == RateLimitScope.USER)
+        assert user_config.capacity == 200
+        assert user_config.window_seconds == 3600
+
+        # Check app config
+        app_config = next(c for c in limiter.default_configs if c.scope == RateLimitScope.APP)
+        assert app_config.capacity == 4800
+        assert app_config.window_seconds == 86400
+
+
+class TestRateLimitContext:
+    """Test rate limit context manager"""
+
+    @pytest.mark.asyncio
+    async def test_context_manager_success(self):
+        from instagram.rate_limiter import RateLimitContext
+        backend = InMemoryBackend()
+        limiter = MultiTierRateLimiter(backend, [
+            RateLimitConfig(
+                scope=RateLimitScope.USER,
+                capacity=10,
+                refill_rate=10.0,
+                window_seconds=60,
+            ),
+        ])
+
+        async with RateLimitContext(limiter, "user1", "/media", tokens=1) as ctx:
+            assert ctx.acquired is True
+
+    @pytest.mark.asyncio
+    async def test_context_manager_failure(self):
+        from instagram.rate_limiter import RateLimitContext, RateLimitExceededError
+        backend = InMemoryBackend()
+        limiter = MultiTierRateLimiter(backend, [
+            RateLimitConfig(
+                scope=RateLimitScope.USER,
+                capacity=0,
+                refill_rate=0.01,
+                window_seconds=60,
+                action=RateLimitAction.REJECT,
+            ),
+        ])
+
+        with pytest.raises(RateLimitExceededError):
+            async with RateLimitContext(limiter, "user1", "/media", tokens=1):
+                pass
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

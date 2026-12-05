@@ -1,0 +1,52 @@
+thief180@DESKTOP-LKRTSQV:/mnt/c/Users/Luciano/korean-skincare-dropshipping$ .claude/agents/launch-agents.sh core
+═══════════════════════════════════════════════════════════════
+  KBeauty Smart Parallel Agent Launcher - Max 20x
+═══════════════════════════════════════════════════════════════
+Launching planner in session kbeauty-planner...
+✓ Launched planner
+Launching generator-1 in session kbeauty-gen-1...
+✓ Launched generator-1
+Launching generator-2 in session kbeauty-gen-2...
+✓ Launched generator-2
+Launching generator-3 in session kbeauty-gen-3...
+✓ Launched generator-3
+Launching evaluator-1 in session kbeauty-eval-1...
+✓ Launched evaluator-1
+Launching evaluator-2 in session kbeauty-eval-2...
+✓ Launched evaluator-2
+═══════════════════════════════════════════════════════════════
+All agents launched!
+═══════════════════════════════════════════════════════════════
+
+View sessions: tmux list-sessions
+Attach: tmux attach -t kbeauty-planner
+Kill all: .claude/agents/launch-agents.sh kill
+Status: .claude/agents/launch-agents.sh status
+Logs: .claude/agents/launch-agents.sh logs <session>
+Grafana: http://localhost:3004 (admin/admin123)
+thief180@DESKTOP-LKRTSQV:/mnt/c/Users/Luciano/korean-skincare-dropshipping$ accept() {
+  tmux send-keys -t "$1" Down Enter
+  sleep 0.3
+  tmux send-keys -t "$1" C-b d
+  echo "✓ $1"
+}
+thief180@DESKTOP-LKRTSQV:/mnt/c/Users/Luciano/korean-skincare-dropshipping$ accept kbeauty-planner
+✓ kbeauty-planner
+thief180@DESKTOP-LKRTSQV:/mnt/c/Users/Luciano/korean-skincare-dropshipping$ accept kbeauty-gen-1
+✓ kbeauty-gen-1
+thief180@DESKTOP-LKRTSQV:/mnt/c/Users/Luciano/korean-skincare-dropshipping$ accept kbeauty-gen-2
+✓ kbeauty-gen-2
+thief180@DESKTOP-LKRTSQV:/mnt/c/Users/Luciano/korean-skincare-dropshipping$ tmux list-sessions | grep kbeauty
+kbeauty-devops: 1 windows (created Fri Dec  4 00:55:08 2026)
+kbeauty-eval-1: 1 windows (created Fri Dec  4 01:28:10 2026)
+kbeauty-eval-2: 1 windows (created Fri Dec  4 01:28:15 2026)
+kbeauty-gen-1: 1 windows (created Fri Dec  4 01:27:53 2026)
+kbeauty-gen-2: 1 windows (created Fri Dec  4 01:27:58 2026)
+kbeauty-gen-3: 1 windows (created Fri Dec  4 01:28:03 2026)
+kbeauty-lead-1: 1 windows (created Fri Dec  4 00:54:58 2026)
+kbeauty-lead-2: 1 windows (created Fri Dec  4 00:55:03 2026)
+kbeauty-planner: 1 windows (created Fri Dec  4 01:27:45 2026)
+kbeauty-research-1: 1 windows (created Fri Dec  4 00:54:48 2026)
+kbeauty-research-2: 1 windows (created Fri Dec  4 00:54:53 2026)
+kbeauty-social: 1 windows (created Fri Dec  4 00:54:33 2026)
+thief180@DESKTOP-LKRTSQV:/mnt/c/Users/Luciano/korean-skincare-dropshipping$

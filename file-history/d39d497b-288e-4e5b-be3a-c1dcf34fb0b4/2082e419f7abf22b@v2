@@ -1,0 +1,155 @@
+# Netsword Workspace - Compilation Fixes Required
+
+## Summary
+Fix all 12 crates for breaking dependency changes (opentelemetry 0.28, dns-parser 0.8, xdp 0.8, aya 0.16, nix 0.28, rustls 0.23, rcgen 0.11, totp_lite 2.0).
+
+---
+
+## ✅ COMPLETED
+
+### Workspace Cargo.toml
+- Added `prometheus = "0.13"` and `warp = "0.3"` to workspace dependencies
+- Updated `rustls = { version = "0.23", features = ["aws_lc_rs", "std", "logging"] }`
+- Updated `reqwest = { version = "0.12", features = ["json", "rustls-tls"] }`
+- Updated `consul = "0.4"`
+
+### Telemetry Crate (`crates/telemetry`)
+- Fixed duplicate `MetricsRegistry` import in `lib.rs`
+- Rewrote `metrics.rs` to use `opentelemetry_prometheus::exporter()` + warp HTTP server for `/metrics`
+- Fixed `TextEncoder` import: `use prometheus::Encoder;`
+- Removed broken `with_http_listener()` call (OTel 0.28 API change)
+
+### Capture Crate (`crates/capture`)
+- Added `netsword-telemetry` and `prometheus` dependencies
+- Created `telemetry.rs` with `CaptureTelemetry` (record_packet, record_drop, record_error, record_batch_latency, record_throughput, record_queue_depth)
+- Integrated into `CaptureEngine.run()` loop with per-packet metrics
+
+### Parsers Crate (`crates/parsers`)
+- Added `netsword-telemetry` and `prometheus` dependencies
+- Created `telemetry.rs` with `ParserTelemetry` (record_parsed, record_latency, record_protocol, record_dns_query, record_http, record_tls, record_reassembly, record_flow, record_error)
+- Integrated throughout `parse()` and `parse_application_layer()`
+- Fixed TLS cipher_suite access: `tls.client_hello.cipher_suites`, `tls.server_hello.cipher_suite`
+
+### Detection Crate (`crates/detection`)
+- Added `netsword-telemetry` and `prometheus` dependencies
+- Created `telemetry.rs` with `DetectionTelemetry` (sigma/dsl/wasm matches, latency, rule reloads, rate limits, events/alerts, false/true positives, errors)
+- Integrated into `DetectionEngine.new()`, `reload()`, `process()`
+- Added `Clone` derive for `DetectionTelemetry`
+- Fixed test files for new signatures
+
+### Response Crate (`crates/response`)
+- Made `aya` and `iptables` optional features (Windows compatibility)
+- Added `netsword-telemetry` and `prometheus` dependencies
+- Created `telemetry.rs` with `ResponseTelemetry` (actions executed/failed/pending/approved/denied/rolled_back, latency, approval timeouts, firewall/quarantine ops)
+- Integrated into `ResponseEngine.new()`, `execute()`, `execute_action()`, `rollback_action()`, approval handlers
+- Fixed test files
+
+### Control-Plane Crate (`crates/control-plane`)
+- Added `netsword-telemetry` and `prometheus` dependencies
+- Rewrote `telemetry.rs` to use `module.record_metric()` pattern (not direct prometheus metrics)
+- Fixed `SimulationStatus` duplicate import in `simulation.rs`
+- Fixed `SimulationStatus` reference in `server.rs` to use `crate::types::SimulationStatus`
+- Fixed `IntegrityReport.valid` → `report.corrupted == 0`
+- Compiles with warnings only
+
+---
+
+## 🔄 IN PROGRESS
+
+### Agents Crate (`crates/agents`)
+**Current errors:**
+1. `reqwest::blocking` feature needed - added to Cargo.toml
+2. `consul::Config` missing `token` field - added
+3. Multiple crates use `kube`, `reqwest`, `ring` - made optional with features
+4. `parking_lot_core` and `windows-sys` need `dlltool.exe` (MinGW)
+
+**Fixes applied:**
+- Made `ring`, `x509-parser`, `rcgen`, `jsonwebtoken`, `reqwest`, `kube` optional
+- Default features: `["grpc", "nats", "reqwest", "kube"]`
+- `ConsulDiscovery` and `KubernetesDiscovery` gated behind features
+- Added `blocking` feature to reqwest
+
+**Still need:**
+- Install MinGW (WinLibs) for `ring` compilation on Windows
+- Or disable `ring` feature for Windows builds
+
+---
+
+## ⏳ PENDING
+
+### Validation Crate (`crates/validation`)
+- Fix struct syntax issues
+- Fix Copy/Hash trait derivations
+- Fix move/borrow errors
+- Fix downcasting issues
+
+### Local-Hardening Crate (`crates/local-hardening`)
+- Add telemetry integration
+- Fix any breaking changes
+
+### WiFi Crate (`crates/wifi`)
+- Fix macaddr 1.0 API changes
+- Add telemetry integration
+
+### Config Crate (`crates/config`)
+- Add telemetry integration
+
+### Certification Crate (`crates/certification`)
+- Add telemetry integration
+
+---
+
+## 📋 OPTION B - Full Observability Stack (After Option A)
+
+Once all 12 crates compile with telemetry integrated:
+
+1. **OpenTelemetry Collector** - Configure OTLP receivers (gRPC/HTTP), exporters
+2. **Prometheus** - Scrape `/metrics` from all services (port 9090)
+3. **Grafana** - Dashboards for:
+   - Network throughput (packets/sec, bytes/sec)
+   - Detection rates (sigma/dsl/wasm matches/sec)
+   - Response action latency
+   - Control-plane auth/mTLS/RBAC metrics
+   - Agent health/heartbeat status
+4. **Tempo** - Distributed tracing backend
+5. **Loki** - Log aggregation
+6. **Alertmanager** - Rules for:
+   - Detection spike alerts
+   - Packet drop rate anomalies
+   - Latency percentiles (p99 > threshold)
+   - Agent offline detection
+   - Certificate expiration warnings
+
+---
+
+## Environment Setup
+
+```bash
+# Required for Windows builds
+winget install GnuWin32.Make
+winget install msys2.MSYS2
+# Then: pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-dlltool
+
+# Proxy for LLM calls (port 8083)
+export ANTHROPIC_API_KEY="dummy"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8083"
+
+# K8s compilation
+export K8S_OPENAPI_ENABLED_VERSION=1.28
+```
+
+---
+
+## Verification Commands
+
+```bash
+# Check all crates
+cd C:\projects\net\engine
+cargo check --workspace 2>&1 | grep -E "^error|^warning:.*unused|^warning:.*deprecated"
+
+# Test telemetry endpoint
+cargo run --bin telemetry-test  # Should serve /metrics on :9090
+
+# Run tests
+cargo test --workspace 2>&1 | tail -50
+```

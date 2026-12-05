@@ -1,0 +1,4 @@
+$img = [System.Drawing.Image]::FromFile('C:/projects/proyectoprueba/logo.png')
+$img.Save('C:/projects/proyectoprueba/logo_converted.png', [System.Drawing.Imaging.ImageFormat]::Png)
+$img.Dispose()
+Write-Host "Converted successfully"

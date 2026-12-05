@@ -1,0 +1,330 @@
+//! NDP (Neighbor Discovery Protocol) parser for IPv6
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::net::Ipv6Addr;
+
+/// NDP message types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum NdpMessageType {
+    RouterSolicitation = 133,
+    RouterAdvertisement = 134,
+    NeighborSolicitation = 135,
+    NeighborAdvertisement = 136,
+    Redirect = 137,
+}
+
+impl NdpMessageType {
+    pub fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            133 => Some(Self::RouterSolicitation),
+            134 => Some(Self::RouterAdvertisement),
+            135 => Some(Self::NeighborSolicitation),
+            136 => Some(Self::NeighborAdvertisement),
+            137 => Some(Self::Redirect),
+            _ => None,
+        }
+    }
+}
+
+/// NDP options
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum NdpOption {
+    SourceLinkLayerAddress = 1,
+    TargetLinkLayerAddress = 2,
+    PrefixInformation = 3,
+    RedirectedHeader = 4,
+    MTU = 5,
+    RouteInformation = 24,
+    RDNSS = 25,
+    DNSSL = 31,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NdpOptionData {
+    pub opt_type: NdpOption,
+    pub length: u8,
+    pub data: Vec<u8>,
+}
+
+/// Parsed NDP packet
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NdpPacket {
+    pub icmpv6_type: u8,
+    pub icmpv6_code: u8,
+    pub checksum: u16,
+    pub message_type: NdpMessageType,
+    pub router_solicitation: Option<RouterSolicitation>,
+    pub router_advertisement: Option<RouterAdvertisement>,
+    pub neighbor_solicitation: Option<NeighborSolicitation>,
+    pub neighbor_advertisement: Option<NeighborAdvertisement>,
+    pub redirect: Option<Redirect>,
+    pub options: Vec<NdpOptionData>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouterSolicitation {
+    pub reserved: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouterAdvertisement {
+    pub cur_hop_limit: u8,
+    pub flags: RaFlags,
+    pub router_lifetime: u16,
+    pub reachable_time: u32,
+    pub retrans_timer: u32,
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RaFlags: u8 {
+        const MANAGED = 0x80;
+        const OTHER = 0x40;
+        const HOME_AGENT = 0x20;
+        const PREFERENCE_HIGH = 0x08;
+        const PREFERENCE_MEDIUM = 0x04;
+        const PREFERENCE_LOW = 0x00;
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NeighborSolicitation {
+    pub reserved: u32,
+    pub target_address: Ipv6Addr,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NeighborAdvertisement {
+    pub flags: NaFlags,
+    pub reserved: u32,
+    pub target_address: Ipv6Addr,
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NaFlags: u8 {
+        const ROUTER = 0x80;
+        const SOLICITED = 0x40;
+        const OVERRIDE = 0x20;
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Redirect {
+    pub reserved: u32,
+    pub target_address: Ipv6Addr,
+    pub destination_address: Ipv6Addr,
+}
+
+/// Parse NDP packet
+pub fn parse(data: &[u8], offset: usize) -> Result<NdpPacket> {
+    if data.len() < offset + 8 {
+        anyhow::bail!("NDP packet too short");
+    }
+
+    let icmpv6_type = data[offset];
+    let icmpv6_code = data[offset + 1];
+    let checksum = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+
+    let message_type = NdpMessageType::from_u8(icmpv6_type)
+        .ok_or_else(|| anyhow::anyhow!("Unknown NDP message type: {}", icmpv6_type))?;
+
+    let mut packet = NdpPacket {
+        icmpv6_type,
+        icmpv6_code,
+        checksum,
+        message_type,
+        router_solicitation: None,
+        router_advertisement: None,
+        neighbor_solicitation: None,
+        neighbor_advertisement: None,
+        redirect: None,
+        options: Vec::new(),
+    };
+
+    let msg_offset = offset + 4;
+    match message_type {
+        NdpMessageType::RouterSolicitation => {
+            if data.len() < msg_offset + 4 {
+                anyhow::bail!("Router Solicitation too short");
+            }
+            packet.router_solicitation = Some(RouterSolicitation {
+                reserved: u32::from_be_bytes([
+                    data[msg_offset], data[msg_offset + 1],
+                    data[msg_offset + 2], data[msg_offset + 3],
+                ]),
+            });
+        }
+        NdpMessageType::RouterAdvertisement => {
+            if data.len() < msg_offset + 16 {
+                anyhow::bail!("Router Advertisement too short");
+            }
+            packet.router_advertisement = Some(RouterAdvertisement {
+                cur_hop_limit: data[msg_offset],
+                flags: RaFlags::from_bits_retain(data[msg_offset + 1]),
+                router_lifetime: u16::from_be_bytes([data[msg_offset + 2], data[msg_offset + 3]]),
+                reachable_time: u32::from_be_bytes([
+                    data[msg_offset + 4], data[msg_offset + 5],
+                    data[msg_offset + 6], data[msg_offset + 7],
+                ]),
+                retrans_timer: u32::from_be_bytes([
+                    data[msg_offset + 8], data[msg_offset + 9],
+                    data[msg_offset + 10], data[msg_offset + 11],
+                ]),
+            });
+        }
+        NdpMessageType::NeighborSolicitation => {
+            if data.len() < msg_offset + 20 {
+                anyhow::bail!("Neighbor Solicitation too short");
+            }
+            packet.neighbor_solicitation = Some(NeighborSolicitation {
+                reserved: u32::from_be_bytes([
+                    data[msg_offset], data[msg_offset + 1],
+                    data[msg_offset + 2], data[msg_offset + 3],
+                ]),
+                target_address: Ipv6Addr::from([
+                    data[msg_offset + 4], data[msg_offset + 5], data[msg_offset + 6], data[msg_offset + 7],
+                    data[msg_offset + 8], data[msg_offset + 9], data[msg_offset + 10], data[msg_offset + 11],
+                    data[msg_offset + 12], data[msg_offset + 13], data[msg_offset + 14], data[msg_offset + 15],
+                    data[msg_offset + 16], data[msg_offset + 17], data[msg_offset + 18], data[msg_offset + 19],
+                ]),
+            });
+        }
+        NdpMessageType::NeighborAdvertisement => {
+            if data.len() < msg_offset + 20 {
+                anyhow::bail!("Neighbor Advertisement too short");
+            }
+            packet.neighbor_advertisement = Some(NeighborAdvertisement {
+                flags: NaFlags::from_bits_retain(data[msg_offset]),
+                reserved: u32::from_be_bytes([
+                    data[msg_offset + 1], data[msg_offset + 2],
+                    data[msg_offset + 3], data[msg_offset + 4],
+                ]),
+                target_address: Ipv6Addr::from([
+                    data[msg_offset + 5], data[msg_offset + 6], data[msg_offset + 7], data[msg_offset + 8],
+                    data[msg_offset + 9], data[msg_offset + 10], data[msg_offset + 11], data[msg_offset + 12],
+                    data[msg_offset + 13], data[msg_offset + 14], data[msg_offset + 15], data[msg_offset + 16],
+                    data[msg_offset + 17], data[msg_offset + 18], data[msg_offset + 19], data[msg_offset + 20],
+                ]),
+            });
+        }
+        NdpMessageType::Redirect => {
+            if data.len() < msg_offset + 40 {
+                anyhow::bail!("Redirect too short");
+            }
+            packet.redirect = Some(Redirect {
+                reserved: u32::from_be_bytes([
+                    data[msg_offset], data[msg_offset + 1],
+                    data[msg_offset + 2], data[msg_offset + 3],
+                ]),
+                target_address: Ipv6Addr::from([
+                    data[msg_offset + 4], data[msg_offset + 5], data[msg_offset + 6], data[msg_offset + 7],
+                    data[msg_offset + 8], data[msg_offset + 9], data[msg_offset + 10], data[msg_offset + 11],
+                    data[msg_offset + 12], data[msg_offset + 13], data[msg_offset + 14], data[msg_offset + 15],
+                    data[msg_offset + 16], data[msg_offset + 17], data[msg_offset + 18], data[msg_offset + 19],
+                ]),
+                destination_address: Ipv6Addr::from([
+                    data[msg_offset + 20], data[msg_offset + 21], data[msg_offset + 22], data[msg_offset + 23],
+                    data[msg_offset + 24], data[msg_offset + 25], data[msg_offset + 26], data[msg_offset + 27],
+                    data[msg_offset + 28], data[msg_offset + 29], data[msg_offset + 30], data[msg_offset + 31],
+                    data[msg_offset + 32], data[msg_offset + 33], data[msg_offset + 34], data[msg_offset + 35],
+                ]),
+            });
+        }
+    }
+
+    // Parse options
+    let options_start = match message_type {
+        NdpMessageType::RouterSolicitation => msg_offset + 4,
+        NdpMessageType::RouterAdvertisement => msg_offset + 16,
+        NdpMessageType::NeighborSolicitation => msg_offset + 20,
+        NdpMessageType::NeighborAdvertisement => msg_offset + 21,
+        NdpMessageType::Redirect => msg_offset + 40,
+    };
+
+    let mut opt_offset = options_start;
+    while opt_offset + 2 <= data.len() {
+        let opt_type = data[opt_offset];
+        let opt_len = data[opt_offset + 1] as usize;
+
+        if opt_len == 0 {
+            break;
+        }
+
+        if opt_offset + 2 + opt_len * 8 > data.len() {
+            break;
+        }
+
+        let opt_data = data[opt_offset + 2..opt_offset + 2 + opt_len * 8].to_vec();
+
+        if let Some(ndp_opt) = NdpOption::from_u8(opt_type) {
+            packet.options.push(NdpOptionData {
+                opt_type: ndp_opt,
+                length: opt_len as u8,
+                data: opt_data,
+            });
+        }
+
+        opt_offset += 2 + opt_len * 8;
+    }
+
+    Ok(packet)
+}
+
+/// Check for NDP spoofing (rogue router advertisements)
+pub fn is_suspicious_ra(packet: &NdpPacket, authorized_routers: &[Ipv6Addr]) -> bool {
+    if let Some(ra) = &packet.router_advertisement {
+        // Check if router lifetime is non-zero (legitimate router)
+        if ra.router_lifetime == 0 {
+            return true; // Zero lifetime = router should not be used
+        }
+        // Could check source IP against authorized_routers
+    }
+    false
+}
+
+/// Check for NDP spoofing (fake neighbor advertisements)
+pub fn is_suspicious_na(packet: &NdpPacket) -> bool {
+    if let Some(na) = &packet.neighbor_advertisement {
+        // Unsolicited NA with Override flag = potential spoofing
+        if !na.flags.contains(NaFlags::SOLICITED) && na.flags.contains(NaFlags::OVERRIDE) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_router_advertisement() {
+        let mut packet = vec![0u8; 40];
+        packet[0] = 134; // Router Advertisement
+        packet[1] = 0;   // Code
+        // checksum = 0 for test
+        packet[4] = 64;  // Cur hop limit
+        packet[5] = 0x80; // Flags: Managed
+        packet[6..8].copy_from_slice(&1800u16.to_be_bytes()); // Router lifetime
+        packet[8..12].copy_from_slice(&30000u32.to_be_bytes()); // Reachable time
+        packet[12..16].copy_from_slice(&1000u32.to_be_bytes()); // Retrans timer
+        // Options: Source Link-Layer Address
+        packet[16] = 1;  // Type
+        packet[17] = 1;  // Length (8 bytes)
+        packet[18..24].copy_from_slice(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]); // MAC
+        // End option
+        packet[24] = 0;  // Pad
+        packet[25] = 0;  // Pad
+
+        let ndp = parse(&packet, 0).unwrap();
+        assert_eq!(ndp.message_type, NdpMessageType::RouterAdvertisement);
+        assert!(ndp.router_advertisement.is_some());
+        let ra = ndp.router_advertisement.unwrap();
+        assert!(ra.flags.contains(RaFlags::MANAGED));
+        assert_eq!(ra.router_lifetime, 1800);
+    }
+}

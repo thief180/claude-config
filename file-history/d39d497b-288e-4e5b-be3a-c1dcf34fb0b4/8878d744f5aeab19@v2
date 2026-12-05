@@ -1,0 +1,211 @@
+//! Telemetry integration for response engine
+
+use anyhow::Result;
+use netsword_telemetry::{TelemetryModule, types::TelemetryConfig};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Response telemetry wrapper
+#[derive(Clone)]
+pub struct ResponseTelemetry {
+    module: Option<Arc<TelemetryModule>>,
+    last_export: Instant,
+    export_interval: Duration,
+}
+
+impl ResponseTelemetry {
+    /// Create new response telemetry (returns None if telemetry not configured)
+    pub async fn new(config: &TelemetryConfig) -> Result<Option<Self>> {
+        if !config.metrics.enabled {
+            return Ok(None);
+        }
+
+        let module = Arc::new(TelemetryModule::new(config.clone()).await?);
+        Ok(Some(Self {
+            module: Some(module),
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(config.metrics.interval_seconds),
+        }))
+    }
+
+    /// Create disabled telemetry (no-op)
+    pub fn disabled() -> Self {
+        Self {
+            module: None,
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(60),
+        }
+    }
+
+    /// Record action executed
+    pub fn record_action_executed(&self, action_type: &str, target_type: &str, success: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.actions.executed",
+                1.0,
+                vec![
+                    ("action_type".into(), action_type.to_string()),
+                    ("target_type".into(), target_type.to_string()),
+                    ("success".into(), success.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record action latency
+    pub fn record_action_latency(&self, action_type: &str, latency_ms: f64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.actions.latency_ms",
+                latency_ms,
+                vec![
+                    ("action_type".into(), action_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record approval request
+    pub fn record_approval_requested(&self, action_type: &str, auto_approve: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.approvals.requested",
+                1.0,
+                vec![
+                    ("action_type".into(), action_type.to_string()),
+                    ("auto_approve".into(), auto_approve.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record approval decision
+    pub fn record_approval_decision(&self, action_type: &str, approved: bool, timed_out: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.approvals.decision",
+                1.0,
+                vec![
+                    ("action_type".into(), action_type.to_string()),
+                    ("approved".into(), approved.to_string()),
+                    ("timed_out".into(), timed_out.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record approval timeout
+    pub fn record_approval_timeout(&self, action_type: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.approvals.timeout",
+                1.0,
+                vec![
+                    ("action_type".into(), action_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record rollback
+    pub fn record_rollback(&self, action_type: &str, success: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.rollbacks",
+                1.0,
+                vec![
+                    ("action_type".into(), action_type.to_string()),
+                    ("success".into(), success.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record firewall rule added/removed
+    pub fn record_firewall_rule(&self, operation: &str, rule_type: &str, success: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.firewall.rules",
+                1.0,
+                vec![
+                    ("operation".into(), operation.to_string()),
+                    ("rule_type".into(), rule_type.to_string()),
+                    ("success".into(), success.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record quarantine action
+    pub fn record_quarantine(&self, operation: &str, success: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.quarantine",
+                1.0,
+                vec![
+                    ("operation".into(), operation.to_string()),
+                    ("success".into(), success.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record connection reset
+    pub fn record_connection_reset(&self, protocol: &str, success: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.connection_resets",
+                1.0,
+                vec![
+                    ("protocol".into(), protocol.to_string()),
+                    ("success".into(), success.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record rate limit action
+    pub fn record_rate_limit(&self, ip: &str, duration_secs: u64, success: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.rate_limits",
+                1.0,
+                vec![
+                    ("ip".into(), ip.to_string()),
+                    ("duration_secs".into(), duration_secs.to_string()),
+                    ("success".into(), success.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record action error
+    pub fn record_error(&self, component: &str, error_type: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.errors",
+                1.0,
+                vec![
+                    ("component".into(), component.to_string()),
+                    ("error_type".into(), error_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record active actions count
+    pub fn record_active_actions(&self, count: usize) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "response.active_actions",
+                count as f64,
+                vec![],
+            );
+        }
+    }
+
+    /// Check if telemetry is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.module.is_some()
+    }
+}

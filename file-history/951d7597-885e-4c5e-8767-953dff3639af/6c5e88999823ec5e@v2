@@ -1,0 +1,301 @@
+import { AlertExplainability, Alert } from '../types';
+import {
+  Brain, Shield, AlertTriangle, Eye, ExternalLink, Copy, ChevronRight,
+  CheckCircle, XCircle, HelpCircle, Zap, Target, Layers,
+} from 'lucide-react';
+import { useState } from 'react';
+
+interface AlertExplainabilityPanelProps {
+  explainability: AlertExplainability | null;
+  alert: Alert | null;
+}
+
+export function AlertExplainabilityPanel({ explainability, alert }: AlertExplainabilityPanelProps) {
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
+    ruleLogic: true,
+    evidence: true,
+    mitre: true,
+    recommendations: true,
+    similar: false,
+  });
+
+  const toggleSection = (section: string) => {
+    setExpandedSections(prev => ({ ...prev, [section]: !prev[section] }));
+  };
+
+  if (!explainability || !alert) {
+    return (
+      <div className="hidden lg:flex lg:w-80 flex-col bg-white dark:bg-dark-card border-l border-slate-200 dark:border-dark-border animate-in" role="complementary" aria-label="Alert explainability">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border">
+          <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <Brain className="w-5 h-5 text-primary-600" aria-hidden="true" />
+            Explainability
+          </h3>
+        </div>
+        <div className="flex-1 flex items-center justify-center p-4">
+          <div className="text-center text-slate-500 dark:text-slate-400">
+            <Brain className="w-12 h-12 mx-auto mb-3 text-slate-300 dark:text-slate-600" aria-hidden="true" />
+            <p>Select an alert to see explainability details</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="hidden lg:flex lg:w-80 flex-col bg-white dark:bg-dark-card border-l border-slate-200 dark:border-dark-border animate-in" role="complementary" aria-label="Alert explainability">
+      {/* Header */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border sticky top-0 bg-white dark:bg-dark-card z-10">
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <Brain className="w-5 h-5 text-primary-600" aria-hidden="true" />
+            Explainability
+          </h3>
+          <span className="px-2 py-0.5 text-xs font-medium bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300 rounded">
+            Confidence: {Math.round(explainability.confidence * 100)}%
+          </span>
+        </div>
+        <div className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+          Rule: <span className="font-mono text-primary-600 dark:text-primary-400">{alert.ruleId}</span>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* Rule Logic Section */}
+        <ExplainabilitySection
+          title="Rule Logic"
+          icon={Shield}
+          expanded={expandedSections.ruleLogic}
+          onToggle={() => toggleSection('ruleLogic')}
+          iconColor="text-blue-600"
+        >
+          <div className="space-y-3">
+            <div className="bg-slate-50 dark:bg-slate-800/50 rounded-lg p-3">
+              <h5 className="font-medium text-slate-900 dark:text-white mb-2">Detection Logic</h5>
+              <pre className="text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap overflow-x-auto">
+                {explainability.ruleLogic || 'No rule logic available'}
+              </pre>
+            </div>
+
+            {explainability.matchedFields.length > 0 && (
+              <div>
+                <h5 className="font-medium text-slate-900 dark:text-white mb-2">Matched Fields</h5>
+                <div className="flex flex-wrap gap-2">
+                  {explainability.matchedFields.map(field => (
+                    <span key={field} className="px-2 py-1 text-xs bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300 rounded font-mono">
+                      {field}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {explainability.thresholds.length > 0 && (
+              <div>
+                <h5 className="font-medium text-slate-900 dark:text-white mb-2">Thresholds</h5>
+                <div className="space-y-1">
+                  {explainability.thresholds.map((threshold, i) => (
+                    <div key={i} className="flex items-center justify-between text-sm p-2 bg-slate-50 dark:bg-slate-800/50 rounded">
+                      <span className="font-mono text-slate-700 dark:text-slate-300">{threshold.field}</span>
+                      <div className="flex items-center gap-2">
+                        <span className={`px-2 py-0.5 text-xs rounded ${
+                          threshold.met ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'
+                        }`}>
+                          {threshold.met ? 'Met' : 'Not Met'}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 font-mono">
+                          {threshold.operator} {threshold.value}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </ExplainabilitySection>
+
+        {/* Evidence Section */}
+        <ExplainabilitySection
+          title="Evidence"
+          icon={Eye}
+          expanded={expandedSections.evidence}
+          onToggle={() => toggleSection('evidence')}
+          iconColor="text-emerald-600"
+        >
+          <div className="space-y-3">
+            {explainability.evidence.length === 0 ? (
+              <p className="text-slate-500 dark:text-slate-400 text-sm">No evidence collected for this alert</p>
+            ) : (
+              explainability.evidence.map((ev, i) => (
+                <div key={i} className="bg-slate-50 dark:bg-slate-800/50 rounded-lg p-3 border border-slate-200 dark:border-dark-border">
+                  <div className="flex items-start gap-3">
+                    <div className="flex-shrink-0 w-8 h-8 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
+                      <span className="text-xs font-bold text-primary-700 dark:text-primary-300">{i + 1}</span>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="font-medium text-slate-900 dark:text-white">{ev.type}</span>
+                        <span className="px-1.5 py-0.5 text-xs bg-slate-200 dark:bg-slate-700 rounded">{ev.source}</span>
+                      </div>
+                      <p className="text-sm text-slate-600 dark:text-slate-400 font-mono">{ev.description}</p>
+                      {ev.rawData && (
+                        <details className="mt-2">
+                          <summary className="text-xs text-primary-600 dark:text-primary-400 cursor-pointer">View raw data</summary>
+                          <pre className="mt-1 text-xs font-mono text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 p-2 rounded overflow-x-auto">
+                            {JSON.stringify(ev.rawData, null, 2)}
+                          </pre>
+                        </details>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </ExplainabilitySection>
+
+        {/* MITRE Mapping Section */}
+        <ExplainabilitySection
+          title="MITRE ATT&CK Mapping"
+          icon={Target}
+          expanded={expandedSections.mitre}
+          onToggle={() => toggleSection('mitre')}
+          iconColor="text-red-600"
+        >
+          <div className="space-y-3">
+            {explainability.mitreMapping.length === 0 ? (
+              <p className="text-slate-500 dark:text-slate-400 text-sm">No MITRE techniques mapped</p>
+            ) : (
+              explainability.mitreMapping.map((mapping, i) => (
+                <div key={i} className="bg-slate-50 dark:bg-slate-800/50 rounded-lg p-3 border border-slate-200 dark:border-dark-border">
+                  <div className="flex items-start gap-3">
+                    <a href={mapping.url} target="_blank" rel="noopener noreferrer" className="flex-shrink-0">
+                      <span className="px-2 py-1 text-xs font-mono bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400 rounded">
+                        {mapping.techniqueId}
+                      </span>
+                    </a>
+                    <div className="flex-1 min-w-0">
+                      <h5 className="font-medium text-slate-900 dark:text-white">{mapping.techniqueName}</h5>
+                      <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">{mapping.description}</p>
+                      <div className="flex items-center gap-2 mt-2">
+                        <span className="px-2 py-0.5 text-xs rounded-full bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">
+                          Tactic: {mapping.tactic.replace('-', ' ')}
+                        </span>
+                        <a href={mapping.url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary-600 dark:text-primary-400 hover:underline flex items-center gap-1">
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                          View on MITRE
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </ExplainabilitySection>
+
+        {/* Recommendations Section */}
+        <ExplainabilitySection
+          title="Recommendations"
+          icon={Zap}
+          expanded={expandedSections.recommendations}
+          onToggle={() => toggleSection('recommendations')}
+          iconColor="text-amber-600"
+        >
+          <div className="space-y-2">
+            {explainability.recommendations.length === 0 ? (
+              <p className="text-slate-500 dark:text-slate-400 text-sm">No recommendations available</p>
+            ) : (
+              explainability.recommendations.map((rec, i) => (
+                <div key={i} className="flex items-start gap-3 p-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
+                  <Zap className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="flex-1">
+                    <h5 className="font-medium text-slate-900 dark:text-white">{rec.title}</h5>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">{rec.description}</p>
+                    {rec.actions && rec.actions.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {rec.actions.map((action, ai) => (
+                          <button key={ai} className="btn-secondary text-xs px-2 py-1" onClick={() => navigator.clipboard.writeText(action)}>
+                            <Copy className="w-3 h-3 mr-1" aria-hidden="true" />
+                            Copy Command
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </ExplainabilitySection>
+
+        {/* Similar Alerts Section */}
+        <ExplainabilitySection
+          title="Similar Alerts"
+          icon={Layers}
+          expanded={expandedSections.similar}
+          onToggle={() => toggleSection('similar')}
+          iconColor="text-purple-600"
+        >
+          <div className="space-y-2">
+            {explainability.similarAlerts.length === 0 ? (
+              <p className="text-slate-500 dark:text-slate-400 text-sm">No similar alerts found</p>
+            ) : (
+              explainability.similarAlerts.map((similar, i) => (
+                <div key={i} className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg border border-slate-200 dark:border-dark-border hover:border-primary-300 dark:hover:border-primary-700 transition-colors cursor-pointer">
+                  <div className="flex items-center justify-between">
+                    <div className="flex-1 min-w-0">
+                      <div className="font-medium text-slate-900 dark:text-white truncate">{similar.title}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">{similar.id}</div>
+                    </div>
+                    <span className={`px-2 py-0.5 text-xs rounded-full ${
+                      similar.severity === 'critical' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' :
+                      similar.severity === 'high' ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400' :
+                      similar.severity === 'medium' ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400' :
+                      'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400'
+                    }`}>
+                      {similar.severity}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
+                    <span>{similar.similarityScore}% match</span>
+                    <span>{new Date(similar.timestamp).toLocaleDateString()}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </ExplainabilitySection>
+      </div>
+    </div>
+  );
+}
+
+interface ExplainabilitySectionProps {
+  title: string;
+  icon: React.ComponentType<{ className?: string }>;
+  expanded: boolean;
+  onToggle: () => void;
+  iconColor: string;
+  children: React.ReactNode;
+}
+
+function ExplainabilitySection({ title, icon: Icon, expanded, onToggle, iconColor, children }: ExplainabilitySectionProps) {
+  return (
+    <div className="bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg overflow-hidden">
+      <button
+        onClick={onToggle}
+        className="w-full px-4 py-3 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+        aria-expanded={expanded}
+      >
+        <Icon className={`w-5 h-5 ${iconColor}`} aria-hidden="true" />
+        <span className="font-medium text-slate-900 dark:text-white">{title}</span>
+        <span className="ml-auto text-slate-400">
+          {expanded ? '−' : '+'}
+        </span>
+      </button>
+      {expanded && <div className="px-4 pb-4">{children}</div>}
+    </div>
+  );
+}

@@ -1,0 +1,214 @@
+# Threat Model: LinkedIn Job Auto-Applier
+
+## Assets to Protect
+
+| Asset | Classification | Impact if Compromised |
+|-------|----------------|----------------------|
+| CV (structured_cv.json) | PII + IP | Identity theft, profile cloning |
+| LinkedIn Session (li_at cookie) | Auth Token | Account takeover, spam, reputation damage |
+| Composio API Key | Credential | Unauthorized LinkedIn actions, billing |
+| Application History | PII + Behavioral | Profiling, discrimination risk |
+| Recruiter Communications | PII (third-party) | Privacy violation, trust breach |
+| Evidence Chain (screenshots, logs) | Audit Trail | Repudiation, legal defensibility |
+
+## Threat Actors
+
+| Actor | Motivation | Capability |
+|-------|------------|------------|
+| Malicious Insider | Data theft, sabotage | Full local access |
+| Malware/Ransomware | Credential theft, encryption | Local execution |
+| LinkedIn Security | TOS enforcement, bot detection | Platform-level monitoring |
+| Recruiter (malicious) | Social engineering, phishing | Social, platform access |
+| Script Kiddie | Defacement, disruption | Automated tools |
+
+## Attack Surface
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        LOCAL MACHINE                            │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
+│  │  CV File    │  │  SQLite DB  │  │  Logs/      │              │
+│  │  (docx)     │  │  (findings) │  │  Evidence   │              │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘              │
+│         │                │                │                      │
+│  ┌──────▼────────────────▼────────────────▼──────┐              │
+│  │           PYTHON PROCESS (Claude Code)        │              │
+│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐         │              │
+│  │  │ Hooks   │ │ Agents  │ │ Scripts │         │              │
+│  │  └────┬────┘ └────┬────┘ └────┬────┘         │              │
+│  └───────┼───────────┼───────────┼──────────────┘              │
+│          │           │           │                             │
+│  ┌───────▼───────────▼───────────▼──────────────┐              │
+│  │           COMPOSIO MCP CLIENT                 │              │
+│  │  (Authenticated HTTP → composio.dev API)      │              │
+│  └─────────────────────┬────────────────────────┘              │
+│                        │                                       │
+│  ┌─────────────────────▼────────────────────────┐              │
+│  │         PLAYWRIGHT BROWSER CONTEXT            │              │
+│  │  (Persistent Profile → linkedin.com)          │              │
+│  └───────────────────────────────────────────────┘              │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+                    ┌─────────────────┐
+                    │   INTERNET      │
+                    │  linkedin.com   │
+                    │  composio.dev   │
+                    │  api.github.com │
+                    └─────────────────┘
+```
+
+## Threat Scenarios & Mitigations
+
+### T1: Credential Theft (li_at cookie, Composio API Key)
+**Vectors**: Malware, memory dump, git leak, log leakage
+**Impact**: Account takeover, unauthorized applications, spam
+**Mitigations**:
+- Secrets in 1Password/Bitwarden/OS keyring only (never files)
+- `validate_opsec_output.py` scans all output for tokens → defang + alert
+- `validate_opsec_write.py` blocks writing secrets to any file
+- Playwright profile encrypted at rest (OS keychain)
+- Composio token rotation via OAuth refresh (short-lived access tokens)
+- Git pre-commit hook: `git-secrets` / `truffleHog` scan
+
+### T2: TOS Violation / Account Ban
+**Vectors**: Rate limit exceed, mass apply, bot detection, captcha bypass
+**Impact**: LinkedIn account restriction/ban, loss of network
+**Mitigations**:
+- `validate_scope.py` enforces: 30s search, 60s apply, 50 searches/day, 10 applies/day
+- `validate_destructive.py` blocks: bulk actions, captcha bypass, fake profiles
+- `job_criteria.json` excludes senior/lead titles (reduces false positives)
+- Human-like delays: random jitter 10-30% on intervals
+- Playwright: realistic viewport, user-agent, headers, cookies
+- Daily opsec audit: `opsec-validator` reviews rate limit compliance
+
+### T3: False Claims in Applications (Fraud)
+**Vectors**: LLM hallucination, over-optimization, template leakage
+**Impact**: Reputation damage, legal liability, offer rescission
+**Mitigations**:
+- `validate_opsec_write.py`: Diffs generated CV/CL vs `structured_cv.json`
+  - Blocks ANY skill not in source CV (fuzzy match 85% threshold)
+  - Blocks experience claims exceeding CV (years, team size, budget)
+- `cv-tailor` prompt: explicit "NEVER invent, only reorder/rephrase"
+- `ats-optimizer` validates keyword density natural (not stuffing)
+- Human review gate for `pending_review` bucket (50-69 score)
+
+### T4: Data Leakage (PII Exposure)
+**Vectors**: Logs, screenshots, evidence files, git commits
+**Impact**: Privacy violation (candidate + recruiters), GDPR/Chile Law 19.628
+**Mitigations**:
+- `validate_opsec_output.py`: Defangs emails, phones, IPs, tokens in ALL output
+- `log_evidence.py`: Hashes output, stores minimal metadata
+- Evidence screenshots: Auto-redact PII regions (Playwright locator + PIL)
+- Retention policy: `evidence/raw/` purged > 90 days (keep processed + screenshots)
+- Third-party PII (recruiter names): Minimal, pseudonymized in logs
+- Encrypted backup: Age/GPG for evidence packages
+
+### T5: Repudiation / Audit Trail Tampering
+**Vectors**: Log deletion, hash collision, timestamp manipulation
+**Impact**: Cannot prove compliance, legal defensibility lost
+**Mitigations**:
+- `log_evidence.py`: Append-only JSONL + SHA-256 chain (`chain_of_custody.log`)
+- Dual logging: `operations.log` (detailed) + `chain_of_custody.log` (immutable)
+- File permissions: `evidence/` read-only after write (OS ACL)
+- Hash verification: `sha256sum -c` on evidence at phase boundaries
+- Git commits: Atomic per feature, signed (GPG), push to remote
+
+### T6: Supply Chain / Dependency Attack
+**Vectors**: Malicious PyPI/npm package, Composio MCP compromise
+**Impact**: RCE, credential exfil, data corruption
+**Mitigations**:
+- `pyproject.toml` + `package-lock.json` pinned versions
+- `pip-audit` / `npm audit` in CI + pre-commit
+- Dependencies: Minimal, well-maintained (requests, pydantic, playwright, composio)
+- Composio: Official MCP server, API key scoped (read-only where possible)
+- Virtual env isolation: `.venv` per project, no global installs
+
+### T7: LinkedIn Platform Changes (Selector Breakage)
+**Vectors**: UI redesign, A/B tests, new anti-bot measures
+**Impact**: Scraper/apply fails silently or incorrectly
+**Mitigations**:
+- `linkedin_selectors.json`: Multiple fallback selectors per element
+- `job-scraper`: Validates response structure, alerts on schema drift
+- `application-submitter`: Confirms submission via multiple signals (screenshot + app ID + toast)
+- Monitoring: Daily health check job → alert if 0 applications submitted
+- Playwright: Visual regression screenshots on critical paths
+
+### T8: Composio API Failure / Rate Limit
+**Vectors**: Service outage, API changes, quota exhaustion
+**Impact**: Pipeline halt, missed applications
+**Mitigations**:
+- Circuit breaker: 3 failures → pause 1h, alert
+- Fallback: Playwright direct automation for critical paths (apply, messages)
+- Queue persistence: `auto_apply_queue.jsonl` survives restarts
+- Retry with exponential backoff (max 3, then dead letter queue)
+- Daily quota tracking: `daily_limits.json` + `operations.log` analysis
+
+## Risk Matrix
+
+| Threat | Likelihood | Impact | Risk Level | Residual (with mitigations) |
+|--------|------------|--------|------------|----------------------------|
+| Credential Theft | Medium | Critical | **HIGH** | Low (secrets management + output scanning) |
+| TOS Violation / Ban | Medium | High | **HIGH** | Low (rate limits + destructive action blocks) |
+| False Claims | Low | High | **MEDIUM** | Very Low (write hook validation + human gate) |
+| Data Leakage | Medium | High | **HIGH** | Low (defanging + retention + encryption) |
+| Audit Tampering | Low | High | **MEDIUM** | Very Low (append-only + hash chain + GPG) |
+| Supply Chain | Low | Critical | **MEDIUM** | Low (pinning + audit + isolation) |
+| Selector Breakage | High | Medium | **HIGH** | Medium (fallbacks + monitoring + visual regression) |
+| Composio Failure | Medium | Medium | **MEDIUM** | Low (circuit breaker + fallback + persistence) |
+
+## Incident Response Playbook
+
+### Severity 1: Account Compromise (Credential Theft)
+1. **Immediate**: Revoke Composio API key, rotate li_at cookie (logout all sessions)
+2. **Contain**: Stop all automation (`LINKEDIN_PHASE=emergency`)
+3. **Assess**: Audit `operations.log` for unauthorized actions
+4. **Remediate**: Re-auth Composio, verify no spam sent
+5. **Report**: Document in `logs/incident_<timestamp>.md`
+6. **Prevent**: Review secret storage, rotate all credentials
+
+### Severity 2: LinkedIn Account Restriction
+1. **Immediate**: Pause all applications (`validate_scope.py` will block)
+2. **Assess**: Check `logs/opsec.log` for rate limit alerts, `operations.log` for last actions
+3. **Appeal**: If wrongful, use LinkedIn help center with audit trail evidence
+4. **Remediate**: Increase delays, reduce daily limits, review selectors
+5. **Resume**: Gradual ramp (25% → 50% → 100% over 1 week)
+
+### Severity 3: False Claim Detected in Submitted Application
+1. **Immediate**: Block further applications from that CV version
+2. **Assess**: Which job, which claim, how it bypassed hooks
+3. **Remediate**: Withdraw application if possible (Composio/LinkedIn), notify recruiter if contacted
+4. **Root Cause**: Fix `validate_opsec_write.py` gap, add regression test
+5. **Audit**: Scan all submitted applications for same pattern
+
+### Severity 4: Data Leak in Logs/Evidence
+1. **Immediate**: Identify leaked data, purge from logs (append tombstone)
+2. **Assess**: Scope (candidate PII vs third-party), retention copies
+3. **Remediate**: Rotate affected credentials, notify affected parties if required
+4. **Prevent**: Strengthen `validate_opsec_output.py` patterns
+
+## Compliance Mapping
+
+| Requirement | Control | Evidence |
+|-------------|---------|----------|
+| LinkedIn User Agreement | Rate limits, no spam, no fake profiles | `daily_limits.json`, `validate_destructive.py`, `operations.log` |
+| LinkedIn Professional Community Policies | Honest representation, no deception | `validate_opsec_write.py`, `cv-tailor` prompt, human review gate |
+| Chile Law 19.628 (Data Protection) | PII minimization, retention, consent | `validate_opsec_output.py`, 90-day purge, candidate-owned data |
+| GDPR (if EU recruiters) | Right to erasure, data portability | `evidence/` purge script, JSONL export |
+| robots.txt Compliance | Respect crawl-delay, disallowed paths | `job-scraper` checks robots.txt before scrape |
+
+## Security Testing Checklist (Pre-Deploy)
+
+- [ ] `validate_scope.py` blocks out-of-criteria job application
+- [ ] `validate_destructive.py` blocks mass message/apply patterns
+- [ ] `validate_opsec_write.py` catches invented skill in CV
+- [ ] `validate_opsec_write.py` catches inflated years experience
+- [ ] `validate_opsec_output.py` detects li_at cookie in output
+- [ ] `validate_opsec_output.py` detects email/phone in output
+- [ ] `log_evidence.py` creates valid SHA-256 chain
+- [ ] `chain_of_custody.log` verifies end-to-end
+- [ ] Secrets not in git history (`git log --all --full-history -- <secret>`)
+- [ ] Dependencies audit clean (`pip-audit`, `npm audit`)
+- [ ] Playwright profile isolated (separate user data dir)
+- [ ] Composio API key scoped correctly (read-only where possible)
+- [ ] Backup/restore of `evidence/` + `findings/` tested

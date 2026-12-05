@@ -1,0 +1,141 @@
+//! eBPF capture backend using Aya
+
+#[cfg(feature = "ebpf")]
+use {
+    anyhow::{anyhow, Result},
+    aya::{
+        maps::{MapData, PerfEventArray},
+        programs::{Xdp, XdpLink},
+        Ebpf,
+    },
+    aya_log::EbpfLogger,
+    bytes::BytesMut,
+    netsword_config::CaptureConfig,
+    std::convert::TryInto,
+    crate::CaptureBackend,
+};
+
+#[cfg(feature = "ebpf")]
+pub struct EbpfBackend {
+    bpf: Option<Ebpf>,
+    perf_array: Option<PerfEventArray<MapData>>,
+    links: Vec<XdpLink>,
+    config: CaptureConfig,
+    interface_index: u32,
+}
+
+#[cfg(feature = "ebpf")]
+impl EbpfBackend {
+    pub fn new(config: &CaptureConfig) -> Result<Self> {
+        let interface_index = get_interface_index(&config.interface)?;
+
+        Ok(Self {
+            bpf: None,
+            perf_array: None,
+            links: Vec::new(),
+            config: config.clone(),
+            interface_index,
+        })
+    }
+}
+
+#[cfg(feature = "ebpf")]
+impl EbpfBackend {
+    pub async fn start(&mut self) -> Result<()> {
+        // Load eBPF program
+        let mut bpf = Ebpf::load(include_bytes_aligned!("../../../../ebpf/capture.o"))?;
+
+        // Initialize logging
+        EbpfLogger::init(&mut bpf)?;
+
+        // Get XDP program
+        let program: &mut Xdp = bpf.program_mut("xdp_capture")
+            .ok_or_else(|| anyhow!("xdp_capture program not found"))?
+            .try_into()?;
+
+        program.load()?;
+        let link = program.attach(self.interface_index)
+            .map_err(|e| anyhow!("Failed to attach XDP program: {}", e))?;
+
+        // Get perf event array
+        let perf_array = PerfEventArray::try_from(
+            bpf.map_mut("PACKETS")
+                .ok_or_else(|| anyhow!("PACKETS map not found"))?
+        )?;
+
+        self.bpf = Some(bpf);
+        self.perf_array = Some(perf_array);
+        self.links.push(link);
+
+        tracing::info!(
+            "eBPF XDP program attached to interface {}",
+            self.config.interface
+        );
+
+        Ok(())
+    }
+
+    pub async fn stop(&mut self) -> Result<()> {
+        if let Some(bpf) = self.bpf.take() {
+            // Detach programs
+            for link in self.links.drain(..) {
+                let _ = link.detach();
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn receive(&mut self, buffers: &mut [BytesMut]) -> Result<usize> {
+        let Some(perf_array) = &mut self.perf_array else {
+            return Ok(0);
+        };
+
+        let mut received = 0;
+
+        // Read from perf buffers
+        for cpu_id in 0..num_cpus::get() {
+            if let Some(mut perf) = perf_array.get(cpu_id, None) {
+                let events = perf.read().await?;
+                for event in events {
+                    if received >= buffers.len() {
+                        break;
+                    }
+                    let data = event.as_slice();
+                    if !data.is_empty() {
+                        buffers[received].extend_from_slice(data);
+                        received += 1;
+                    }
+                }
+            }
+        }
+
+        Ok(received)
+    }
+
+    pub fn stats(&self) -> crate::CaptureStats {
+        crate::CaptureStats::default()
+    }
+
+    pub fn interface_index(&self) -> u32 {
+        self.interface_index
+    }
+}
+
+fn get_interface_index(name: &str) -> Result<u32> {
+    use std::fs;
+    let path = format!("/sys/class/net/{}/ifindex", name);
+    let content = fs::read_to_string(path)
+        .map_err(|_| anyhow!("Interface {} not found", name))?;
+    content.trim().parse()
+        .map_err(|_| anyhow!("Invalid ifindex for {}", name))
+}
+
+#[cfg(not(feature = "ebpf"))]
+pub struct EbpfBackend;
+
+#[cfg(not(feature = "ebpf"))]
+impl EbpfBackend {
+    pub fn new(_config: &CaptureConfig) -> Result<Self> {
+        Err(anyhow::anyhow!("eBPF feature not enabled"))
+    }
+}

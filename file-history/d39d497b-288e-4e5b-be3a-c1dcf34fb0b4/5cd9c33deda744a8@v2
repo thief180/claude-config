@@ -1,0 +1,44 @@
+[package]
+name = "claude-fallback-proxy"
+version = "0.1.0"
+edition = "2021"
+description = "Fallback proxy for Claude Code - retries failed requests via alternative models (Gemini, Groq, OpenRouter)"
+license = "MIT"
+
+[dependencies]
+# HTTP server/client
+axum = { version = "0.7", features = ["ws", "json"] }
+tokio = { version = "1.0", features = ["full", "rt-multi-thread", "macros", "time"] }
+hyper = { version = "1.0", features = ["full", "client", "http1", "http2"] }
+http = "1.0"
+http-body = "1.0"
+bytes = "1.0"
+
+# Config
+figment = { version = "0.11", features = ["toml", "env", "serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+
+# Logging
+tracing = { version = "0.1", features = ["std"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "ansi"] }
+
+# Utilities
+anyhow = "1.0"
+thiserror = "1.0"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+dashmap = "5.0"
+parking_lot = "0.12"
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "stream"] }
+rand = "0.8"
+
+# Async utilities
+futures = "0.3"
+tokio-util = { version = "0.7", features = ["full"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

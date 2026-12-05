@@ -1,0 +1,73 @@
+
+1. Stack Profesional para Blue Team & Detection Engineering
+
+• SIEM / Analítica: Wazuh (open-source ideal para desplegar en laboratorio o producción), Elastic Security (ELK) o Splunk.
+• Lenguajes y Formatos Estándar:
+    • Sigma (reglas de detección agnósticas al SIEM) y YARA (detección de malware en archivos/memoria).
+    • Python (scripts de enriquecimiento de IOCs, parsing de logs masivos, automatización SOAR) y PowerShell / Bash (recolección forense en endpoints).
+• Análisis Forense y Red: Zeek / Suricata (telemetría de red), Velociraptor (DFIR en endpoints) y Wireshark / tshark.
+
+2. Reglas de Seguridad y Hooks Deterministas (.claude/)
+
+En Blue Team, el mayor riesgo es contaminar la evidencia forense o aislar un servidor crítico de producción por un falso positivo. Los Hooks actúan como salvaguardas operativas:
+
+A. CLAUDE.md (Estándares de Defensa y Cadena de Custodia)
+
+markdown
+# Proyecto: Blue Team Detection Engineering & Incident Response
+
+## Reglas Críticas de Operación (Inquebrantables)
+1. **Integridad Forense (Read-Only First):** Nunca modificar, sobrescribir ni eliminar archivos originales en `evidence/` o `pcaps/`. Todo análisis se hace sobre copias con hash SHA-256 verificado.
+2. **Descontaminación (Defang) de IOCs:** Toda URL, IP o dominio malicioso documentado en reportes o código debe escribirse neutralizado (ej. `hxxp://malicious[.]com`, `192[.]0[.]2[.]1`).
+3. **Detección Basada en Comportamiento:** Priorizar reglas Sigma/YARA basadas en TTPs (tácticas, técnicas y procedimientos) sobre hashes estáticos fáciles de evadir.
+4. **Cero Falsos Positivos:** Toda regla nueva debe validarse contra logs limpios (`baseline_logs/`) antes de aprobarse.
+
+## Mapeo Estándar
+- Etiquetar todas las detecciones y playbooks con **MITRE ATT&CK** y **MITRE D3FEND**.
+Usa el código con precaución.
+
+B. Hook de Validación de Reglas (.claude/settings.json)
+
+Cada vez que Claude cree o modifique una regla Sigma o YARA, un hook PostToolUse ejecuta automáticamente el compilador/validador (sigma check o yarac) para garantizar que la sintaxis sea 100% válida antes de pasar a producción:
+json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/validate_detections.py"
+          }
+        ]
+      }
+    ]
+  }
+}
+Usa el código con precaución.
+
+3. División del Trabajo con Subagentes Especializados
+
+Divide tu centro de operaciones defensivas en 4 subagentes aislados en .claude/agents/:
+
+Subagente (.claude/agents/)    Modelo    Misión Exclusiva
+soc-triage    Sonnet    Procesa alertas crudas (JSON/Sysmon/Zeek), extrae Indicadores de Compromiso (IOCs), construye la línea de tiempo del incidente y descarta falsos positivos conocidos.
+detection-engineer    Opus    Redacta reglas Sigma, YARA o consultas KQL/SPL basadas en nuevas amenazas, las traduce al formato de tu SIEM y las prueba contra logs benignos y maliciosos.
+dfir-investigator    Opus    Analiza artefactos profundos (volcados de procesos, persistencia en Registro/Cron, tráfico PCAP con tshark, logs de autenticación) para hallar la causa raíz (Root Cause).
+soar-automator    Sonnet    Desarrolla playbooks en Python/webhooks para enriquecer alertas (consultando APIs de Threat Intelligence) o ejecutar contención segura con aprobación humana.
+
+
+4. Servidores MCP y Skills Esenciales para Blue Team
+
+• VirusTotal / AbuseIPDB / MISP MCP: Permite que Claude consulte automáticamente la reputación de hashes, IPs y dominios sospechosos sin que tengas que copiar y pegar en el navegador.
+• Elasticsearch / Wazuh / SQLite MCP: Conecta a Claude directamente con tus índices de logs para que escriba y ejecute consultas de Threat Hunting en tiempo real sobre eventos reales.
+• GitHub MCP: Para gestionar tus reglas Sigma/YARA como Detection-as-Code (con control de versiones, revisiones por Pull Request y despliegue automático al SIEM).
+• Skill incident-playbook (SKILL.md): Define tus procedimientos operativos estándar (PICERL: Preparación, Identificación, Contención, Erradicación, Recuperación y Lecciones Aprendidas) para que cada incidente siga exactamente la misma disciplina.
+
+5. Flujo de Trabajo Eficiente (Threat Hunting o Proyecto Defensivo)
+
+1. Ingesta y Baseline: Guarda muestras de logs normales de tu infraestructura en baseline_logs/ para que el equipo de agentes sepa qué es "normal" en tu red.
+2. Caza o Análisis de Alerta (soc-triage + dfir-investigator): Pasa un lote de eventos sospechosos o un PCAP. El subagente extrae la línea de tiempo y los TTPs sin llenar tu chat principal de miles de líneas de log.
+3. Ingeniería de Detección (detection-engineer): Una vez identificado el ataque, pídele que genere la regla Sigma/YARA correspondiente y la valide con el hook contra baseline_logs/.
+4. Automatización (soar-automator): Convierte los pasos manuales de investigación en un script reutilizable para la próxima vez que ocurra esa alerta.

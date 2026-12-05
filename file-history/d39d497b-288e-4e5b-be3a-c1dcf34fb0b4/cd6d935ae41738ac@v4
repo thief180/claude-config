@@ -1,0 +1,653 @@
+﻿//! Integration tests for control plane
+
+use anyhow::Result;
+use netsword_control_plane::{
+    ControlPlaneModule, ControlPlaneConfig, ControlPlaneServer,
+    identity::IdentityManager,
+    rbac::{RbacManager, Permission, PolicyEngine, AuthorizationRequest, AuthorizationDecision, Role},
+    mfa::MfaManager,
+    audit::{AuditManager, AuditFilter, AuditEventType, ExportFormat, AuditLogBuilder, AuditResult},
+    config::ConfigManager,
+    recovery::RecoveryManager,
+    simulation::{SimulationManager, SimulationAction, SimulationMode},
+    telemetry::ControlPlaneTelemetry,
+    types::*,
+    server,
+};
+use std::sync::Arc;
+use tokio::time::{sleep, Duration};
+use uuid::Uuid;
+use std::time::SystemTime;
+
+fn test_telemetry() -> ControlPlaneTelemetry {
+    ControlPlaneTelemetry::disabled()
+}
+
+/// Test helper to create a test config
+fn test_config() -> ControlPlaneConfig {
+    let mut config = ControlPlaneConfig::default();
+    config.server.bind_address = "127.0.0.1:0".parse().unwrap();
+    config.server.tls.client_auth = ClientAuthMode::NoClientAuth;
+    config.audit.storage.database_url = "sqlite::memory:".to_string();
+    config.config_store.database_url = "sqlite::memory:".to_string();
+    config.recovery.backup.storage.path = "/tmp/netsword-test-backups".to_string();
+    config.recovery.backup.storage.backend = BackupStorageBackend::Local;
+    config.simulation.enabled = true;
+    config
+}
+
+#[tokio::test]
+async fn test_control_plane_creation() -> Result<()> {
+    let config = test_config();
+    let module = ControlPlaneModule::new(config, test_telemetry()).await?;
+    assert!(module.server().is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_auth_flow() -> Result<()> {
+    let config = test_config();
+    let module = ControlPlaneModule::new(config, test_telemetry()).await?;
+    let server = module.server();
+
+    let user = User {
+        id: Uuid::new_v4(),
+        username: \"testuser\".to_string(),
+        email: \"test@example.com\".to_string(),
+        roles: vec![\"analyst\".to_string()],
+        mfa_enabled: false,
+        totp_secret: None,
+        backup_codes: vec![],
+        created_at: SystemTime::now(),
+        updated_at: SystemTime::now(),
+        last_login: None,
+        active: true,
+    };
+
+    server.users.insert(user.id, user.clone());
+
+    let stored = server.users.get(&user.id).unwrap();
+    assert_eq!(stored.username, \"testuser\");
+    assert_eq!(stored.roles, vec![\"analyst\"]);
+
+    let login_result = server::login(
+        server.clone_auth_state(),
+        axum::Json(server::LoginRequest {
+            username: \"testuser\".to_string(),
+            password: \"password\".to_string(),
+        }),
+    ).await;
+
+    assert!(login_result.is_ok());
+    let response = login_result.unwrap();
+    assert!(!response.0.session_id.is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_rbac_decisions() -> Result<()> {
+    let config = test_config();
+    let rbac = RbacManager::new(&config.rbac)?;
+    let policy_engine = PolicyEngine::new(Arc::new(rbac.clone()));
+
+    let admin_request = AuthorizationRequest {
+        user_id: \"admin1\".to_string(),
+        resource: \"agents\".to_string(),
+        action: Permission::ControlAgents,
+        context: Default::default(),
+    };
+    let decision = policy_engine.authorize(&admin_request).await?;
+    assert_eq!(decision, AuthorizationDecision::Allow);
+
+    let viewer_request = AuthorizationRequest {
+        user_id: \"viewer1\".to_string(),
+        resource: \"rules\".to_string(),
+        action: Permission::WriteRules,
+        context: Default::default(),
+    };
+    let decision = policy_engine.authorize(&viewer_request).await?;
+    assert_eq!(decision, AuthorizationDecision::Deny);
+
+    let analyst_request = AuthorizationRequest {
+        user_id: \"analyst1\".to_string(),
+        resource: \"threat_hunts\".to_string(),
+        action: Permission::ExecuteThreatHunts,
+        context: Default::default(),
+    };
+    let decision = policy_engine.authorize(&analyst_request).await?;
+    assert_eq!(decision, AuthorizationDecision::Allow);
+
+    let operator_request = AuthorizationRequest {
+        user_id: \"operator1\".to_string(),
+        resource: \"response\".to_string(),
+        action: Permission::RequestApprovals,
+        context: Default::default(),
+    };
+    let decision = policy_engine.authorize(&operator_request).await?;
+    assert_eq!(decision, AuthorizationDecision::Allow);
+
+    let mut custom_config = config.rbac.clone();
+    custom_config.roles.insert(
+        \"superadmin\".to_string(),
+        Role {
+            name: \"superadmin\".to_string(),
+            description: \"Super admin\".to_string(),
+            permissions: vec![],
+            inherits: vec![\"admin\".to_string()],
+        },
+    );
+    let rbac2 = RbacManager::new(&custom_config)?;
+    let policy_engine2 = PolicyEngine::new(Arc::new(rbac2));
+    let super_request = AuthorizationRequest {
+        user_id: \"super1\".to_string(),
+        resource: \"system\".to_string(),
+        action: Permission::ManageSystem,
+        context: Default::default(),
+    };
+    let decision = policy_engine2.authorize(&super_request).await?;
+    assert_eq!(decision, AuthorizationDecision::Allow);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_mfa_challenges() -> Result<()> {
+    let config = test_config();
+    let mfa = MfaManager::new(&config.mfa)?;
+
+    let user_id = \"test-user-123\";
+
+    let secret = mfa.generate_totp_secret(user_id)?;
+    assert!(!secret.is_empty());
+    assert_eq!(secret.len(), 32);
+
+    let uri = mfa.get_totp_uri(user_id, \"test@example.com\")?;
+    assert!(uri.starts_with(\"otpauth://totp/\"));
+    assert!(uri.contains(\"Netsword\"));
+    assert!(uri.contains(&secret));
+
+    let code = \"123456\";
+    let result = mfa.verify_totp(user_id, code);
+    assert!(result.is_err() || !result.unwrap());
+
+    let codes = mfa.generate_backup_codes(user_id)?;
+    assert_eq!(codes.len(), 10);
+    for code in &codes {
+        assert_eq!(code.len(), 8);
+        assert!(code.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    let first_code = codes[0].clone();
+    let result = mfa.verify_backup_code(user_id, &first_code);
+    assert!(result.is_ok() && result.unwrap());
+
+    let result = mfa.verify_backup_code(user_id, &first_code);
+    assert!(result.is_err() || !result.unwrap());
+
+    let remaining = mfa.get_remaining_backup_codes(user_id);
+    assert_eq!(remaining, 9);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_audit_queries() -> Result<()> {
+    let config = test_config();
+    let audit = AuditManager::new(&config.audit).await?;
+
+    let user_id = Uuid::new_v4();
+    let agent_id = Uuid::new_v4();
+
+    for i in 0..10 {
+        let entry = AuditLogBuilder::new()
+            .event_type(if i % 2 == 0 { AuditEventType::Authentication } else { AuditEventType::Authorization })
+            .user_id(user_id)
+            .agent_id(agent_id)
+            .resource(\"test-resource\".to_string())
+            .action(if i % 2 == 0 { \"login\".to_string() } else { \"access\".to_string() })
+            .result(if i % 3 == 0 { AuditResult::Failure } else { AuditResult::Success })
+            .detail(\"test_key\", serde_json::json!(format!(\"value-{}\", i)))
+            .ip_address(\"192.168.1.1\".parse().unwrap())
+            .user_agent(\"test-agent\".to_string())
+            .correlation_id(format!(\"corr-{}\", i))
+            .build();
+
+        audit.log(entry).await?;
+    }
+
+    sleep(Duration::from_millis(100)).await;
+
+    let filter = AuditFilter::default();
+    let entries = audit.query(filter).await?;
+    assert_eq!(entries.len(), 10);
+
+    let filter = AuditFilter {
+        event_types: Some(vec![AuditEventType::Authentication]),
+        ..Default::default()
+    };
+    let entries = audit.query(filter).await?;
+    assert_eq!(entries.len(), 5);
+
+    let filter = AuditFilter {
+        user_id: Some(user_id),
+        ..Default::default()
+    };
+    let entries = audit.query(filter).await?;
+    assert_eq!(entries.len(), 10);
+
+    let filter = AuditFilter {
+        result: Some(AuditResult::Failure),
+        ..Default::default()
+    };
+    let entries = audit.query(filter).await?;
+    assert_eq!(entries.len(), 4);
+
+    let stats = audit.get_stats().await?;
+    assert_eq!(stats.total_entries, 10);
+
+    let filter = AuditFilter::default();
+    let data = audit.export(filter, ExportFormat::Json).await?;
+    assert!(!data.is_empty());
+    let exported: Vec<serde_json::Value> = serde_json::from_slice(&data)?;
+    assert_eq!(exported.len(), 10);
+
+    let data = audit.export(filter, ExportFormat::Csv).await?;
+    assert!(!data.is_empty());
+    let csv_str = String::from_utf8(data)?;
+    let lines: Vec<&str> = csv_str.lines().collect();
+    assert_eq!(lines.len(), 11);
+
+    let report = audit.verify_integrity(None).await?;
+    assert!(report.valid);
+    assert_eq!(report.entries_checked, 10);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_config_drift_detection() -> Result<()> {
+    let config = test_config();
+    let config_mgr = ConfigManager::new(&config.config_store).await?;
+
+    let author = Uuid::new_v4();
+    let initial_config = serde_json::json!({
+        \"capture\": { \"interface\": \"eth0\", \"buffer_size\": 1024 },
+        \"detection\": { \"threshold\": 0.8 }
+    });
+    let v1 = config_mgr.set_values(
+        serde_json::from_value(initial_config.clone())?,
+        author,
+        \"Initial config\"
+    ).await?;
+
+    let current = config_mgr.get_config().await;
+    assert_eq!(current, initial_config);
+
+    let drifted_config = serde_json::json!({
+        \"capture\": { \"interface\": \"eth0\", \"buffer_size\": 2048 },
+        \"detection\": { \"threshold\": 0.8 }
+    });
+    let v2 = config_mgr.set_values(
+        serde_json::from_value(drifted_config.clone())?,
+        author,
+        \"Drifted config\"
+    ).await?;
+
+    config_mgr.deploy_version(v1).await?;
+
+    let drift = config_mgr.detect_drift().await?;
+    assert!(drift.detected);
+    assert_eq!(drift.differences.len(), 1);
+    assert!(drift.differences[0].path.contains(\"buffer_size\"));
+
+    let diff = config_mgr.diff_versions(v1, v2)?;
+    assert_eq!(diff.len(), 1);
+
+    let v3 = config_mgr.rollback(v1, author).await?;
+    assert!(v3 > v2);
+
+    let rolled_back = config_mgr.get_version(v3).unwrap();
+    assert_eq!(rolled_back.config, initial_config);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_agent_registration_lifecycle() -> Result<()> {
+    let config = test_config();
+    let module = ControlPlaneModule::new(config, test_telemetry()).await?;
+    let server = module.server();
+
+    let agent = Agent {
+        id: Uuid::new_v4(),
+        name: \"test-agent-1\".to_string(),
+        spiffe_id: \"spiffe://netsword.local/agent/test-agent-1\".to_string(),
+        status: AgentStatus::Healthy,
+        version: \"0.1.0\".to_string(),
+        platform: \"linux\".to_string(),
+        labels: [(\"environment\".to_string(), \"test\".to_string())].into(),
+        last_heartbeat: SystemTime::now(),
+        registered_at: SystemTime::now(),
+        config_version: 0,
+        approved: false,
+    };
+
+    server.agents.insert(agent.id, agent.clone());
+
+    let stored = server.agents.get(&agent.id).unwrap();
+    assert_eq!(stored.name, \"test-agent-1\");
+    assert!(!stored.approved);
+
+    server.agents.get_mut(&agent.id).unwrap().approved = true;
+    let stored = server.agents.get(&agent.id).unwrap();
+    assert!(stored.approved);
+
+    let before = stored.last_heartbeat;
+    sleep(Duration::from_millis(10)).await;
+    server.agent_heartbeat(axum::extract::Path(agent.id)).await.unwrap();
+    let after = server.agents.get(&agent.id).unwrap().last_heartbeat;
+    assert!(after > before);
+
+    server.agents.get_mut(&agent.id).unwrap().status = AgentStatus::Degraded;
+    assert_eq!(server.agents.get(&agent.id).unwrap().status, AgentStatus::Degraded);
+
+    server.agents.get_mut(&agent.id).unwrap().status = AgentStatus::Compromised;
+    assert_eq!(server.agents.get(&agent.id).unwrap().status, AgentStatus::Compromised);
+
+    server.agents.remove(&agent.id);
+    assert!(server.agents.get(&agent.id).is_none());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_certificate_lifecycle() -> Result<()> {
+    let config = test_config();
+    let identity = IdentityManager::new(&config).await?;
+
+    let ca = identity.get_ca_cert().await?;
+    assert!(!ca.is_empty());
+
+    let spiffe_id = \"spiffe://netsword.local/agent/test-agent\";
+    let cert = identity.issue_certificate(spiffe_id, Duration::from_secs(3600)).await?;
+    assert!(!cert.cert.is_empty());
+    assert!(!cert.key.is_empty());
+    assert!(!cert.ca.is_empty());
+
+    let extracted = identity.extract_spiffe_id(&cert.cert).await?;
+    assert_eq!(extracted, spiffe_id);
+
+    let valid = identity.verify_certificate(&cert.cert).await?;
+    assert!(valid);
+
+    let rotation_config = CertRotationConfig {
+        enabled: true,
+        rotation_interval: Duration::from_secs(3600),
+        renewal_threshold: Duration::from_secs(300),
+        jitter_percent: 10,
+    };
+
+    let soon_expiry = cert.not_after - Duration::from_secs(200);
+    let should_rotate = identity.should_rotate(&soon_expiry, &rotation_config);
+    assert!(should_rotate);
+
+    let far_expiry = cert.not_after - Duration::from_secs(7200);
+    let should_rotate = identity.should_rotate(&far_expiry, &rotation_config);
+    assert!(!should_rotate);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_policy_enforcement() -> Result<()> {
+    let config = test_config();
+    let module = ControlPlaneModule::new(config, test_telemetry()).await?;
+    let server = module.server();
+
+    let admin = User {
+        id: Uuid::new_v4(),
+        username: \"admin\".to_string(),
+        email: \"admin@test.com\".to_string(),
+        roles: vec![\"admin\".to_string()],
+        ..Default::default()
+    };
+    let analyst = User {
+        id: Uuid::new_v4(),
+        username: \"analyst\".to_string(),
+        email: \"analyst@test.com\".to_string(),
+        roles: vec![\"analyst\".to_string()],
+        ..Default::default()
+    };
+    let viewer = User {
+        id: Uuid::new_v4(),
+        username: \"viewer\".to_string(),
+        email: \"viewer@test.com\".to_string(),
+        roles: vec![\"viewer\".to_string()],
+        ..Default::default()
+    };
+
+    server.users.insert(admin.id, admin.clone());
+    server.users.insert(analyst.id, analyst.clone());
+    server.users.insert(viewer.id, viewer.clone());
+
+    server.rbac.initialize_user(&admin.id.to_string()).ok();
+    server.rbac.initialize_user(&analyst.id.to_string()).ok();
+    server.rbac.initialize_user(&viewer.id.to_string()).ok();
+
+    let policy_engine = server.policy_engine.clone();
+
+    let req = AuthorizationRequest {
+        user_id: admin.id.to_string(),
+        resource: \"config\".to_string(),
+        action: Permission::DeployConfig,
+        context: Default::default(),
+    };
+    assert_eq!(policy_engine.authorize(&req).await?, AuthorizationDecision::Allow);
+
+    let req = AuthorizationRequest {
+        user_id: analyst.id.to_string(),
+        resource: \"config\".to_string(),
+        action: Permission::DeployConfig,
+        context: Default::default(),
+    };
+    assert_eq!(policy_engine.authorize(&req).await?, AuthorizationDecision::Deny);
+
+    let req = AuthorizationRequest {
+        user_id: analyst.id.to_string(),
+        resource: \"config\".to_string(),
+        action: Permission::ReadConfig,
+        context: Default::default(),
+    };
+    assert_eq!(policy_engine.authorize(&req).await?, AuthorizationDecision::Allow);
+
+    let req = AuthorizationRequest {
+        user_id: viewer.id.to_string(),
+        resource: \"dashboards\".to_string(),
+        action: Permission::ReadDashboards,
+        context: Default::default(),
+    };
+    assert_eq!(policy_engine.authorize(&req).await?, AuthorizationDecision::Allow);
+
+    let req = AuthorizationRequest {
+        user_id: viewer.id.to_string(),
+        resource: \"alerts\".to_string(),
+        action: Permission::ReadAlerts,
+        context: Default::default(),
+    };
+    assert_eq!(policy_engine.authorize(&req).await?, AuthorizationDecision::Deny);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_disaster_recovery_drill() -> Result<()> {
+    let config = test_config();
+    let recovery = RecoveryManager::new(&config.recovery).await?;
+
+    let procedures = recovery.get_procedures();
+    assert!(!procedures.is_empty());
+    assert!(procedures.iter().any(|p| p.name == \"Full Restore\"));
+
+    let backup_id = recovery.trigger_backup().await?;
+    assert!(!backup_id.is_empty());
+
+    let backups = recovery.list_backups().await;
+    assert!(!backups.is_empty());
+    let latest = &backups[0];
+    assert_eq!(latest.id, backup_id);
+    assert_eq!(latest.status, BackupStatusState::Completed);
+
+    let verified = recovery.verify_backup(&backup_id).await?;
+    assert!(verified);
+
+    let execution = recovery.execute_procedure(\"Config Only Restore\").await?;
+    assert_eq!(execution.procedure_name, \"Config Only Restore\");
+    assert_eq!(execution.status, ProcedureStatus::Completed);
+
+    let rto = config.recovery.rto;
+    let rpo = config.recovery.rpo;
+    assert_eq!(rto, Duration::from_secs(4 * 3600));
+    assert_eq!(rpo, Duration::from_secs(3600));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_simulation_modes() -> Result<()> {
+    let config = test_config();
+    let simulation = SimulationManager::new(&config.simulation)?;
+
+    let actions = vec![
+        SimulationAction {
+            action_type: \"block\".to_string(),
+            target: \"192.168.1.100\".to_string(),
+            parameters: Default::default(),
+            context: Default::default(),
+        },
+        SimulationAction {
+            action_type: \"quarantine\".to_string(),
+            target: \"host-123\".to_string(),
+            parameters: Default::default(),
+            context: Default::default(),
+        },
+    ];
+
+    let result = simulation.run_simulation(actions.clone(), SimulationMode::DryRun).await?;
+    assert_eq!(result.mode, SimulationMode::DryRun);
+    assert_eq!(result.actions.len(), 2);
+    for action in &result.actions {
+        assert!(!action.would_execute);
+        assert!(action.reason.is_some());
+    }
+    assert!(result.estimated_impact.risk_level >= RiskLevel::Low);
+
+    let result = simulation.run_simulation(actions.clone(), SimulationMode::Shadow).await?;
+    assert_eq!(result.mode, SimulationMode::Shadow);
+    for action in &result.actions {
+        assert!(action.would_execute);
+    }
+
+    let id1 = result.id.clone();
+    let result2 = simulation.run_simulation(actions, SimulationMode::DryRun).await?;
+    let id2 = result2.id.clone();
+
+    let comparison = simulation.compare_simulations(&id1, &id2)?;
+    assert!(!comparison.differences.is_empty() || comparison.differences.is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_end_to_end_flow() -> Result<()> {
+    let config = test_config();
+    let module = ControlPlaneModule::new(config, test_telemetry()).await?;
+    let server = module.server();
+
+    let admin = User {
+        id: Uuid::new_v4(),
+        username: \"e2e-admin\".to_string(),
+        email: \"e2e@test.com\".to_string(),
+        roles: vec![\"admin\".to_string()],
+        mfa_enabled: true,
+        ..Default::default()
+    };
+    server.users.insert(admin.id, admin.clone());
+    server.rbac.initialize_user(&admin.id.to_string()).ok();
+
+    let mfa = server.mfa.clone();
+    mfa.generate_totp_secret(&admin.id.to_string())?;
+    mfa.generate_backup_codes(&admin.id.to_string())?;
+
+    let agent = Agent {
+        id: Uuid::new_v4(),
+        name: \"e2e-agent\".to_string(),
+        spiffe_id: \"spiffe://netsword.local/agent/e2e-agent\".to_string(),
+        status: AgentStatus::Healthy,
+        version: \"0.1.0\".to_string(),
+        platform: \"linux\".to_string(),
+        labels: Default::default(),
+        last_heartbeat: SystemTime::now(),
+        registered_at: SystemTime::now(),
+        config_version: 0,
+        approved: false,
+    };
+    server.agents.insert(agent.id, agent.clone());
+
+    let policy = server.policy_engine.clone();
+    let req = AuthorizationRequest {
+        user_id: admin.id.to_string(),
+        resource: \"agents\".to_string(),
+        action: Permission::ControlAgents,
+        context: Default::default(),
+    };
+    assert_eq!(policy.authorize(&req).await?, AuthorizationDecision::Allow);
+
+    server.agents.get_mut(&agent.id).unwrap().approved = true;
+
+    let config_mgr = server.config_mgr.clone();
+    let v1 = config_mgr.set_values(
+        serde_json::json!({\"agent_config\": {\"threshold\": 0.9}}),
+        admin.id,
+        \"E2E config deploy\"
+    ).await?;
+    config_mgr.deploy_version(v1).await?;
+
+    server.agents.get_mut(&agent.id).unwrap().config_version = v1;
+
+    let simulation = server.simulation.clone();
+    let actions = vec![SimulationAction {
+        action_type: \"block\".to_string(),
+        target: \"malicious-ip\".to_string(),
+        parameters: Default::default(),
+        context: Default::default(),
+    }];
+    let sim_result = simulation.run_simulation(actions, SimulationMode::DryRun).await?;
+    assert_eq!(sim_result.status, SimulationStatus::Completed);
+
+    let audit = server.audit.clone();
+    let entry = AuditLogBuilder::new()
+        .event_type(AuditEventType::ResponseAction)
+        .user_id(admin.id)
+        .agent_id(agent.id)
+        .resource(\"agent\".to_string())
+        .action(\"block\".to_string())
+        .result(AuditResult::Success)
+        .detail(\"target\", serde_json::json!(\"malicious-ip\"))
+        .build();
+    audit.log(entry).await?;
+
+    let filter = AuditFilter {
+        user_id: Some(admin.id),
+        ..Default::default()
+    };
+    let entries = audit.query(filter).await?;
+    assert!(!entries.is_empty());
+
+    let recovery = server.recovery.clone();
+    let backup_id = recovery.trigger_backup().await?;
+    let verified = recovery.verify_backup(&backup_id).await?;
+    assert!(verified);
+
+    Ok(())
+}

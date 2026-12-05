@@ -1,0 +1,425 @@
+//! MFA (Multi-Factor Authentication) implementation
+
+use anyhow::{Context, Result};
+use base32::Alphabet;
+use dashmap::DashMap;
+use rand::{RngCore, rngs::OsRng};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use totp_lite::{Algorithm, Totp};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::types::{BackupCodesConfig, MfaConfig, TotpAlgorithm, TotpConfig};
+
+/// MFA manager for TOTP and backup codes
+pub struct MfaManager {
+    config: MfaConfig,
+    totp_secrets: Arc<DashMap<String, String>>,
+    backup_codes: Arc<DashMap<String, HashSet<String>>>,
+    used_backup_codes: Arc<DashMap<String, HashSet<String>>>,
+    rate_limiter: Arc<DashMap<String, (u32, SystemTime)>>,
+}
+
+impl MfaManager {
+    /// Create a new MFA manager
+    pub fn new(config: &MfaConfig) -> Result<Self> {
+        info!("Initializing MFA manager");
+
+        let manager = Self {
+            config: config.clone(),
+            totp_secrets: Arc::new(DashMap::new()),
+            backup_codes: Arc::new(DashMap::new()),
+            used_backup_codes: Arc::new(DashMap::new()),
+            rate_limiter: Arc::new(DashMap::new()),
+        };
+
+        info!("MFA manager initialized");
+        Ok(manager)
+    }
+
+    /// Check if MFA is required for a user's roles
+    pub fn is_required(&self, user_roles: &[String]) -> bool {
+        if !self.config.enabled {
+            return false;
+        }
+
+        user_roles
+            .iter()
+            .any(|role| self.config.required_for_roles.contains(role))
+    }
+
+    /// Generate a new TOTP secret for a user
+    pub fn generate_totp_secret(&self, user_id: &str) -> Result<String> {
+        let mut secret = [0u8; 20];
+        OsRng.fill_bytes(&mut secret);
+        let encoded = base32::encode(Alphabet::Rfc4648 { padding: false }, &secret);
+
+        self.totp_secrets.insert(user_id.to_string(), encoded.clone());
+
+        debug!("Generated TOTP secret for user: {}", user_id);
+        Ok(encoded)
+    }
+
+    /// Get TOTP secret for a user
+    pub fn get_totp_secret(&self, user_id: &str) -> Option<String> {
+        self.totp_secrets.get(user_id).map(|s| s.value().clone())
+    }
+
+    /// Set TOTP secret for a user (for import)
+    pub fn set_totp_secret(&self, user_id: &str, secret: &str) -> Result<()> {
+        // Validate secret is valid base32
+        base32::decode(Alphabet::Rfc4648 { padding: false }, secret)
+            .context("Invalid base32 secret")?;
+
+        self.totp_secrets.insert(user_id.to_string(), secret.to_string());
+        Ok(())
+    }
+
+    /// Remove TOTP secret for a user
+    pub fn remove_totp_secret(&self, user_id: &str) -> Result<()> {
+        self.totp_secrets.remove(user_id);
+        Ok(())
+    }
+
+    /// Verify a TOTP code
+    pub fn verify_totp(&self, user_id: &str, code: &str) -> Result<bool> {
+        // Rate limiting
+        self.check_rate_limit(user_id)?;
+
+        let secret = self
+            .get_totp_secret(user_id)
+            .context("No TOTP secret configured for user")?;
+
+        let algorithm = match self.config.totp.algorithm {
+            TotpAlgorithm::SHA1 => Algorithm::SHA1,
+            TotpAlgorithm::SHA256 => Algorithm::SHA256,
+            TotpAlgorithm::SHA512 => Algorithm::SHA512,
+        };
+
+        let totp = Totp::new(
+            algorithm,
+            self.config.totp.digits,
+            self.config.totp.period,
+            self.config.totp.skew,
+            &secret,
+        );
+
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let valid = totp.verify(now, code.parse().unwrap_or(0));
+
+        if !valid {
+            self.increment_rate_limit(user_id);
+        } else {
+            self.reset_rate_limit(user_id);
+        }
+
+        Ok(valid)
+    }
+
+    /// Get TOTP URI for QR code generation
+    pub fn get_totp_uri(&self, user_id: &str, email: &str) -> Result<String> {
+        let secret = self
+            .get_totp_secret(user_id)
+            .context("No TOTP secret configured for user")?;
+
+        let algorithm_str = match self.config.totp.algorithm {
+            TotpAlgorithm::SHA1 => "SHA1",
+            TotpAlgorithm::SHA256 => "SHA256",
+            TotpAlgorithm::SHA512 => "SHA512",
+        };
+
+        Ok(format!(
+            "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm={}&digits={}&period={}",
+            urlencoding::encode(&self.config.totp.issuer),
+            urlencoding::encode(email),
+            secret,
+            urlencoding::encode(&self.config.totp.issuer),
+            algorithm_str,
+            self.config.totp.digits,
+            self.config.totp.period
+        ))
+    }
+
+    /// Generate backup codes for a user
+    pub fn generate_backup_codes(&self, user_id: &str) -> Result<Vec<String>> {
+        if !self.config.backup_codes.enabled {
+            anyhow::bail!("Backup codes are disabled");
+        }
+
+        let mut codes = Vec::with_capacity(self.config.backup_codes.count);
+        let mut used = HashSet::new();
+
+        for _ in 0..self.config.backup_codes.count {
+            let mut bytes = vec![0u8; self.config.backup_codes.length / 2 + 1];
+            OsRng.fill_bytes(&mut bytes);
+            let code = hex::encode(&bytes)[..self.config.backup_codes.length].to_string();
+            codes.push(code.clone());
+            used.insert(code);
+        }
+
+        self.backup_codes.insert(user_id.to_string(), used.clone());
+        self.used_backup_codes.insert(user_id.to_string(), HashSet::new());
+
+        info!("Generated {} backup codes for user: {}", codes.len(), user_id);
+        Ok(codes)
+    }
+
+    /// Verify a backup code
+    pub fn verify_backup_code(&self, user_id: &str, code: &str) -> Result<bool> {
+        let codes = self.backup_codes.get(user_id);
+        let used_codes = self.used_backup_codes.get(user_id);
+
+        let (codes, mut used_codes) = match (codes, used_codes) {
+            (Some(c), Some(u)) => (c.clone(), u.clone()),
+            _ => {
+                debug!("No backup codes configured for user: {}", user_id);
+                return Ok(false);
+            }
+        };
+
+        if !codes.contains(code) {
+            return Ok(false);
+        }
+
+        if used_codes.contains(code) {
+            warn!("Backup code reuse attempt for user: {}", user_id);
+            return Ok(false);
+        }
+
+        used_codes.insert(code.to_string());
+        self.used_backup_codes.insert(user_id.to_string(), used_codes);
+
+        info!("Backup code used for user: {}", user_id);
+        Ok(true)
+    }
+
+    /// Get remaining backup codes count
+    pub fn get_remaining_backup_codes(&self, user_id: &str) -> usize {
+        let codes = self.backup_codes.get(user_id);
+        let used_codes = self.used_backup_codes.get(user_id);
+
+        match (codes, used_codes) {
+            (Some(c), Some(u)) => c.len() - u.len(),
+            (Some(c), None) => c.len(),
+            _ => 0,
+        }
+    }
+
+    /// Regenerate backup codes (invalidates old ones)
+    pub fn regenerate_backup_codes(&self, user_id: &str) -> Result<Vec<String>> {
+        self.backup_codes.remove(user_id);
+        self.used_backup_codes.remove(user_id);
+        self.generate_backup_codes(user_id)
+    }
+
+    /// Check if user has MFA configured
+    pub fn has_mfa(&self, user_id: &str) -> bool {
+        self.totp_secrets.contains_key(user_id) || self.backup_codes.contains_key(user_id)
+    }
+
+    /// Disable MFA for a user
+    pub fn disable_mfa(&self, user_id: &str) -> Result<()> {
+        self.totp_secrets.remove(user_id);
+        self.backup_codes.remove(user_id);
+        self.used_backup_codes.remove(user_id);
+        info!("Disabled MFA for user: {}", user_id);
+        Ok(())
+    }
+
+    /// Rate limiting for TOTP verification
+    fn check_rate_limit(&self, user_id: &str) -> Result<()> {
+        let now = SystemTime::now();
+        let window = Duration::from_secs(60); // 1 minute window
+        let max_attempts = 10;
+
+        if let Some(mut entry) = self.rate_limiter.get_mut(user_id) {
+            let (count, window_start) = entry.value_mut();
+            if now.duration_since(*window_start).unwrap_or(Duration::MAX) > window {
+                *count = 0;
+                *window_start = now;
+            } else if *count >= max_attempts {
+                anyhow::bail!("Rate limit exceeded for TOTP verification");
+            }
+        }
+
+        Ok(())
+    }
+
+    fn increment_rate_limit(&self, user_id: &str) {
+        let now = SystemTime::now();
+        let window = Duration::from_secs(60);
+
+        self.rate_limiter
+            .entry(user_id.to_string())
+            .and_modify(|(count, window_start)| {
+                if now.duration_since(*window_start).unwrap_or(Duration::MAX) > window {
+                    *count = 1;
+                    *window_start = now;
+                } else {
+                    *count += 1;
+                }
+            })
+            .or_insert((1, now));
+    }
+
+    fn reset_rate_limit(&self, user_id: &str) {
+        self.rate_limiter.remove(user_id);
+    }
+
+    /// Verify MFA (TOTP or backup code)
+    pub fn verify_mfa(&self, user_id: &str, code: &str) -> Result<bool> {
+        // Try TOTP first
+        if self.totp_secrets.contains_key(user_id) {
+            if self.verify_totp(user_id, code)? {
+                return Ok(true);
+            }
+        }
+
+        // Try backup code
+        if self.backup_codes.contains_key(user_id) {
+            if self.verify_backup_code(user_id, code)? {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+}
+
+/// MFA challenge for authentication flow
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MfaChallenge {
+    pub challenge_id: String,
+    pub user_id: String,
+    pub challenge_type: MfaChallengeType,
+    pub created_at: SystemTime,
+    pub expires_at: SystemTime,
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MfaChallengeType {
+    Totp,
+    BackupCode,
+    Any,
+}
+
+/// MFA session for tracking authentication state
+#[derive(Debug, Clone)]
+pub struct MfaSession {
+    pub session_id: String,
+    pub user_id: String,
+    pub mfa_verified: bool,
+    pub verified_at: Option<SystemTime>,
+    pub method: Option<MfaMethod>,
+    pub expires_at: SystemTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MfaMethod {
+    Totp,
+    BackupCode,
+}
+
+impl MfaSession {
+    /// Create a new MFA session
+    pub fn new(user_id: &str, session_timeout: Duration) -> Self {
+        let now = SystemTime::now();
+        Self {
+            session_id: Uuid::new_v4().to_string(),
+            user_id: user_id.to_string(),
+            mfa_verified: false,
+            verified_at: None,
+            method: None,
+            expires_at: now + session_timeout,
+        }
+    }
+
+    /// Verify MFA for this session
+    pub fn verify(&mut self, method: MfaMethod) {
+        self.mfa_verified = true;
+        self.verified_at = Some(SystemTime::now());
+        self.method = Some(method);
+    }
+
+    /// Check if session is valid and MFA verified
+    pub fn is_valid(&self) -> bool {
+        SystemTime::now() < self.expires_at && self.mfa_verified
+    }
+
+    /// Check if session is expired
+    pub fn is_expired(&self) -> bool {
+        SystemTime::now() >= self.expires_at
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    #[test]
+    fn test_totp_generation_and_verification() {
+        let config = MfaConfig::default();
+        let manager = MfaManager::new(&config).unwrap();
+
+        let user_id = "test-user";
+        let secret = manager.generate_totp_secret(user_id).unwrap();
+        assert!(!secret.is_empty());
+
+        let algorithm = Algorithm::SHA1;
+        let totp = Totp::new(algorithm, 6, 30, 1, &secret);
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        let code = totp.generate(now).to_string();
+        assert!(manager.verify_totp(user_id, &code).unwrap());
+
+        // Wrong code should fail
+        assert!(!manager.verify_totp(user_id, "000000").unwrap());
+    }
+
+    #[test]
+    fn test_backup_codes() {
+        let config = MfaConfig::default();
+        let manager = MfaManager::new(&config).unwrap();
+
+        let user_id = "test-user-2";
+        let codes = manager.generate_backup_codes(user_id).unwrap();
+        assert_eq!(codes.len(), 10);
+
+        // First use should succeed
+        assert!(manager.verify_backup_code(user_id, &codes[0]).unwrap());
+
+        // Second use of same code should fail
+        assert!(!manager.verify_backup_code(user_id, &codes[0]).unwrap());
+
+        // Different code should succeed
+        assert!(manager.verify_backup_code(user_id, &codes[1]).unwrap());
+
+        // Remaining count
+        assert_eq!(manager.get_remaining_backup_codes(user_id), 8);
+    }
+
+    #[test]
+    fn test_mfa_required() {
+        let config = MfaConfig::default();
+        let manager = MfaManager::new(&config).unwrap();
+
+        // Admin role requires MFA
+        assert!(manager.is_required(&["admin".to_string()]));
+        assert!(manager.is_required(&["operator".to_string()]));
+
+        // Viewer role does not require MFA
+        assert!(!manager.is_required(&["viewer".to_string()]));
+        assert!(!manager.is_required(&["analyst".to_string()]));
+    }
+}

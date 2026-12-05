@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""PreToolUse hook for Skill tool: rate-limit skill invocations.
+
+This hook runs before each Skill() call and enforces a minimum
+interval between skill invocations to prevent API rate limits.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+# Rate limit config
+MIN_INTERVAL_MS = 3000  # 3 seconds between skill calls = 20 RPM
+STATE_FILE = Path.home() / ".claude" / "skill_ratelimit.state"
+
+
+def read_state() -> tuple[float, int]:
+    """Read last call time and token count."""
+    if STATE_FILE.exists():
+        try:
+            content = STATE_FILE.read_text().strip()
+            if content:
+                parts = content.split()
+                if len(parts) == 2:
+                    return float(parts[0]), int(parts[1])
+        except Exception:
+            pass
+    return 0.0, 3  # Start with 3 burst tokens
+
+
+def write_state(last_call: float, tokens: int) -> None:
+    """Write state atomically."""
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(f"{last_call} {tokens}")
+    tmp.replace(STATE_FILE)
+
+
+def main() -> None:
+    # Read stdin payload
+    try:
+        payload = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        sys.exit(0)
+
+    # Only rate-limit Skill tool
+    tool_name = payload.get("tool_name", "")
+    if tool_name != "Skill":
+        sys.exit(0)
+
+    # Token bucket: 3 burst, refill at 20 RPM (3000ms/token)
+    now = time.time() * 1000  # milliseconds
+    last_call, tokens = read_state()
+
+    # Refill tokens
+    if last_call > 0:
+        elapsed = now - last_call
+        if elapsed > 0:
+            new_tokens = int(elapsed / 3000)
+            tokens = min(3, tokens + new_tokens)
+
+    # Wait if no tokens
+    if tokens <= 0:
+        wait_ms = 3000 - (now - last_call)
+        if wait_ms > 0:
+            time.sleep(wait_ms / 1000)
+            now = time.time() * 1000
+        tokens = 1
+
+    # Consume token
+    tokens -= 1
+    write_state(now, tokens)
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

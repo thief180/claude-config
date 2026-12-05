@@ -1,0 +1,263 @@
+import { create } from 'zustand';
+import { NodeData, EdgeData, TopologyLayer } from './types';
+
+interface TopologyState {
+  nodes: NodeData[];
+  edges: EdgeData[];
+  layers: TopologyLayer[];
+  activeLayers: TopologyLayer[];
+  selectedNode: NodeData | null;
+  layout: string;
+  searchQuery: string;
+  isLoading: boolean;
+  error: string | null;
+  ws: WebSocket | null;
+  wsReconnectAttempts: number;
+  wsMaxReconnectAttempts: number;
+  wsReconnectDelay: number;
+
+  // Actions
+  setNodes: (nodes: NodeData[]) => void;
+  setEdges: (edges: EdgeData[]) => void;
+  addNode: (node: NodeData) => void;
+  addEdge: (edge: EdgeData) => void;
+  updateNode: (id: string, data: Partial<NodeData>) => void;
+  removeNode: (id: string) => void;
+  setSelectedNode: (node: NodeData | null) => void;
+  setLayout: (layout: string) => void;
+  setSearchQuery: (query: string) => void;
+  setActiveLayers: (layers: TopologyLayer[]) => void;
+  toggleLayer: (layer: TopologyLayer) => void;
+  setLoading: (loading: boolean) => void;
+  setError: (error: string | null) => void;
+  fetchTopology: () => Promise<void>;
+  connectWebSocket: () => void;
+  disconnectWebSocket: () => void;
+  handleWebSocketMessage: (event: MessageEvent) => void;
+  handleWebSocketReconnect: () => void;
+}
+
+const defaultLayers: TopologyLayer[] = ['internet', 'wifi', 'lan', 'management'];
+
+const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:8080/ws/topology';
+const MAX_RECONNECT_ATTEMPTS = 10;
+const BASE_RECONNECT_DELAY = 1000;
+
+export const useTopologyStore = create<TopologyState>((set, get) => ({
+  nodes: [],
+  edges: [],
+  layers: defaultLayers,
+  activeLayers: defaultLayers,
+  selectedNode: null,
+  layout: 'cose-bilkent',
+  searchQuery: '',
+  isLoading: false,
+  error: null,
+  ws: null,
+  wsReconnectAttempts: 0,
+  wsMaxReconnectAttempts: MAX_RECONNECT_ATTEMPTS,
+  wsReconnectDelay: BASE_RECONNECT_DELAY,
+
+  setNodes: (nodes) => set({ nodes }),
+  setEdges: (edges) => set({ edges }),
+  addNode: (node) => set((state) => ({ nodes: [...state.nodes, node] })),
+  addEdge: (edge) => set((state) => ({ edges: [...state.edges, edge] })),
+  updateNode: (id, data) => set((state) => ({
+    nodes: state.nodes.map((n) => n.id === id ? { ...n, ...data } : n),
+  })),
+  removeNode: (id) => set((state) => ({
+    nodes: state.nodes.filter((n) => n.id !== id),
+    edges: state.edges.filter((e) => e.source !== id && e.target !== id),
+  })),
+  setSelectedNode: (node) => set({ selectedNode: node }),
+  setLayout: (layout) => set({ layout }),
+  setSearchQuery: (query) => set({ searchQuery: query }),
+  setActiveLayers: (layers) => set({ activeLayers: layers }),
+  toggleLayer: (layer) => set((state) => ({
+    activeLayers: state.activeLayers.includes(layer)
+      ? state.activeLayers.filter((l) => l !== layer)
+      : [...state.activeLayers, layer],
+  })),
+  setLoading: (loading) => set({ isLoading: loading }),
+  setError: (error) => set({ error }),
+
+  fetchTopology: async () => {
+    set({ isLoading: true, error: null });
+    try {
+      // In real implementation, fetch from API
+      // const response = await fetch('/api/v1/topology');
+      // const data = await response.json();
+
+      // Mock data for demonstration
+      const mockNodes: NodeData[] = [
+        // Internet layer
+        { id: 'internet-gw', label: 'Internet Gateway', type: 'internet', layer: 'internet', ip: '203.0.113.1', criticality: 'critical', vulnerabilities: 0, lastSeen: new Date().toISOString(), status: 'online', alerts: 2, size: 50, color: '#ef4444' },
+        { id: 'isp-router', label: 'ISP Router', type: 'internet', layer: 'internet', ip: '198.51.100.1', criticality: 'high', vulnerabilities: 1, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 45, color: '#ef4444' },
+
+        // WiFi layer
+        { id: 'wifi-ap-1', label: 'CorpWiFi-AP1', type: 'wifi', layer: 'wifi', ip: '10.0.1.1', mac: '00:11:22:33:44:55', vendor: 'Cisco', criticality: 'high', vulnerabilities: 2, lastSeen: new Date().toISOString(), status: 'online', alerts: 3, size: 40, color: '#3b82f6' },
+        { id: 'wifi-ap-2', label: 'GuestWiFi-AP1', type: 'wifi', layer: 'wifi', ip: '10.0.2.1', mac: '00:11:22:33:44:66', vendor: 'Ubiquiti', criticality: 'medium', vulnerabilities: 0, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 35, color: '#3b82f6' },
+        { id: 'wifi-client-1', label: 'Laptop-John', type: 'endpoint', layer: 'wifi', ip: '10.0.1.50', mac: 'aa:bb:cc:dd:ee:ff', vendor: 'Apple', os: 'macOS', hostname: 'john-mbp', criticality: 'medium', vulnerabilities: 1, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 25, color: '#06b6d4' },
+        { id: 'wifi-client-2', label: 'Phone-Jane', type: 'endpoint', layer: 'wifi', ip: '10.0.1.51', mac: '11:22:33:44:55:66', vendor: 'Samsung', os: 'Android', hostname: 'jane-pixel', criticality: 'low', vulnerabilities: 0, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 20, color: '#06b6d4' },
+        { id: 'rogue-ap', label: 'EvilTwin-CorpWiFi', type: 'wifi', layer: 'wifi', ip: '10.0.1.200', mac: '00:11:22:33:44:77', vendor: 'Unknown', criticality: 'critical', vulnerabilities: 5, lastSeen: new Date().toISOString(), status: 'suspicious', alerts: 8, size: 30, color: '#ef4444' },
+
+        // LAN layer
+        { id: 'core-switch', label: 'Core Switch', type: 'router', layer: 'lan', ip: '10.0.0.1', mac: '00:aa:bb:cc:dd:ee', vendor: 'Arista', criticality: 'critical', vulnerabilities: 0, lastSeen: new Date().toISOString(), status: 'online', alerts: 1, size: 55, color: '#f59e0b' },
+        { id: 'dist-switch-1', label: 'Dist Switch 1', type: 'router', layer: 'lan', ip: '10.0.10.1', mac: '00:aa:bb:cc:dd:ef', vendor: 'Arista', criticality: 'high', vulnerabilities: 0, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 40, color: '#f59e0b' },
+        { id: 'dist-switch-2', label: 'Dist Switch 2', type: 'router', layer: 'lan', ip: '10.0.20.1', mac: '00:aa:bb:cc:dd:f0', vendor: 'Arista', criticality: 'high', vulnerabilities: 1, lastSeen: new Date().toISOString(), status: 'online', alerts: 2, size: 40, color: '#f59e0b' },
+        { id: 'access-switch-1', label: 'Access Switch 1', type: 'router', layer: 'lan', ip: '10.0.100.1', mac: '00:aa:bb:cc:dd:f1', vendor: 'Cisco', criticality: 'medium', vulnerabilities: 2, lastSeen: new Date().toISOString(), status: 'online', alerts: 1, size: 35, color: '#f59e0b' },
+        { id: 'server-1', label: 'Web Server', type: 'server', layer: 'lan', ip: '10.0.100.10', mac: '00:dd:ee:ff:00:11', vendor: 'Dell', os: 'Ubuntu 22.04', hostname: 'web-01', criticality: 'critical', vulnerabilities: 3, lastSeen: new Date().toISOString(), status: 'online', alerts: 4, size: 40, color: '#8b5cf6' },
+        { id: 'server-2', label: 'Database', type: 'server', layer: 'lan', ip: '10.0.100.11', mac: '00:dd:ee:ff:00:12', vendor: 'HP', os: 'RHEL 9', hostname: 'db-01', criticality: 'critical', vulnerabilities: 1, lastSeen: new Date().toISOString(), status: 'online', alerts: 2, size: 40, color: '#8b5cf6' },
+        { id: 'workstation-1', label: 'Workstation-IT', type: 'endpoint', layer: 'lan', ip: '10.0.100.50', mac: '00:11:22:33:44:88', vendor: 'Lenovo', os: 'Windows 11', hostname: 'ws-it-01', criticality: 'high', vulnerabilities: 2, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 25, color: '#06b6d4' },
+        { id: 'printer-1', label: 'Printer-Main', type: 'endpoint', layer: 'lan', ip: '10.0.100.60', mac: '00:11:22:33:44:99', vendor: 'HP', os: 'Embedded', hostname: 'printer-main', criticality: 'low', vulnerabilities: 4, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 20, color: '#06b6d4' },
+
+        // Management layer
+        { id: 'controller', label: 'Netsword Controller', type: 'server', layer: 'management', ip: '10.0.255.1', mac: '00:mg:mt:ct:rl:er', vendor: 'Netsword', os: 'Linux', hostname: 'controller', criticality: 'critical', vulnerabilities: 0, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 45, color: '#8b5cf6' },
+        { id: 'sensor-1', label: 'Sensor-Edge-01', type: 'server', layer: 'management', ip: '10.0.255.10', mac: '00:se:ns:or:01:00', vendor: 'Netsword', os: 'OpenWrt', hostname: 'sensor-01', criticality: 'high', vulnerabilities: 0, lastSeen: new Date().toISOString(), status: 'online', alerts: 0, size: 30, color: '#8b5cf6' },
+      ];
+
+      const mockEdges: EdgeData[] = [
+        { id: 'e1', source: 'internet-gw', target: 'isp-router', type: 'wan', status: 'active', width: 2, color: '#ef4444' },
+        { id: 'e2', source: 'isp-router', target: 'core-switch', type: 'wan', status: 'active', width: 3, color: '#ef4444' },
+        { id: 'e3', source: 'core-switch', target: 'dist-switch-1', type: 'lan', status: 'active', width: 3, color: '#22c55e' },
+        { id: 'e4', source: 'core-switch', target: 'dist-switch-2', type: 'lan', status: 'active', width: 3, color: '#22c55e' },
+        { id: 'e5', source: 'dist-switch-1', target: 'access-switch-1', type: 'lan', status: 'active', width: 2, color: '#22c55e' },
+        { id: 'e6', source: 'access-switch-1', target: 'server-1', type: 'lan', status: 'active', width: 2, color: '#22c55e' },
+        { id: 'e7', source: 'access-switch-1', target: 'server-2', type: 'lan', status: 'active', width: 2, color: '#22c55e' },
+        { id: 'e8', source: 'access-switch-1', target: 'workstation-1', type: 'lan', status: 'active', width: 1, color: '#22c55e' },
+        { id: 'e9', source: 'access-switch-1', target: 'printer-1', type: 'lan', status: 'active', width: 1, color: '#22c55e' },
+        { id: 'e10', source: 'core-switch', target: 'wifi-ap-1', type: 'lan', status: 'active', width: 2, color: '#22c55e' },
+        { id: 'e11', source: 'core-switch', target: 'wifi-ap-2', type: 'lan', status: 'active', width: 2, color: '#22c55e' },
+        { id: 'e12', source: 'wifi-ap-1', target: 'wifi-client-1', type: 'wifi', status: 'active', width: 1, color: '#3b82f6' },
+        { id: 'e13', source: 'wifi-ap-1', target: 'wifi-client-2', type: 'wifi', status: 'active', width: 1, color: '#3b82f6' },
+        { id: 'e14', source: 'wifi-ap-1', target: 'rogue-ap', type: 'wifi', status: 'suspicious', width: 2, color: '#ef4444' },
+        { id: 'e15', source: 'controller', target: 'sensor-1', type: 'management', status: 'active', width: 1, color: '#8b5cf6' },
+        { id: 'e16', source: 'controller', target: 'core-switch', type: 'management', status: 'active', width: 1, color: '#8b5cf6' },
+        { id: 'e17', source: 'controller', target: 'wifi-ap-1', type: 'management', status: 'active', width: 1, color: '#8b5cf6' },
+      ];
+
+      set({ nodes: mockNodes, edges: mockEdges, isLoading: false });
+
+      // Connect WebSocket for real-time updates
+      get().connectWebSocket();
+    } catch (err) {
+      set({ error: 'Failed to fetch topology', isLoading: false });
+    }
+  },
+
+  connectWebSocket: () => {
+    const { ws, wsReconnectAttempts, wsMaxReconnectAttempts } = get();
+
+    if (ws) {
+      ws.close();
+    }
+
+    if (wsReconnectAttempts >= wsMaxReconnectAttempts) {
+      set({ error: 'Max reconnection attempts reached. Please refresh the page.' });
+      return;
+    }
+
+    try {
+      const ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        console.log('WebSocket connected');
+        set({ ws, wsReconnectAttempts: 0, wsReconnectDelay: BASE_RECONNECT_DELAY, error: null });
+      };
+
+      ws.onmessage = (event) => {
+        get().handleWebSocketMessage(event);
+      };
+
+      ws.onclose = () => {
+        console.log('WebSocket disconnected');
+        set({ ws: null });
+        get().handleWebSocketReconnect();
+      };
+
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+        ws.close();
+      };
+
+      set({ ws });
+    } catch (err) {
+      console.error('Failed to create WebSocket:', err);
+      get().handleWebSocketReconnect();
+    }
+  },
+
+  disconnectWebSocket: () => {
+    const { ws } = get();
+    if (ws) {
+      ws.close();
+      set({ ws: null, wsReconnectAttempts: MAX_RECONNECT_ATTEMPTS });
+    }
+  },
+
+  handleWebSocketMessage: (event: MessageEvent) => {
+    try {
+      const message = JSON.parse(event.data);
+
+      switch (message.type) {
+        case 'node_update': {
+          const { node } = message;
+          get().updateNode(node.id, node);
+          break;
+        }
+        case 'node_add': {
+          const { node } = message;
+          get().addNode(node);
+          break;
+        }
+        case 'node_remove': {
+          const { id } = message;
+          get().removeNode(id);
+          break;
+        }
+        case 'edge_update': {
+          const { edge } = message;
+          // Update edge logic would go here
+          break;
+        }
+        case 'edge_add': {
+          const { edge } = message;
+          get().addEdge(edge);
+          break;
+        }
+        case 'edge_remove': {
+          const { id } = message;
+          // Remove edge logic would go here
+          break;
+        }
+        case 'topology_refresh': {
+          get().fetchTopology();
+          break;
+        }
+        default:
+          console.warn('Unknown WebSocket message type:', message.type);
+      }
+    } catch (err) {
+      console.error('Failed to parse WebSocket message:', err);
+    }
+  },
+
+  handleWebSocketReconnect: () => {
+    const { wsReconnectAttempts, wsReconnectDelay, wsMaxReconnectAttempts } = get();
+
+    if (wsReconnectAttempts >= wsMaxReconnectAttempts) {
+      return;
+    }
+
+    const delay = wsReconnectDelay * Math.pow(1.5, wsReconnectAttempts);
+    const jitter = Math.random() * 1000;
+
+    setTimeout(() => {
+      set((state) => ({
+        wsReconnectAttempts: state.wsReconnectAttempts + 1,
+        wsReconnectDelay: state.wsReconnectDelay * 1.5,
+      }));
+      get().connectWebSocket();
+    }, delay + jitter);
+  },
+}));

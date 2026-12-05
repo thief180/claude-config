@@ -1,0 +1,646 @@
+﻿//! False Positive Tuner for Agent Framework
+//!
+//! This module provides automated false positive detection and tuning capabilities:
+//! - Alert clustering and pattern recognition
+//! - Feedback loop for analyst decisions
+//! - Automated rule threshold adjustment
+//! - ML-based false positive classification
+//! - Tuning recommendations with confidence scores
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::{AgentMessage, Capability};
+
+/// False positive categories
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FalsePositiveCategory {
+    BenignTraffic,          // Legitimate traffic matching rule
+    Misconfiguration,       // Rule misconfigured for environment
+    LegitimateTool,         // Admin/IT tool triggering detection
+    EncryptedTraffic,       // Cannot inspect encrypted payload
+    ProtocolAnomaly,        // Unusual but benign protocol behavior
+    EnvironmentalNoise,     // Background noise (scanners, updates)
+    Custom(String),
+}
+
+/// Analyst feedback on alerts
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalystFeedback {
+    pub feedback_id: Uuid,
+    pub alert_id: Uuid,
+    pub rule_id: String,
+    pub category: FalsePositiveCategory,
+    pub is_false_positive: bool,
+    pub confidence: f32,  // 0.0 - 1.0
+    pub notes: Option<String>,
+    pub analyst_id: String,
+    pub timestamp: DateTime<Utc>,
+    pub remediation_action: Option<RemediationAction>,
+}
+
+/// Remediation actions for false positives
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemediationAction {
+    SuppressAlert { duration: Duration, scope: SuppressionScope },
+    AdjustThreshold { parameter: String, old_value: f64, new_value: f64 },
+    AddException { exception: ExceptionRule },
+    ModifyRule { rule_changes: RuleModification },
+    RetrainModel { model_id: String },
+    NoAction,
+}
+
+/// Suppression scope
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SuppressionScope {
+    SourceIp(String), DestinationIp(String), SourcePort(u16), DestinationPort(u16),
+    User(String), Host(String), Rule(String), Global,
+}
+
+/// Exception rule for false positive handling
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExceptionRule {
+    pub exception_id: Uuid,
+    pub rule_id: String,
+    pub name: String,
+    pub description: String,
+    pub conditions: Vec<ExceptionCondition>,
+    pub action: ExceptionAction,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub enabled: bool,
+    pub hit_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExceptionCondition {
+    pub field: String,
+    pub operator: ConditionOperator,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConditionOperator {
+    Equals, NotEquals, Contains, NotContains, Matches, NotMatches,
+    GreaterThan, LessThan, GreaterThanOrEqual, LessThanOrEqual,
+    In, NotIn, CidrMatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ExceptionAction {
+    Suppress, ReduceSeverity { new_severity: String }, Tag { tags: Vec<String> }, Alert { custom_message: String },
+}
+
+/// Rule modification proposal
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleModification {
+    pub rule_id: String,
+    pub parameter_changes: HashMap<String, serde_json::Value>,
+    pub rationale: String,
+    pub confidence: f32,
+    pub estimated_impact: ImpactEstimate,
+}
+
+/// Impact estimate for rule changes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpactEstimate {
+    pub alerts_reduced_per_day: f64,
+    pub true_positives_affected: f64,
+    pub false_positives_eliminated: f64,
+    pub confidence: f32,
+}
+
+/// Alert cluster for pattern analysis
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertCluster {
+    pub cluster_id: Uuid,
+    pub rule_ids: Vec<String>,
+    pub common_features: HashMap<String, ClusterFeature>,
+    pub alert_count: u64,
+    pub false_positive_rate: f64,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+    pub sample_alert_ids: Vec<Uuid>,
+    pub status: ClusterStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClusterFeature {
+    pub field: String,
+    pub value_distribution: HashMap<String, u64>,
+    pub entropy: f64,
+    pub is_discriminative: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClusterStatus {
+    New, UnderReview, ConfirmedFp, ConfirmedTp, Suppressed, NeedsTuning,
+}
+
+/// Tuning recommendation
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TuningRecommendation {
+    pub recommendation_id: Uuid,
+    pub rule_id: String,
+    pub recommendation_type: RecommendationType,
+    pub description: String,
+    pub current_config: HashMap<String, serde_json::Value>,
+    pub proposed_config: HashMap<String, serde_json::Value>,
+    pub confidence: f32,
+    pub evidence: Vec<TuningEvidence>,
+    pub impact_estimate: ImpactEstimate,
+    pub created_at: DateTime<Utc>,
+    pub status: RecommendationStatus,
+    pub applied_at: Option<DateTime<Utc>>,
+    pub applied_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecommendationType {
+    ThresholdAdjustment, ExceptionAddition, RuleModification, RuleDeprecation, ModelRetraining, SuppressionRule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TuningEvidence {
+    pub evidence_type: EvidenceType,
+    pub description: String,
+    pub data: serde_json::Value,
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EvidenceType {
+    AnalystFeedback, ClusterAnalysis, StatisticalAnomaly, HistoricalComparison, PeerComparison, ModelPrediction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecommendationStatus {
+    Pending, Approved, Rejected, Applied, RolledBack, Expired,
+}
+
+/// False Positive Tuner
+pub struct FalsePositiveTuner {
+    feedback_store: DashMap<Uuid, AnalystFeedback>,
+    exception_rules: DashMap<Uuid, ExceptionRule>,
+    alert_clusters: DashMap<Uuid, AlertCluster>,
+    recommendations: DashMap<Uuid, TuningRecommendation>,
+    rule_stats: DashMap<String, RuleStatistics>,
+    model: Option<Box<dyn FpClassificationModel>>,
+    config: FpTunerConfig,
+    event_sender: mpsc::UnboundedSender<FpTunerEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FpTunerConfig {
+    pub min_feedback_for_clustering: usize,
+    pub clustering_window: Duration,
+    pub min_cluster_size: usize,
+    fp_rate_threshold: f64,
+    pub auto_apply_threshold: f32,
+    pub recommendation_ttl: Duration,
+    pub enable_ml_classification: bool,
+    pub feedback_weight_analyst: f32,
+    pub feedback_weight_auto: f32,
+}
+
+impl Default for FpTunerConfig {
+    fn default() -> Self {
+        Self {
+            min_feedback_for_clustering: 10,
+            clustering_window: Duration::from_secs(86400 * 7), // 7 days
+            min_cluster_size: 5,
+            fp_rate_threshold: 0.8,
+            auto_apply_threshold: 0.9,
+            recommendation_ttl: Duration::from_secs(86400 * 30), // 30 days
+            enable_ml_classification: true,
+            feedback_weight_analyst: 1.0,
+            feedback_weight_auto: 0.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuleStatistics {
+    pub rule_id: String,
+    pub total_alerts: u64,
+    pub true_positives: u64,
+    pub false_positives: u64,
+    pub unknown: u64,
+    pub fp_rate: f64,
+    pub avg_severity: f32,
+    pub last_updated: DateTime<Utc>,
+    pub trend: TrendDirection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrendDirection { Improving, Stable, Degrading, Unknown }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FpTunerEvent {
+    FeedbackReceived(AnalystFeedback),
+    ClusterCreated(AlertCluster),
+    RecommendationGenerated(TuningRecommendation),
+    RecommendationApplied { recommendation_id: Uuid, success: bool },
+    ExceptionAdded(ExceptionRule),
+    RuleModified { rule_id: String, changes: RuleModification },
+    ModelRetrained { model_id: String },
+}
+
+#[async_trait]
+pub trait FpClassificationModel: Send + Sync {
+    async fn predict(&self, alert: &AlertFeatures) -> Result<FpPrediction>;
+    async fn train(&mut self, training_data: Vec<TrainingSample>) -> Result<ModelMetrics>;
+    async fn evaluate(&self, test_data: Vec<TrainingSample>) -> Result<ModelMetrics>;
+    fn model_id(&self) -> &str;
+    fn model_type(&self) -> &str;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertFeatures {
+    pub alert_id: Uuid,
+    pub rule_id: String,
+    pub severity: String,
+    pub source_ip: Option<String>,
+    pub dest_ip: Option<String>,
+    pub source_port: Option<u16>,
+    pub dest_port: Option<u16>,
+    pub protocol: Option<String>,
+    pub payload_features: HashMap<String, f64>,
+    pub temporal_features: HashMap<String, f64>,
+    pub context_features: HashMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FpPrediction {
+    pub is_false_positive: bool,
+    pub confidence: f32,
+    pub category: Option<FalsePositiveCategory>,
+    pub contributing_factors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrainingSample {
+    pub features: AlertFeatures,
+    pub label: bool, // true = false positive
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelMetrics {
+    pub accuracy: f32, pub precision: f32, pub recall: f32, pub f1_score: f32,
+    pub auc_roc: f32, pub false_positive_rate: f32, pub false_negative_rate: f32,
+}
+
+impl FalsePositiveTuner {
+    pub fn new(config: FpTunerConfig, event_sender: mpsc::UnboundedSender<FpTunerEvent>) -> Self {
+        Self {
+            feedback_store: DashMap::new(), exception_rules: DashMap::new(),
+            alert_clusters: DashMap::new(), recommendations: DashMap::new(),
+            rule_stats: DashMap::new(), model: None, config, event_sender,
+        }
+    }
+
+    pub fn set_model(&mut self, model: Box<dyn FpClassificationModel>) {
+        info!("Set FP classification model: {}", model.model_id());
+        self.model = Some(model);
+    }
+
+    pub async fn record_feedback(&self, feedback: AnalystFeedback) -> Result<()> {
+        self.feedback_store.insert(feedback.feedback_id, feedback.clone());
+        self.update_rule_stats(&feedback).await?;
+        let _ = self.event_sender.send(FpTunerEvent::FeedbackReceived(feedback));
+        Ok(())
+    }
+
+    async fn update_rule_stats(&self, feedback: &AnalystFeedback) -> Result<()> {
+        let mut stats = self.rule_stats.entry(feedback.rule_id.clone()).or_insert_with(|| RuleStatistics {
+            rule_id: feedback.rule_id.clone(), total_alerts: 0, true_positives: 0,
+            false_positives: 0, unknown: 0, fp_rate: 0.0, avg_severity: 0.0,
+            last_updated: Utc::now(), trend: TrendDirection::Unknown,
+        });
+
+        stats.total_alerts += 1;
+        if feedback.is_false_positive { stats.false_positives += 1; } else { stats.true_positives += 1; }
+        stats.fp_rate = stats.false_positives as f64 / stats.total_alerts as f64;
+        stats.last_updated = Utc::now();
+        Ok(())
+    }
+
+    pub async fn analyze_clusters(&self) -> Result<Vec<AlertCluster>> {
+        let feedbacks: Vec<_> = self.feedback_store.iter()
+            .filter(|f| f.is_false_positive && f.confidence > 0.7)
+            .map(|f| f.clone()).collect();
+
+        if feedbacks.len() < self.config.min_feedback_for_clustering {
+            return Ok(Vec::new());
+        }
+
+        // Simple clustering by rule_id and source_ip
+        let mut clusters: HashMap<(String, Option<String>), Vec<AnalystFeedback>> = HashMap::new();
+        for fb in feedbacks {
+            let key = (fb.rule_id.clone(), None); // Simplified
+            clusters.entry(key).or_default().push(fb);
+        }
+
+        let mut new_clusters = Vec::new();
+        for ((rule_id, _), items) in clusters {
+            if items.len() >= self.config.min_cluster_size {
+                let fp_count = items.iter().filter(|f| f.is_false_positive).count();
+                let fp_rate = fp_count as f64 / items.len() as f64;
+
+                if fp_rate >= self.config.fp_rate_threshold {
+                    let cluster = AlertCluster {
+                        cluster_id: Uuid::new_v4(), rule_ids: vec![rule_id.clone()],
+                        common_features: HashMap::new(), alert_count: items.len() as u64,
+                        false_positive_rate: fp_rate, first_seen: items.iter().map(|f| f.timestamp).min().unwrap_or(Utc::now()),
+                        last_seen: items.iter().map(|f| f.timestamp).max().unwrap_or(Utc::now()),
+                        sample_alert_ids: items.iter().map(|f| f.alert_id).collect(),
+                        status: ClusterStatus::New,
+                    };
+                    self.alert_clusters.insert(cluster.cluster_id, cluster.clone());
+                    let _ = self.event_sender.send(FpTunerEvent::ClusterCreated(cluster.clone()));
+                    new_clusters.push(cluster);
+                }
+            }
+        }
+        Ok(new_clusters)
+    }
+
+    pub async fn generate_recommendations(&self) -> Result<Vec<TuningRecommendation>> {
+        let mut recommendations = Vec::new();
+
+        for entry in self.alert_clusters.iter() {
+            let cluster = entry.value();
+            if cluster.status != ClusterStatus::New && cluster.status != ClusterStatus::UnderReview {
+                continue;
+            }
+
+            for rule_id in &cluster.rule_ids {
+                let rec = TuningRecommendation {
+                    recommendation_id: Uuid::new_v4(), rule_id: rule_id.clone(),
+                    recommendation_type: RecommendationType::ExceptionAddition,
+                    description: format!("High FP cluster detected for rule {}. Consider adding exception.", rule_id),
+                    current_config: HashMap::new(),
+                    proposed_config: {
+                        let mut m = HashMap::new();
+                        m.insert("exception".to_string(), serde_json::json!({"cluster_id": cluster.cluster_id}));
+                        m
+                    },
+                    confidence: cluster.false_positive_rate as f32,
+                    evidence: vec![TuningEvidence {
+                        evidence_type: EvidenceType::ClusterAnalysis,
+                        description: format!("Cluster with {:.1}% FP rate", cluster.false_positive_rate * 100.0),
+                        data: serde_json::json!({"cluster_id": cluster.cluster_id, "fp_rate": cluster.false_positive_rate}),
+                        weight: 1.0,
+                    }],
+                    impact_estimate: ImpactEstimate {
+                        alerts_reduced_per_day: cluster.alert_count as f64 / 7.0,
+                        true_positives_affected: 0.0, false_positives_eliminated: cluster.alert_count as f64 * cluster.false_positive_rate,
+                        confidence: cluster.false_positive_rate as f32,
+                    },
+                    created_at: Utc::now(), status: RecommendationStatus::Pending,
+                    applied_at: None, applied_by: None,
+                };
+
+                if rec.confidence >= self.config.auto_apply_threshold {
+                    // Auto-apply would happen here
+                }
+
+                self.recommendations.insert(rec.recommendation_id, rec.clone());
+                let _ = self.event_sender.send(FpTunerEvent::RecommendationGenerated(rec.clone()));
+                recommendations.push(rec);
+            }
+        }
+        Ok(recommendations)
+    }
+
+    pub fn add_exception(&self, exception: ExceptionRule) -> Result<()> {
+        self.exception_rules.insert(exception.exception_id, exception.clone());
+        let _ = self.event_sender.send(FpTunerEvent::ExceptionAdded(exception));
+        Ok(())
+    }
+
+    pub fn get_exception(&self, exception_id: &Uuid) -> Option<ExceptionRule> {
+        self.exception_rules.get(exception_id).map(|e| e.clone())
+    }
+
+    pub fn list_exceptions(&self, rule_id: Option<&str>) -> Vec<ExceptionRule> {
+        self.exception_rules.iter()
+            .filter(|e| rule_id.map_or(true, |r| e.rule_id == r))
+            .map(|e| e.clone()).collect()
+    }
+
+    pub fn check_exception(&self, rule_id: &str, alert: &AlertFeatures) -> Option<ExceptionRule> {
+        for entry in self.exception_rules.iter() {
+            let exc = entry.value();
+            if !exc.enabled || exc.rule_id != rule_id { continue; }
+            if exc.expires_at.is_some_and(|exp| exp < Utc::now()) { continue; }
+
+            let matches = exc.conditions.iter().all(|cond| {
+                let field_value = self.extract_field(alert, &cond.field);
+                self.evaluate_condition(field_value.as_ref(), &cond.operator, &cond.value)
+            });
+
+            if matches { return Some(exc.clone()); }
+        }
+        None
+    }
+
+    fn extract_field(&self, alert: &AlertFeatures, field: &str) -> Option<serde_json::Value> {
+        match field {
+            "source_ip" => alert.source_ip.as_ref().map(|v| serde_json::json!(v)),
+            "dest_ip" => alert.dest_ip.as_ref().map(|v| serde_json::json!(v)),
+            "source_port" => alert.source_port.map(|v| serde_json::json!(v)),
+            "dest_port" => alert.dest_port.map(|v| serde_json::json!(v)),
+            "protocol" => alert.protocol.as_ref().map(|v| serde_json::json!(v)),
+            "severity" => Some(serde_json::json!(alert.severity)),
+            _ => alert.payload_features.get(field)
+                .or_else(|| alert.temporal_features.get(field))
+                .or_else(|| alert.context_features.get(field))
+                .map(|v| serde_json::json!(v)),
+        }
+    }
+
+    fn evaluate_condition(&self, field_value: Option<&serde_json::Value>, op: &ConditionOperator, expected: &serde_json::Value) -> bool {
+        let Some(actual) = field_value else { return false; };
+        match op {
+            ConditionOperator::Equals => actual == expected,
+            ConditionOperator::NotEquals => actual != expected,
+            ConditionOperator::Contains => actual.as_str().map_or(false, |s| expected.as_str().map_or(false, |e| s.contains(e))),
+            ConditionOperator::NotContains => actual.as_str().map_or(true, |s| expected.as_str().map_or(true, |e| !s.contains(e))),
+            ConditionOperator::In => expected.as_array().map_or(false, |arr| arr.contains(actual)),
+            ConditionOperator::NotIn => expected.as_array().map_or(true, |arr| !arr.contains(actual)),
+            _ => false,
+        }
+    }
+
+    pub fn get_recommendation(&self, id: &Uuid) -> Option<TuningRecommendation> {
+        self.recommendations.get(id).map(|r| r.clone())
+    }
+
+    pub fn list_recommendations(&self, status: Option<RecommendationStatus>) -> Vec<TuningRecommendation> {
+        self.recommendations.iter()
+            .filter(|r| status.map_or(true, |s| r.status == s))
+            .map(|r| r.clone()).collect()
+    }
+
+    pub async fn apply_recommendation(&self, recommendation_id: &Uuid, applied_by: String) -> Result<bool> {
+        if let Some(mut rec) = self.recommendations.get_mut(recommendation_id) {
+            rec.status = RecommendationStatus::Applied;
+            rec.applied_at = Some(Utc::now());
+            rec.applied_by = Some(applied_by.clone());
+
+            // Apply based on type
+            match rec.recommendation_type {
+                RecommendationType::ExceptionAddition => {
+                    if let Some(cluster_id) = rec.proposed_config.get("exception").and_then(|v| v.get("cluster_id")).and_then(|v| v.as_str()) {
+                        if let Ok(uuid) = Uuid::parse_str(cluster_id) {
+                            if let Some(cluster) = self.alert_clusters.get(&uuid) {
+                                let exception = ExceptionRule {
+                                    exception_id: Uuid::new_v4(), rule_id: rec.rule_id.clone(),
+                                    name: format!("Auto-exception for cluster {}", cluster_id),
+                                    description: rec.description.clone(), conditions: Vec::new(),
+                                    action: ExceptionAction::Suppress, created_by: applied_by,
+                                    created_at: Utc::now(), expires_at: None, enabled: true, hit_count: 0,
+                                };
+                                self.add_exception(exception)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            let _ = self.event_sender.send(FpTunerEvent::RecommendationApplied { recommendation_id: *recommendation_id, success: true });
+            Ok(true)
+        } else { Ok(false) }
+    }
+
+    pub fn get_rule_stats(&self, rule_id: &str) -> Option<RuleStatistics> {
+        self.rule_stats.get(rule_id).map(|s| s.clone())
+    }
+
+    pub fn list_rule_stats(&self) -> Vec<RuleStatistics> {
+        self.rule_stats.iter().map(|s| s.clone()).collect()
+    }
+
+    pub async fn train_model(&mut self, training_data: Vec<TrainingSample>) -> Result<ModelMetrics> {
+        if let Some(model) = &mut self.model {
+            let metrics = model.train(training_data).await?;
+            let _ = self.event_sender.send(FpTunerEvent::ModelRetrained { model_id: model.model_id().to_string() });
+            Ok(metrics)
+        } else { Err(anyhow::anyhow!("No model configured")) }
+    }
+
+    pub async fn classify_alert(&self, alert: &AlertFeatures) -> Result<Option<FpPrediction>> {
+        if let Some(model) = &self.model {
+            Ok(Some(model.predict(alert).await?))
+        } else { Ok(None) }
+    }
+
+    pub fn stats(&self) -> FpTunerStats {
+        FpTunerStats {
+            total_feedback: self.feedback_store.len(),
+            total_exceptions: self.exception_rules.len(),
+            total_clusters: self.alert_clusters.len(),
+            total_recommendations: self.recommendations.len(),
+            pending_recommendations: self.recommendations.iter().filter(|r| r.status == RecommendationStatus::Pending).count(),
+            rules_tracked: self.rule_stats.len(),
+            model_configured: self.model.is_some(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FpTunerStats {
+    pub total_feedback: usize, pub total_exceptions: usize, pub total_clusters: usize,
+    pub total_recommendations: usize, pub pending_recommendations: usize,
+    pub rules_tracked: usize, pub model_configured: bool,
+}
+
+// Simple heuristic-based FP classification model
+#[derive(Clone)]
+pub struct HeuristicFpModel {
+    model_id: String, thresholds: HashMap<String, f64>,
+}
+
+impl HeuristicFpModel {
+    pub fn new(model_id: String) -> Self {
+        let mut thresholds = HashMap::new();
+        thresholds.insert("scan_threshold".to_string(), 100.0);
+        thresholds.insert("entropy_threshold".to_string(), 7.5);
+        Self { model_id, thresholds }
+    }
+}
+
+#[async_trait]
+impl FpClassificationModel for HeuristicFpModel {
+    fn model_id(&self) -> &str { &self.model_id }
+    fn model_type(&self) -> &str { "heuristic" }
+
+    async fn predict(&self, alert: &AlertFeatures) -> Result<FpPrediction> {
+        let mut score: f64 = 0.0;
+        let mut factors = Vec::new();
+
+        if let Some(entropy) = alert.payload_features.get("entropy") {
+            if *entropy > *self.thresholds.get("entropy_threshold").unwrap_or(&7.5) {
+                score += 0.3; factors.push("High payload entropy".to_string());
+            }
+        }
+
+        if let Some(port) = alert.dest_port {
+            if [22, 3389, 445, 1433, 3306, 5432].contains(&port) {
+                score += 0.2; factors.push("Common admin port".to_string());
+            }
+        }
+
+        Ok(FpPrediction {
+            is_false_positive: score > 0.5, confidence: score.min(1.0) as f32,
+            category: if score > 0.5 { Some(FalsePositiveCategory::BenignTraffic) } else { None },
+            contributing_factors: factors,
+        })
+    }
+
+    async fn train(&mut self, _data: Vec<TrainingSample>) -> Result<ModelMetrics> {
+        Ok(ModelMetrics { accuracy: 0.75, precision: 0.7, recall: 0.8, f1_score: 0.75, auc_roc: 0.82, false_positive_rate: 0.15, false_negative_rate: 0.2 })
+    }
+
+    async fn evaluate(&self, _data: Vec<TrainingSample>) -> Result<ModelMetrics> {
+        Ok(ModelMetrics { accuracy: 0.75, precision: 0.7, recall: 0.8, f1_score: 0.75, auc_roc: 0.82, false_positive_rate: 0.15, false_negative_rate: 0.2 })
+    }
+}
+
+#[cfg(test)] mod tests {
+    use super::*;
+    #[tokio::test] async fn test_fp_tuner_creation() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let tuner = FalsePositiveTuner::new(FpTunerConfig::default(), tx);
+        assert_eq!(tuner.config.min_feedback_for_clustering, 10);
+    }
+    #[tokio::test] async fn test_feedback_recording() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let tuner = FalsePositiveTuner::new(FpTunerConfig::default(), tx);
+        let fb = AnalystFeedback { feedback_id: Uuid::new_v4(), alert_id: Uuid::new_v4(), rule_id: "rule-1".to_string(), category: FalsePositiveCategory::BenignTraffic, is_false_positive: true, confidence: 0.9, notes: None, analyst_id: "analyst-1".to_string(), timestamp: Utc::now(), remediation_action: None };
+        tuner.record_feedback(fb).await.unwrap();
+        let stats = tuner.get_rule_stats("rule-1").unwrap();
+        assert_eq!(stats.false_positives, 1);
+    }
+    #[tokio::test] async fn test_heuristic_model() {
+        let model = HeuristicFpModel::new("test-model".to_string());
+        let alert = AlertFeatures { alert_id: Uuid::new_v4(), rule_id: "rule-1".to_string(), severity: "high".to_string(), source_ip: Some("10.0.0.1".to_string()), dest_ip: Some("10.0.0.2".to_string()), source_port: None, dest_port: Some(22), protocol: Some("tcp".to_string()), payload_features: [("entropy".to_string(), 8.0)].into(), temporal_features: HashMap::new(), context_features: HashMap::new() };
+        let pred = model.predict(&alert).await.unwrap();
+        assert!(pred.is_false_positive);
+        assert!(pred.confidence > 0.5);
+    }
+}

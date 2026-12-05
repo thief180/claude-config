@@ -1,0 +1,11 @@
+#!/bin/bash
+# Run this in WSL terminal to accept all 14 agent permission prompts
+# One-time setup per model (fable-5.2, sonnet-5.5, haiku-5.5)
+
+for session in kbeauty-planner kbeauty-gen-1 kbeauty-gen-2 kbeauty-gen-3 kbeauty-eval-1 kbeauty-eval-2 kbeauty-social kbeauty-content-1 kbeauty-content-2 kbeauty-research-1 kbeauty-research-2 kbeauty-lead-1 kbeauty-lead-2 kbeauty-devops; do
+    echo "Accepting prompt for $session..."
+    tmux send-keys -t "$session" Down Enter
+    sleep 0.5
+done
+
+echo "Done! Check status with: tmux list-sessions"

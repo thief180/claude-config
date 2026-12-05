@@ -1,0 +1,76 @@
+# Build stage
+FROM node:20-slim AS builder
+
+WORKDIR /app
+
+# Install OpenSSL for Prisma
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+# Install dependencies
+COPY package*.json ./
+COPY turbo.json ./
+COPY tsconfig.json ./
+
+# Copy package files for all packages
+COPY packages/api-gateway/package*.json ./packages/api-gateway/
+COPY packages/database/package*.json ./packages/database/
+COPY packages/auth/package*.json ./packages/auth/
+COPY packages/utils/package*.json ./packages/utils/
+
+# Install all dependencies
+RUN npm install
+
+# Copy source code
+COPY packages/api-gateway/src ./packages/api-gateway/src
+COPY packages/api-gateway/tsconfig.json ./packages/api-gateway/
+COPY packages/database/src ./packages/database/src
+COPY packages/database/tsconfig.json ./packages/database/
+COPY packages/database/prisma ./packages/database/prisma
+COPY packages/auth/src ./packages/auth/src
+COPY packages/auth/tsconfig.json ./packages/auth/
+COPY packages/utils/src ./packages/utils/src
+COPY packages/utils/tsconfig.json ./packages/utils/
+
+# Generate Prisma client from root (uses hoisted @prisma/client from root node_modules)
+RUN npx prisma generate --schema=./packages/database/prisma/schema.prisma
+
+# Build packages in dependency order
+RUN cd packages/utils && npm run build
+RUN cd packages/database && npm run build
+RUN cd packages/auth && npm run build
+RUN cd packages/api-gateway && npm run build
+
+# Production stage
+FROM node:20-slim AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+# Install OpenSSL for Prisma
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user
+RUN groupadd --system --gid 1001 nodejs
+RUN useradd --system --uid 1001 --gid 1001 --no-create-home --shell /bin/bash nextjs
+
+# Copy built files
+COPY --from=builder /app/packages/api-gateway/dist ./packages/api-gateway/dist
+COPY --from=builder /app/packages/api-gateway/package.json ./packages/api-gateway/package.json
+COPY --from=builder /app/packages/database/dist ./packages/database/dist
+COPY --from=builder /app/packages/database/prisma ./packages/database/prisma
+COPY --from=builder /app/packages/database/node_modules/.prisma ./packages/database/node_modules/.prisma
+COPY --from=builder /app/packages/database/package.json ./packages/database/package.json
+COPY --from=builder /app/packages/auth/dist ./packages/auth/dist
+COPY --from=builder /app/packages/auth/package.json ./packages/auth/package.json
+COPY --from=builder /app/packages/utils/dist ./packages/utils/dist
+COPY --from=builder /app/packages/utils/package.json ./packages/utils/package.json
+
+# Install production dependencies only
+COPY --from=builder /app/node_modules ./node_modules
+
+USER nextjs
+
+EXPOSE 3000
+
+CMD ["node", "packages/api-gateway/dist/index.js"]

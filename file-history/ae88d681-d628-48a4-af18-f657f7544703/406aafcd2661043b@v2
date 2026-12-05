@@ -1,0 +1,124 @@
+"""
+Base application submitter interface for multi-site job applications.
+"""
+from abc import ABC, abstractmethod
+from typing import Any
+from dataclasses import dataclass
+from datetime import datetime
+
+from core.models import Job, Application, SiteConfig, ApplyMethod, JobStatus, JobSource
+
+
+@dataclass
+class ApplicationResult:
+    """Result of an application attempt."""
+    success: bool
+    application: Application = None
+    error: str = ""
+    screenshots: list[str] = None
+    artifacts: list[str] = None
+    confirmation_text: str = ""
+    confirmation_url: str = ""
+    apply_method: ApplyMethod = ApplyMethod.EXTERNAL_REDIRECT
+
+    def __post_init__(self):
+        if self.screenshots is None:
+            self.screenshots = []
+        if self.artifacts is None:
+            self.artifacts = []
+
+
+class BaseApplicationSubmitter(ABC):
+    """Abstract base class for application submitters."""
+
+    def __init__(self, config: SiteConfig, browser_context=None, cv_path: str = None, cover_letter_path: str = None):
+        self.config = config
+        self.browser_context = browser_context
+        self.page = None
+        self.cv_path = cv_path
+        self.cover_letter_path = cover_letter_path
+        self._apply_flow = config.apply_flow
+
+    @abstractmethod
+    async def initialize(self) -> bool:
+        """Initialize submitter (browser, auth, session)."""
+        pass
+
+    @abstractmethod
+    async def cleanup(self):
+        """Clean up resources."""
+        pass
+
+    @abstractmethod
+    async def apply(self, job: Job, cv_path: str = None, cover_letter_path: str = None) -> ApplicationResult:
+        """Submit application for a job."""
+        pass
+
+    @abstractmethod
+    async def login(self) -> bool:
+        """Login to the site if needed."""
+        pass
+
+    def _create_application(self, job: Job, apply_method: ApplyMethod, **kwargs) -> Application:
+        """Helper to create an Application record."""
+        import uuid
+        return Application(
+            application_id=str(uuid.uuid4())[:12],
+            job_id=job.job_id,
+            source=job.source,
+            company=job.company,
+            title=job.title,
+            status=JobStatus.APPLIED,
+            match_score=job.match_score,
+            cv_version=job.cv_version,
+            applied_date=datetime.now(),
+            apply_method=apply_method,
+            **kwargs
+        )
+
+    async def _rate_limit(self, min_interval_sec: float):
+        """Apply rate limiting between requests."""
+        import asyncio
+        import time
+        if not hasattr(self, '_last_request_time'):
+            self._last_request_time = 0
+        elapsed = time.time() - self._last_request_time
+        if elapsed < min_interval_sec:
+            await asyncio.sleep(min_interval_sec - elapsed)
+        self._last_request_time = time.time()
+
+    async def _take_screenshot(self, name: str) -> str:
+        """Take a screenshot and return the path."""
+        if not self.page:
+            return ""
+        import os
+        from datetime import datetime
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        screenshot_dir = "evidence/screenshots"
+        os.makedirs(screenshot_dir, exist_ok=True)
+        path = f"{screenshot_dir}/{name}_{timestamp}.png"
+        try:
+            await self.page.screenshot(path=path, full_page=True)
+            return path
+        except Exception as e:
+            print(f"  Failed to take screenshot: {e}")
+            return ""
+
+    async def _save_page_html(self, name: str) -> str:
+        """Save page HTML and return the path."""
+        if not self.page:
+            return ""
+        import os
+        from datetime import datetime
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        artifact_dir = "evidence/artifacts"
+        os.makedirs(artifact_dir, exist_ok=True)
+        path = f"{artifact_dir}/{name}_{timestamp}.html"
+        try:
+            html = await self.page.content()
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(html)
+            return path
+        except Exception as e:
+            print(f"  Failed to save HTML: {e}")
+            return ""

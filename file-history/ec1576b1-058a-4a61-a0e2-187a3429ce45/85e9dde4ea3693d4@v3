@@ -1,0 +1,83 @@
+"""
+Instagram API Package for Perfume Marketing Automation.
+"""
+
+from instagram.auth import InstagramAuth, TokenManager, InstagramAuthConfig
+from instagram.client import InstagramClient
+from instagram.composio_client import (
+    ComposioInstagramClient,
+    ComposioInstagramAuth,
+    PublishResult,
+    ConnectionStatus,
+    MediaType as ComposioMediaType,
+    FacebookCampaignObjective,
+    FacebookOptimizationGoal,
+    create_composio_client,
+    create_composio_auth,
+)
+from instagram.models import (
+    MediaType, MediaStatus, InsightMetric, InsightPeriod, CommentType,
+    HashtagStatus, CampaignObjective, AdSetOptimizationGoal, AudienceType,
+    WebhookEventType, BaseEntity, User, Media, Insight, Comment, Hashtag,
+    StoryMention, StoryReply, WebhookEvent, TokenData, RateLimitInfo,
+    FacebookAdAccount, FacebookCampaign, FacebookAdSet, FacebookAd,
+    FacebookInsight, Audience
+)
+from instagram.rate_limiter import (
+    MultiTierRateLimiter, RateLimitScope, RateLimitAction,
+    TokenBucket, RateLimitConfig, RateLimitContext, RateLimitExceededError
+)
+from instagram.webhooks import (
+    InstagramWebhookServer, WebhookConfig, WebhookHandler,
+    CommentHandler, MentionHandler, StoryReplyHandler, MessageHandler,
+    WebhookEventData, CommentEventData, MentionEventData,
+    StoryReplyEventData, MessageEventData, WebhookVerificationError
+)
+
+__all__ = [
+    # Native Instagram/Facebook clients
+    "InstagramAuth",
+    "TokenManager",
+    "InstagramAuthConfig",
+    "InstagramClient",
+    # Composio integration
+    "ComposioInstagramClient",
+    "ComposioInstagramAuth",
+    "PublishResult",
+    "ConnectionStatus",
+    "ComposioMediaType",
+    "FacebookCampaignObjective",
+    "FacebookOptimizationGoal",
+    "create_composio_client",
+    "create_composio_auth",
+    # Rate limiting
+    "MultiTierRateLimiter",
+    "RateLimitScope",
+    "RateLimitAction",
+    "TokenBucket",
+    "RateLimitConfig",
+    "RateLimitContext",
+    "RateLimitExceededError",
+    # Webhooks
+    "InstagramWebhookServer",
+    "WebhookConfig",
+    "WebhookHandler",
+    "CommentHandler",
+    "MentionHandler",
+    "StoryReplyHandler",
+    "MessageHandler",
+    "WebhookEventData",
+    "CommentEventData",
+    "MentionEventData",
+    "StoryReplyEventData",
+    "MessageEventData",
+    "WebhookVerificationError",
+    # Models
+    "MediaType", "MediaStatus", "InsightMetric", "InsightPeriod",
+    "CommentType", "HashtagStatus", "CampaignObjective",
+    "AdSetOptimizationGoal", "AudienceType", "WebhookEventType",
+    "BaseEntity", "User", "Media", "Insight", "Comment", "Hashtag",
+    "StoryMention", "StoryReply", "WebhookEvent", "TokenData",
+    "RateLimitInfo", "FacebookAdAccount", "FacebookCampaign",
+    "FacebookAdSet", "FacebookAd", "FacebookInsight", "Audience",
+]

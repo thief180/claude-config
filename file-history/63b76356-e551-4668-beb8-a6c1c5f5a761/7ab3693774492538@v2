@@ -1,0 +1,151 @@
+import { MessageSquare, Plus, Trash2, ChevronLeft, LogOut, User, Settings, Sun, Moon, Monitor } from 'lucide-react';
+import { useAuth } from '../hooks/useAuth';
+import { useChat } from '../hooks/useChat';
+import { useTheme } from '../hooks/useTheme';
+import { formatDistanceToNow } from 'date-fns';
+
+interface SidebarProps {
+  onClose?: () => void;
+}
+
+export function Sidebar({ onClose }: SidebarProps) {
+  const { user, logout } = useAuth();
+  const { sessions, currentSessionId, createSession, selectSession, deleteSession } = useChat();
+  const { theme, setTheme } = useTheme();
+
+  const handleNewChat = async () => {
+    try {
+      const id = await createSession();
+      await selectSession(id);
+      onClose?.();
+    } catch (e) {
+      console.error('Error creando sesión:', e);
+    }
+  };
+
+  const handleDelete = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    if (confirm('¿Eliminar esta conversación?')) {
+      try {
+        await deleteSession(id);
+      } catch (err) {
+        console.error('Error eliminando:', err);
+      }
+    }
+  };
+
+  return (
+    <aside className="w-72 bg-[var(--bg-secondary)] border-r border-[var(--border-primary)] flex flex-col hidden lg:flex">
+      {/* Header */}
+      <div className="p-4 border-b border-[var(--border-primary)] flex items-center justify-between">
+        <h2 className="font-semibold text-lg flex items-center gap-2 text-[var(--fg-primary)]">
+          <MessageSquare className="w-5 h-5 text-[var(--accent-cyan)]" />
+          Conversaciones
+        </h2>
+        {onClose && (
+          <button onClick={onClose} className="lg:hidden p-1 hover:bg-[var(--bg-tertiary)] rounded-lg text-[var(--fg-muted)] transition-colors" aria-label="Cerrar sidebar">
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+        )}
+      </div>
+
+      {/* New Chat Button */}
+      <button
+        onClick={handleNewChat}
+        className="m-4 px-3 py-2.5 bg-gradient-to-r from-[var(--accent-cyan)] to-[var(--accent-purple)] text-[var(--fg-inverse)] rounded-xl hover:from-[var(--accent-cyan)] hover:to-[var(--accent-magenta)] flex items-center gap-2 transition-all duration-200 ease-out text-sm font-medium shadow-neon-cyan-sm active:scale-97"
+        aria-label="Nueva conversación"
+      >
+        <Plus className="w-4 h-4" />
+        <span>Nueva conversación</span>
+      </button>
+
+      {/* Sessions List */}
+      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        {sessions.length === 0 ? (
+          <div className="px-4 py-8 text-center text-[var(--fg-muted)] text-sm">
+            No hay conversaciones aún
+          </div>
+        ) : (
+          sessions.map((session, index) => (
+            <button
+              key={session.id}
+              onClick={() => selectSession(session.id)}
+              className={`session-item ${currentSessionId === session.id ? 'session-item-active' : ''}`}
+              style={{ animationDelay: `${index * 30}ms` }}
+              aria-current={currentSessionId === session.id ? 'true' : 'false'}
+            >
+              <div className="flex items-start justify-between gap-2 pr-8">
+                <div className="flex-1 min-w-0">
+                  <p className="font-medium text-sm truncate text-[var(--fg-primary)]">{session.title}</p>
+                  <p className="text-xs text-[var(--fg-muted)] mt-1">
+                    {formatDistanceToNow(
+                      new Date(session.updated_at > 1e12 ? session.updated_at : session.updated_at * 1000),
+                      { addSuffix: true }
+                    )}
+                  </p>
+                </div>
+                <button
+                  onClick={e => handleDelete(e, session.id)}
+                  className="opacity-0 group-hover:opacity-100 text-[var(--fg-muted)] hover:text-red-400 p-1.5 rounded-lg transition-all duration-200 ease-out"
+                  aria-label={`Eliminar "${session.title}"`}
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </button>
+          ))
+        )}
+      </div>
+
+      {/* User Footer */}
+      <div className="p-4 border-t border-[var(--border-primary)]">
+        <div className="flex items-center gap-3 p-2">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[var(--accent-cyan)] to-[var(--accent-purple)] flex items-center justify-center">
+            <User className="w-5 h-5 text-[var(--fg-inverse)]" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="font-medium text-sm truncate text-[var(--fg-primary)]">{user?.name || user?.email}</p>
+            <p className="text-xs text-[var(--fg-muted)] truncate">{user?.email}</p>
+          </div>
+        </div>
+
+        {/* Theme Selector */}
+        <div className="mt-4">
+          <label htmlFor="theme-select" className="block text-caption text-[var(--fg-muted)] mb-2">Tema</label>
+          <div className="relative">
+            <select
+              id="theme-select"
+              value={theme}
+              onChange={e => setTheme(e.target.value as any)}
+              className="input-base appearance-none pr-10 text-sm"
+              aria-label="Seleccionar tema"
+            >
+              <option value="system">Sistema</option>
+              <option value="dark">Oscuro</option>
+              <option value="light">Claro</option>
+            </select>
+            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--fg-muted)]">
+              {theme === 'light' && <Sun className="w-4 h-4" />}
+              {theme === 'dark' && <Moon className="w-4 h-4" />}
+              {theme === 'system' && <Monitor className="w-4 h-4" />}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 flex gap-2">
+          <button className="btn-secondary flex-1 text-sm">
+            <Settings className="w-4 h-4" />
+            Ajustes
+          </button>
+          <button
+            onClick={() => logout()}
+            className="btn-danger flex-1 text-sm"
+          >
+            <LogOut className="w-4 h-4" />
+            Salir
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}

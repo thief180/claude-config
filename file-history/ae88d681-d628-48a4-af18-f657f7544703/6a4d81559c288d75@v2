@@ -1,0 +1,188 @@
+# Metodología: LinkedIn Job Auto-Applier
+
+## Principios Rectores
+
+1. **Calidad sobre Cantidad** — Una aplicación bien matcheada > 100 spray-and-pray
+2. **Honestidad Absoluta** — Nunca inventar skills, experiencia, ni logros
+3. **Respeto TOS** — Rate limits, robots.txt, no evasión de controles
+4. **Trazabilidad Completa** — Cada decisión auditable con evidencia
+5. **Mejora Continua** — Feedback loops: rejected → analyze → improve
+
+## Fases Detalladas
+
+### Fase 0: Setup & CV Ingestion (Día 0)
+**Objetivo**: Establecer fuente de verdad estructurada del candidato
+- Parsear CV → `cv/structured_cv.json` (validado schema)
+- Definir `scope/job_criteria.json` con stakeholder (candidato)
+- Configurar Composio auth, Playwright profile
+- Validar hooks: `python3 .claude/hooks/validate_scope.py` test
+- Baseline: `evidence/baseline/` vacío listo
+
+**Criterio de Salida**: CV validado, criteria firmado, hooks verdes
+
+---
+
+### Fase 1: Recon — Job Discovery (Continuo, diario)
+**Objetivo**: Descubrir todos los jobs relevantes según criteria
+- `job-scraper` ejecuta búsquedas Composio con queries derivadas de criteria
+- Paginación completa, rate limiting estricto (30s/search, 50/day)
+- Deduplicación por job_id + fuzzy match 90%
+- Filtros hard: location, seniority, excluded keywords/titles/companies
+- Output: `recon/jobs_deduped.jsonl` (solo jobs que pasan filtros hard)
+
+**Criterio de Salida**: 0 jobs nuevos en 2h (steady state) o daily limit alcanzado
+
+---
+
+### Fase 2: Analysis — JD Parsing & Enrichment (Batch, post-recon)
+**Objetivo**: Convertir JDs en requirements estructurados accionables
+- `job-analyzer` procesa `jobs_deduped.jsonl` en batch
+- NLP + taxonomy mapping → hard/soft skills, years, education, certs
+- Tech stack explícito + inferido (keywords, context)
+- Culture signals: values, work style, red/green flags
+- Seniority real vs title (scope indicators: team, budget, autonomy)
+- JD clarity score (0-100): qué tan bien definido está el role
+- Enriquecimiento opcional: Glassdoor reviews, Crunchbase funding/news
+
+**Criterio de Salida**: 100% jobs analizados, `analysis/jobs_analyzed.jsonl` completo
+
+---
+
+### Fase 3: Matching — Scoring & Filtering (Batch, post-analysis)
+**Objetivo**: Score preciso, explicable, accionable CV↔JD
+- `matching-engine` calcula 5 componentes con pesos configurables
+- Hard Skills (40%): required overlap crítico, preferred nice-to-have
+- Experience (25%): años, role similarity, industry, scope alignment
+- Education/Certs (10%): degree match, cert overlap
+- Soft/Culture (10%): signal overlap, values alignment
+- Semantic (15%): embedding similarity CV summary ↔ JD description
+- Normalización 0-100, clasificación en 3 buckets:
+  - `auto_apply` ≥ 70 → cola automática
+  - `pending_review` 50-69 → revisión manual (candidato decide)
+  - `rejected` < 50 → log + no action
+- Explicación por job: matched skills, gaps críticos, recomendación
+
+**Criterio de Salida**: `matching/auto_apply_queue.jsonl` poblado, `pending_review.jsonl` para revisión
+
+---
+
+### Fase 4: Tailoring — CV & Cover Letter Generation (Por job en cola)
+**Objetivo**: Documentos optimizados honestamente para cada aplicación
+- `cv-tailor` genera 3 versiones por job (technical, impact, hybrid)
+  - Técnicas honestas: reorder skills, highlight projects, rewrite bullets con JD keywords
+  - Máximo 3 versiones → evitar over-optimization
+- `cover-letter-writer` genera 1 CL personalizada (hook, evidence, motivation, CTA)
+- `ats-optimizer` valida CADA versión (score ≥ 85 requerido)
+  - Headers estándar, keyword density natural, format compliance, text extractability
+- Si fail ATS → devolver a tailor/writer con reporte específico
+
+**Criterio de Salida**: `tailored/cv_<job_id>_v<N>.pdf`, `tailored/cl_<job_id>.pdf` listos, ATS pass
+
+---
+
+### Fase 5: Application — Submission & Tracking (Diario, rate-limited)
+**Objetivo**: Enviar aplicaciones completas, verificadas, trazables
+- `application-submitter` procesa `auto_apply_queue` (max 10/day, 60s interval)
+- Easy Apply nativo preferido; external redirect con Playwright fallback
+- Upload: best CV version (highest ATS) + CL
+- Captura obligatoria: confirmation screenshot + LinkedIn application ID
+- `application-tracker` registra INMEDIATAMENTE con artifacts + hashes
+- Rollback en error parcial: no enviar sin CV+CL completos
+
+**Criterio de Salida**: `applications/applications_log.jsonl` actualizado, evidencia en `evidence/`
+
+---
+
+### Fase 6: Tracking & Follow-up (Continuo)
+**Objetivo**: Visibilidad completa del pipeline + respuesta oportuna
+- `application-tracker` daily polling: `linkedin.get_application_status`
+  - Status machine: submitted → viewed → interviewing → offer/rejected
+  - Log timestamp de "viewed" (insight: cuándo revisan)
+- `recruiter-responder` daily polling: `linkedin.get_messages` (unread)
+  - Clasificar: initial_interest, screening, scheduling, assessment, offer, rejection
+  - Templates base + personalización contextual → Composio send_message
+  - Scheduling via Calendly link, negotiation prep con market data
+- Retry logic: rejected con score ≥ 60 → opcional re-tailor + re-apply (max 1)
+
+**Criterio de Salida**: Pipeline status actualizado, 0 mensajes unread > 24h
+
+---
+
+### Fase 7: Reporting & Analytics (Semanal + Mensual)
+**Objetivo**: Métricas accionables para mejora continua
+- **Weekly Dashboard** (`reports/weekly/week_<N>.md`):
+  - Applications sent / viewed / interviewing / offers / rejected
+  - Response rate, interview rate, offer rate
+  - Top matched skills, top missing skills (gaps)
+  - Avg match score by bucket
+  - Time-to-first-response, time-to-interview
+- **Monthly Retrospective** (`reports/monthly/month_<YYYY-MM>.md`):
+  - A/B test results: CV versions, CL templates, apply timing
+  - Threshold tuning: auto_apply_min, pending_review_min
+  - False positive/negative analysis
+  - Composio API usage, rate limit efficiency
+  - Opsec audit summary
+
+**Criterio de Salida**: Reports generados, insights documentados, actions para siguiente mes
+
+---
+
+### Fase 8: Continuous Improvement (Ongoing)
+**Objetivo**: Sistema que mejora solo con feedback real
+- `opsec-validator` mensual: auditoría ética/legal completa
+- Feedback loop: rejected reasons → improve matching/tailoring
+- A/B testing framework: CV versions, CL hooks, apply times
+- Skills taxonomy evolution: nuevos skills detectados en JDs → añadir a CV si reales
+- Threshold auto-tuning: Bayesian optimization de auto_apply_min basado en interview rate
+
+## Métricas Clave (KPIs)
+
+| Métrica | Target | Frecuencia |
+|---------|--------|------------|
+| Applications/week | 20-50 | Weekly |
+| Response rate (viewed/applied) | > 30% | Weekly |
+| Interview rate (interviewing/applied) | > 10% | Weekly |
+| Offer rate (offer/applied) | > 2% | Monthly |
+| Avg match score (auto_apply) | > 75 | Weekly |
+| ATS pass rate | 100% | Per application |
+| Opsec alerts | 0 critical | Daily |
+| Rate limit compliance | 100% | Daily |
+| Message response time | < 24h | Daily |
+
+## Decision Gates
+
+| Gate | Criteria | Action if Fail |
+|------|----------|----------------|
+| CV Parse | Schema valid, skills extracted | Fix parser, re-run |
+| Job Discovery | ≥ 10 jobs/week matching criteria | Broaden criteria, add keywords |
+| JD Analysis | 100% jobs analyzed, clarity > 60 | Improve analyzer, manual review low-clarity |
+| Matching | auto_apply queue > 5/week | Lower threshold, improve CV |
+| Tailoring | ATS score ≥ 85 all versions | Fix template, adjust keyword strategy |
+| Application | Confirmation captured 100% | Debug Composio, check selectors |
+| Tracking | Status updated < 24h | Fix polling, check API |
+| Response | 0 unread > 24h | Improve responder, check notifications |
+
+## Rollback Procedures
+
+| Scenario | Rollback |
+|----------|----------|
+| CV contains invented skill | Block at hook, revert to last valid CV |
+| Job applied outside criteria | Block at hook, audit `operations.log` |
+| Rate limit exceeded | Auto-pause 24h, alert, resume next day |
+| ATS fail on tailored doc | Reject application, return to tailor with report |
+| Composio auth expired | Pause applications, refresh token, resume |
+| TOS violation detected | Emergency stop, full audit, legal review |
+
+## Versioning & Branching Strategy
+
+```
+main                    # Production-ready pipeline
+├── phase/recon         # Job discovery improvements
+├── phase/matching      # Scoring algorithm changes
+├── phase/tailoring     # CV/CL template updates
+├── phase/application   # Submit logic, Composio integration
+└── phase/tracking      # Status polling, responder logic
+
+Commits: feat/<phase>/<feature> | fix/<phase>/<bug> | docs/<topic>
+Tags: v<major>.<minor>.<patch> (semver)
+```

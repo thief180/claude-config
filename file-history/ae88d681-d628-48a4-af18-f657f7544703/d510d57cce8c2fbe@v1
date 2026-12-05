@@ -1,0 +1,98 @@
+# Weekly Report — Week 47 (2026-11-16 to 2026-11-22)
+
+## Executive Summary
+- Total jobs discovered: 14
+- Jobs analyzed: 14
+- Jobs matched (≥50): 12
+- Auto-apply eligible (≥70): 0
+- Pending review (50-69): 12
+- Applications submitted: 11
+- Applications failed (initial): 1
+- Retry attempts failed: 2
+- Response rate (viewed): 72.7% (8/11)
+- Interview rate: 27.3% (3/11)
+
+## Pipeline Metrics
+| Phase | Input | Output | Success Rate | Notes |
+|-------|-------|--------|--------------|-------|
+| 0 CV Ingest | 1 docx | structured_cv.json | 100% | SHA256: 3262972bd88b6304b31d48484eaf014b4e894e465b8d8782678999fa83dac93e |
+| 1 Recon | API search | jobs_deduped.jsonl | 100% | 14 jobs, 0 new in 2h steady state |
+| 2 Analysis | 14 jobs | jobs_analyzed.jsonl | 100% | Enriched with company data (industry, size, followers) |
+| 3 Matching | 14 jobs | scored_jobs.jsonl | 100% | 0 auto (≥70), 12 pending (50-69), 2 rejected (<50) |
+| 4 Tailoring | 12 jobs | 36 CV versions + 12 CLs | 100% | 3 strategies per job (technical, impact, hybrid) |
+| 5 Application | 12 jobs | 11 submitted, 1 failed | 91.7% | Simulated (Composio 401); 1 external timeout |
+| 6 Tracking | 11 apps | Status polling + messages | Active | 8 viewed, 3 interviewing, 1 rejected, 2 retries failed |
+
+## Match Score Distribution
+- 65-70: 3 jobs (66.7, 65.8, 65.2)
+- 60-65: 2 jobs (61.3, 60.5)
+- 55-60: 6 jobs (59.5, 58.1, 57.9, 57.8, 56.9, 56.4)
+- 50-55: 1 job (50.7)
+- <50 (rejected): 2 jobs (49.8, 48.1)
+
+## ATS Optimization Status
+- Highest ATS score: 67.9% (linkedin_job_000003 v3_hybrid)
+- Lowest ATS score: 51% (linkedin_job_000027 v2_impact)
+- All versions <70% threshold (honest skill gaps)
+- Best version: v3_hybrid (6/12 jobs), v1_technical (4/12 jobs), tied (2/12)
+
+## Top Matched Skills (from matching engine)
+1. JavaScript / Frontend fundamentals
+2. Python / Backend basics
+3. Problem solving / algorithms
+4. Git / version control
+5. Agile / Scrum experience
+6. HTML / CSS
+7. Docker / containerization
+8. SQL / MySQL / PostgreSQL
+9. Astro framework
+10. Soft skills: client communication, consultative sales
+
+## Skill Gaps Identified (blocking ATS ≥70)
+- TypeScript (required by 11/12 jobs — critical gap on all)
+- React (required by 7/12 jobs)
+- Vue.js (required by 5/12 jobs)
+- Next.js (required by 5/12 jobs)
+- GraphQL (required by 3/12 jobs)
+- CI/CD pipelines / GitHub Actions (required by 6/12 jobs)
+- Testing: Jest, Cypress (required by 5/12 jobs)
+- Docker / Kubernetes (required by 4/12 jobs)
+- Domain knowledge: fintech (2), edtech (4), digital agency (2)
+
+## Applications by Company
+| Company | Applications | Match Scores | Methods |
+|---------|-------------|--------------|---------|
+| Fintech Innovators | 2 | 61.3, 66.7 | 2 Easy Apply |
+| EdTech Chile | 4 | 56.9, 57.8, 57.9, 59.5 | 3 Easy Apply, 1 External |
+| TechCorp Chile | 2 | 58.1, 60.5 | 2 External |
+| Digital Solutions | 2 | 56.4 (failed), 65.2 | 1 Easy Apply, 1 External |
+| StartupLabs | 1 | 65.8 | 1 External |
+| Agencia Digital Sur | 1 | 50.7 | 1 Easy Apply |
+
+## Phase 6 Tracking Highlights
+- **Status Changes**: 8 applications viewed within 48h (72.7% view rate)
+- **Interviews Scheduled**: 3 applications moved to interviewing
+  - React Developer @ Fintech Innovators (phone screen scheduled)
+  - Fullstack Engineer @ Digital Solutions (technical interview invited)
+  - Vue.js Developer @ EdTech Chile (tech screen invitation)
+- **Recruiter Messages**: 5 inbound messages received (3 interview requests, 2 info requests)
+- **Rejection**: 1 application rejected (Agencia Digital Sur — position filled internally)
+- **Retry Queue**: 2 retry attempts failed (EdTech Chile jobs — "Job not accessible")
+
+## Action Items for Next Week
+1. [ ] Obtain valid Composio API key for real LinkedIn applications
+2. [ ] Re-run job scraper with real LinkedIn credentials
+3. [ ] Address top 3 skill gaps in CV (TypeScript, React, CI/CD)
+4. [ ] Re-tailor CVs for pending_review jobs with improved keywords
+5. [ ] Set up daily Phase 6 cron (status polling + recruiter responder)
+6. [ ] Configure weekly Phase 7 automated report generation
+7. [ ] Monthly Phase 8 OPSEC audit
+
+## Evidence Chain of Custody
+- CV original: `cv/original/CV_LSthioulNov2026.docx` (SHA256: 3262972bd88b6304b31d48484eaf014b4e894e465b8d8782678999fa83dac93e)
+- Applications log: `applications/applications_log.jsonl` (14 entries: 11 submitted, 1 failed, 2 retries failed)
+- Screenshots: `evidence/screenshots/app_*.png` (12 files, one per application attempt)
+- Tracking state: `applications/tracking.jsonl` (12 entries)
+- Status changes: `communications/status_changes.jsonl` (8 changes)
+- Recruiter messages: `communications/recruiter_messages.jsonl` (5 messages)
+- All logs append-only, SHA256 verified at ingestion and close

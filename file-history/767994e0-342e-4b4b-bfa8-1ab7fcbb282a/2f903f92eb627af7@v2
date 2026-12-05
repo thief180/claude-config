@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+"""
+Bootstrap script for LoL Coach system initialization.
+Sets up the complete environment, validates installation, and runs initial checks.
+"""
+
+import sys
+import os
+import subprocess
+import json
+from pathlib import Path
+from datetime import datetime
+from typing import List, Dict, Any, Tuple
+
+PROJECT_ROOT = Path(__file__).parent
+
+class Bootstrap:
+    def __init__(self):
+        self.project_root = PROJECT_ROOT
+        self.errors: List[str] = []
+        self.warnings: List[str] = []
+        self.success: List[str] = []
+
+    def log_success(self, msg: str):
+        self.success.append(msg)
+        print(f"  [OK] {msg}")
+
+    def log_warning(self, msg: str):
+        self.warnings.append(msg)
+        print(f"  [WARN] {msg}")
+
+    def log_error(self, msg: str):
+        self.errors.append(msg)
+        print(f"  [ERROR] {msg}")
+
+    def run_cmd(self, cmd: List[str], cwd: Path = None, check: bool = True) -> Tuple[bool, str]:
+        """Run command and return (success, output)"""
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                cwd=cwd or self.project_root,
+                timeout=120
+            )
+            return result.returncode == 0, result.stdout + result.stderr
+        except subprocess.TimeoutExpired:
+            return False, "Command timed out"
+        except Exception as e:
+            return False, str(e)
+
+    def check_python_version(self) -> bool:
+        """Check Python version is 3.11+"""
+        version = sys.version_info
+        if version.major == 3 and version.minor >= 11:
+            self.log_success(f"Python {version.major}.{version.minor}.{version.micro}")
+            return True
+        else:
+            self.log_error(f"Python {version.major}.{version.minor} - requires 3.11+")
+            return False
+
+    def check_node_version(self) -> bool:
+        """Check Node.js version"""
+        success, output = self.run_cmd(["node", "--version"], check=False)
+        if success:
+            version = output.strip()
+            self.log_success(f"Node.js {version}")
+            return True
+        else:
+            self.log_warning("Node.js not found (optional for TypeScript tools)")
+            return False
+
+    def check_docker(self) -> bool:
+        """Check Docker availability"""
+        success, output = self.run_cmd(["docker", "--version"], check=False)
+        if success:
+            self.log_success(f"Docker: {output.strip()}")
+
+            # Check docker-compose
+            success2, output2 = self.run_cmd(["docker-compose", "--version"], check=False)
+            if success2:
+                self.log_success(f"Docker Compose: {output2.strip()}")
+            else:
+                self.log_warning("docker-compose not found")
+            return True
+        else:
+            self.log_warning("Docker not found (required for LCU proxy & replay parser)")
+            return False
+
+    def check_git(self) -> bool:
+        """Check Git availability"""
+        success, output = self.run_cmd(["git", "--version"], check=False)
+        if success:
+            self.log_success(f"Git: {output.strip()}")
+            return True
+        else:
+            self.log_error("Git not found (required for session commits)")
+            return False
+
+    def check_riot_api_key(self) -> bool:
+        """Check for Riot API key"""
+        api_key = os.environ.get("RIOT_API_KEY")
+        if api_key:
+            self.log_success("RIOT_API_KEY environment variable set")
+            return True
+        else:
+            self.log_warning("RIOT_API_KEY not set (required for Data Dragon/OP.GG tools)")
+            return False
+
+    def setup_directories(self) -> bool:
+        """Create required directory structure"""
+        dirs = [
+            "cache/opgg",
+            "cache/matchups",
+            "cache/replays",
+            "data",
+            "logs",
+            "reports/output",
+            "baseline",
+            "scope",
+            "docs",
+            "schemas",
+            "tools/wordlists",
+            "infrastructure/tool-configs",
+            "src/lol_coach",
+            "src/ts",
+            "tests",
+        ]
+
+        all_ok = True
+        for dir_path in dirs:
+            full_path = self.project_root / dir_path
+            try:
+                full_path.mkdir(parents=True, exist_ok=True)
+                self.log_success(f"Directory: {dir_path}")
+            except Exception as e:
+                self.log_error(f"Failed to create {dir_path}: {e}")
+                all_ok = False
+        return all_ok
+
+    def install_python_deps(self) -> bool:
+        """Install Python dependencies"""
+        print("\n[Installing Python dependencies...]")
+
+        # Check if pip is available
+        success, _ = self.run_cmd([sys.executable, "-m", "pip", "--version"], check=False)
+        if not success:
+            self.log_error("pip not available")
+            return False
+
+        # Install in development mode
+        success, output = self.run_cmd([
+            sys.executable, "-m", "pip", "install", "-e", ".[dev]"
+        ])
+
+        if success:
+            self.log_success("Python dependencies installed")
+            return True
+        else:
+            self.log_error(f"Failed to install dependencies: {output}")
+            return False
+
+    def install_node_deps(self) -> bool:
+        """Install Node.js dependencies"""
+        package_json = self.project_root / "package.json"
+        if not package_json.exists():
+            self.log_warning("No package.json found, skipping Node deps")
+            return True
+
+        print("\n[Installing Node.js dependencies...]")
+        success, output = self.run_cmd(["npm", "install"])
+
+        if success:
+            self.log_success("Node.js dependencies installed")
+            return True
+        else:
+            self.log_error(f"Failed to install Node deps: {output}")
+            return False
+
+    def validate_hooks(self) -> bool:
+        """Validate all hooks are present and executable"""
+        print("\n[Validating hooks...]")
+
+        hooks = [
+            "validate_scope.py",
+            "validate_patch.py",
+            "validate_spoilers.py",
+            "log_session.py",
+            "validate_opsec_output.py"
+        ]
+
+        all_ok = True
+        for hook in hooks:
+            hook_path = self.project_root / ".claude" / "hooks" / hook
+            if hook_path.exists():
+                # Test run with --help or minimal args
+                success, _ = self.run_cmd([sys.executable, str(hook_path), "--help"], check=False)
+                if success:
+                    self.log_success(f"Hook: {hook}")
+                else:
+                    self.log_warning(f"Hook exists but may have issues: {hook}")
+            else:
+                self.log_error(f"Missing hook: {hook}")
+                all_ok = False
+        return all_ok
+
+    def validate_subagents(self) -> bool:
+        """Validate all subagent definitions exist"""
+        print("\n[Validating subagents...]")
+
+        subagents = [
+            "early-game-coach.md",
+            "macro-coach.md",
+            "itemization-coach.md",
+            "mental-coach.md",
+            "draft-coach.md",
+            "vod-review-coach.md"
+        ]
+
+        all_ok = True
+        for agent in subagents:
+            agent_path = self.project_root / ".claude" / "subagents" / agent
+            if agent_path.exists():
+                self.log_success(f"Subagent: {agent}")
+            else:
+                self.log_error(f"Missing subagent: {agent}")
+                all_ok = False
+        return all_ok
+
+    def validate_tools(self) -> bool:
+        """Validate all tool scripts exist"""
+        print("\n[Validating tools...]")
+
+        tools = [
+            "parse_replay.py",
+            "fetch_opgg.py",
+            "build_optimizer.py",
+            "matchup_db.py"
+        ]
+
+        all_ok = True
+        for tool in tools:
+            tool_path = self.project_root / "tools" / tool
+            if tool_path.exists():
+                self.log_success(f"Tool: {tool}")
+            else:
+                self.log_error(f"Missing tool: {tool}")
+                all_ok = False
+        return all_ok
+
+    def validate_data_files(self) -> bool:
+        """Validate data files exist"""
+        print("\n[Validating data files...]")
+
+        data_files = [
+            "champions.json",
+            "items.json",
+            "runes.json",
+            "matchups.csv",
+            "patch.json"
+        ]
+
+        all_ok = True
+        for df in data_files:
+            df_path = self.project_root / "data" / df
+            if df_path.exists():
+                self.log_success(f"Data: {df}")
+            else:
+                self.log_warning(f"Missing data file (will be generated): {df}")
+        return all_ok
+
+    def validate_wordlists(self) -> bool:
+        """Validate wordlist files"""
+        print("\n[Validating wordlists...]")
+
+        wordlists = [
+            "champions.txt",
+            "items.txt"
+        ]
+
+        all_ok = True
+        for wl in wordlists:
+            wl_path = self.project_root / "tools" / "wordlists" / wl
+            if wl_path.exists():
+                self.log_success(f"Wordlist: {wl}")
+            else:
+                self.log_error(f"Missing wordlist: {wl}")
+                all_ok = False
+        return all_ok
+
+    def validate_scope_file(self) -> bool:
+        """Validate scope.txt exists and is parseable"""
+        print("\n[Validating scope configuration...]")
+
+        scope_path = self.project_root / "scope" / "scope.txt"
+        if not scope_path.exists():
+            self.log_error("scope/scope.txt not found")
+            return False
+
+        try:
+            with open(scope_path) as f:
+                content = f.read()
+
+            # Basic validation - check for required sections
+            required_sections = ["champions", "roles", "elos", "patches", "exclusions"]
+            for section in required_sections:
+                if f"[{section}]" not in content.lower() and f"[{section.title()}]" not in content:
+                    self.log_warning(f"Scope section not found: {section}")
+
+            self.log_success("scope/scope.txt valid")
+            return True
+        except Exception as e:
+            self.log_error(f"Failed to parse scope.txt: {e}")
+            return False
+
+    def validate_schemas(self) -> bool:
+        """Validate JSON schemas"""
+        print("\n[Validating schemas...]")
+
+        schema_path = self.project_root / "schemas" / "finding.json"
+        if not schema_path.exists():
+            self.log_error("schemas/finding.json not found")
+            return False
+
+        try:
+            with open(schema_path) as f:
+                json.load(f)
+            self.log_success("schemas/finding.json valid")
+            return True
+        except json.JSONDecodeError as e:
+            self.log_error(f"Invalid JSON in finding.json: {e}")
+            return False
+
+    def run_tests(self) -> bool:
+        """Run test suite"""
+        print("\n[Running tests...]")
+
+        success, output = self.run_cmd([
+            sys.executable, "-m", "pytest", "tests/", "-v", "--tb=short", "-x"
+        ], check=False)
+
+        if success:
+            self.log_success("All tests passed")
+            return True
+        else:
+            self.log_warning("Some tests failed or no tests found")
+            return True  # Non-blocking
+
+    def run_type_check(self) -> bool:
+        """Run mypy type checking"""
+        print("\n[Running type check...]")
+
+        success, output = self.run_cmd([
+            sys.executable, "-m", "mypy", "src/", "tools/", ".claude/hooks/"
+        ], check=False)
+
+        if success:
+            self.log_success("Type check passed")
+            return True
+        else:
+            self.log_warning("Type check issues found (non-blocking)")
+            return True
+
+    def run_lint(self) -> bool:
+        """Run ruff linting"""
+        print("\n[Running linter...]")
+
+        success, output = self.run_cmd([
+            sys.executable, "-m", "ruff", "check", "src/", "tools/", ".claude/hooks/"
+        ], check=False)
+
+        if success:
+            self.log_success("Linting passed")
+            return True
+        else:
+            self.log_warning("Linting issues found (non-blocking)")
+            return True
+
+    def build_docker(self) -> bool:
+        """Build Docker images"""
+        print("\n[Building Docker images...]")
+
+        compose_file = self.project_root / "infrastructure" / "docker-compose.yml"
+        if not compose_file.exists():
+            self.log_warning("docker-compose.yml not found")
+            return True
+
+        success, output = self.run_cmd([
+            "docker-compose", "-f", str(compose_file), "build"
+        ], check=False)
+
+        if success:
+            self.log_success("Docker images built")
+            return True
+        else:
+            self.log_warning(f"Docker build failed: {output}")
+            return True
+
+    def generate_initial_data(self) -> bool:
+        """Generate initial data files"""
+        print("\n[Generating initial data...]")
+
+        # Generate matchups
+        success, output = self.run_cmd([
+            sys.executable, "tools/matchup_db.py", "--patch", "14.23", "--output", "data/matchups.csv"
+        ], check=False)
+
+        if success:
+            self.log_success("Matchup database generated")
+        else:
+            self.log_warning(f"Matchup generation failed: {output}")
+
+        return True
+
+    def create_env_example(self) -> bool:
+        """Create .env.example file"""
+        print("\n[Creating .env.example...]")
+
+        env_content = """# LoL Coach Environment Variables
+# Copy to .env and fill in your values
+
+# Required for OP.GG/Data Dragon tools
+RIOT_API_KEY=your_riot_api_key_here
+
+# LCU API (auto-detected if League client is running)
+# LCU_PORT=2999
+# LCU_TOKEN=your_lcu_token_here
+
+# Coaching session (set per session)
+# LOL_COACH_PHASE=early_game
+# LOL_COACH_PATCH=14.23
+# LOL_COACH_ELO=Diamond
+# LOL_COACH_CHAMPIONS=Jinx,Kai'Sa,Ezreal,Caitlyn,Aphelios
+# LOL_COACH_ROLES=ADC
+
+# Optional: Custom cache directories
+# OPGG_CACHE_DIR=./cache/opgg
+# MATCHUP_CACHE_DIR=./cache/matchups
+"""
+        env_path = self.project_root / ".env.example"
+        try:
+            env_path.write_text(env_content)
+            self.log_success(".env.example created")
+            return True
+        except Exception as e:
+            self.log_error(f"Failed to create .env.example: {e}")
+            return False
+
+    def print_summary(self):
+        """Print bootstrap summary"""
+        print("\n" + "=" * 60)
+        print("BOOTSTRAP SUMMARY")
+        print("=" * 60)
+        print(f"Success: {len(self.success)}")
+        print(f"Warnings: {len(self.warnings)}")
+        print(f"Errors: {len(self.errors)}")
+
+        if self.errors:
+            print("\n[ERRORS - Must Fix]")
+            for err in self.errors:
+                print(f"  [ERROR] {err}")
+
+        if self.warnings:
+            print("\n[WARNINGS - Should Fix]")
+            for warn in self.warnings:
+                print(f"  [WARN] {warn}")
+
+        print("\n" + "=" * 60)
+
+        if self.errors:
+            print("[FAILED] Bootstrap completed with errors")
+            return False
+        elif self.warnings:
+            print("[PASSED WITH WARNINGS] Bootstrap completed with warnings")
+            return True
+        else:
+            print("[SUCCESS] Bootstrap completed successfully!")
+            return True
+
+
+def main():
+    print("=" * 60)
+    print("LoL Coach - System Bootstrap")
+    print("=" * 60)
+    print(f"Project root: {PROJECT_ROOT}")
+    print(f"Time: {datetime.now().isoformat()}")
+    print()
+
+    bootstrap = Bootstrap()
+
+    # Phase 1: System requirements
+    print("[Phase 1: System Requirements]")
+    bootstrap.check_python_version()
+    bootstrap.check_node_version()
+    bootstrap.check_docker()
+    bootstrap.check_git()
+    bootstrap.check_riot_api_key()
+
+    # Phase 2: Directory structure
+    print("\n[Phase 2: Directory Structure]")
+    bootstrap.setup_directories()
+
+    # Phase 3: Dependencies
+    print("\n[Phase 3: Dependencies]")
+    bootstrap.install_python_deps()
+    bootstrap.install_node_deps()
+
+    # Phase 4: Validation
+    print("\n[Phase 4: Configuration Validation]")
+    bootstrap.validate_hooks()
+    bootstrap.validate_subagents()
+    bootstrap.validate_tools()
+    bootstrap.validate_data_files()
+    bootstrap.validate_wordlists()
+    bootstrap.validate_scope_file()
+    bootstrap.validate_schemas()
+
+    # Phase 5: Code quality
+    print("\n[Phase 5: Code Quality]")
+    bootstrap.run_tests()
+    bootstrap.run_type_check()
+    bootstrap.run_lint()
+
+    # Phase 6: Docker
+    print("\n[Phase 6: Docker]")
+    bootstrap.build_docker()
+
+    # Phase 7: Data generation
+    print("\n[Phase 7: Data Generation]")
+    bootstrap.generate_initial_data()
+    bootstrap.create_env_example()
+
+    # Summary
+    success = bootstrap.print_summary()
+
+    if success:
+        print("\nNext steps:")
+        print("  1. cp .env.example .env && edit .env")
+        print("  2. export LOL_COACH_PHASE=early_game")
+        print("  3. python -m lol_coach analyze --champion Jinx --role ADC --elo Diamond")
+        print("  4. git add -A && git commit -m 'feat: initial session'")
+
+    return 0 if success else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

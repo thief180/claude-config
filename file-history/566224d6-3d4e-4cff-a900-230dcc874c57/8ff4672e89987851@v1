@@ -1,0 +1,191 @@
+'use client';
+
+import * as React from 'react';
+import {
+  PieChart as RechartsPieChart,
+  Pie,
+  Cell,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
+  PieProps,
+} from 'recharts';
+import { cn } from '../utils/cn';
+
+interface PieChartDataPoint {
+  name: string;
+  value: number;
+  [key: string]: string | number;
+}
+
+interface PieChartProps {
+  data: PieChartDataPoint[];
+  height?: number;
+  width?: number | string;
+  className?: string;
+  showLegend?: boolean;
+  showTooltip?: boolean;
+  tooltipFormatter?: (value: number, name: string) => [React.ReactNode, React.ReactNode];
+  innerRadius?: number;
+  outerRadius?: number;
+  colors?: string[];
+  paddingAngle?: number;
+  label?: PieProps['label'];
+  labelLine?: PieProps['labelLine'];
+}
+
+export function PieChart({
+  data,
+  height = 300,
+  width = '100%',
+  className,
+  showLegend = true,
+  showTooltip = true,
+  tooltipFormatter,
+  innerRadius = 60,
+  outerRadius = 100,
+  colors = [
+    '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
+    '#ec4899', '#06b6d4', '#84cc16', '#f97316', '#6366f1',
+  ],
+  paddingAngle = 2,
+  label,
+  labelLine,
+}: PieChartProps) {
+  if (data.length === 0) {
+    return (
+      <div className={cn('h-[300px] flex items-center justify-center', className)}>
+        <p className="text-gray-500">No data available</p>
+      </div>
+    );
+  }
+
+  const total = data.reduce((sum, item) => sum + item.value, 0);
+
+  return (
+    <div className={cn('w-full', className)} style={{ width, height }}>
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsPieChart>
+          <Pie
+            data={data}
+            cx="50%"
+            cy="50%"
+            innerRadius={innerRadius}
+            outerRadius={outerRadius}
+            paddingAngle={paddingAngle}
+            dataKey="value"
+            nameKey="name"
+            label={label || { position: 'inside', fontSize: 12 }}
+            labelLine={labelLine || false}
+          >
+            {data.map((_, index) => (
+              <Cell key={`cell-${index}`} fill={colors[index % colors.length]} />
+            ))}
+          </Pie>
+          {showTooltip && (
+            <Tooltip
+              contentStyle={{
+                backgroundColor: '#fff',
+                border: '1px solid #e5e7eb',
+                borderRadius: '8px',
+                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
+              }}
+              labelStyle={{ color: '#374151', fontWeight: 600 }}
+              formatter={tooltipFormatter || ((value: number) => [formatPercent(value / total), ''])}
+            />
+          )}
+          {showLegend && (
+            <Legend
+              layout="vertical"
+              align="right"
+              verticalAlign="middle"
+              wrapperStyle={{ paddingTop: '20px' }}
+            />
+          )}
+        </RechartsPieChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+interface DonutChartProps extends Omit<PieChartProps, 'innerRadius'> {
+  innerRadius?: number;
+}
+
+export function DonutChart({
+  data,
+  height = 300,
+  width = '100%',
+  className,
+  showLegend = true,
+  showTooltip = true,
+  tooltipFormatter,
+  innerRadius = 80,
+  outerRadius = 100,
+  colors = [
+    '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
+    '#ec4899', '#06b6d4', '#84cc16', '#f97316', '#6366f1',
+  ],
+  paddingAngle = 2,
+  label,
+  labelLine,
+}: DonutChartProps) {
+  if (data.length === 0) {
+    return (
+      <div className={cn('h-[300px] flex items-center justify-center', className)}>
+        <p className="text-gray-500">No data available</p>
+      </div>
+    );
+  }
+
+  const total = data.reduce((sum, item) => sum + item.value, 0);
+
+  return (
+    <div className={cn('w-full', className)} style={{ width, height }}>
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsPieChart>
+          <Pie
+            data={data}
+            cx="50%"
+            cy="50%"
+            innerRadius={innerRadius}
+            outerRadius={outerRadius}
+            paddingAngle={paddingAngle}
+            dataKey="value"
+            nameKey="name"
+            label={label || false}
+            labelLine={labelLine || false}
+          >
+            {data.map((_, index) => (
+              <Cell key={`cell-${index}`} fill={colors[index % colors.length]} />
+            ))}
+          </Pie>
+          {showTooltip && (
+            <Tooltip
+              contentStyle={{
+                backgroundColor: '#fff',
+                border: '1px solid #e5e7eb',
+                borderRadius: '8px',
+                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
+              }}
+              labelStyle={{ color: '#374151', fontWeight: 600 }}
+              formatter={tooltipFormatter || ((value: number) => [formatPercent(value / total), ''])}
+            />
+          )}
+          {showLegend && (
+            <Legend
+              layout="vertical"
+              align="right"
+              verticalAlign="middle"
+              wrapperStyle={{ paddingTop: '20px' }}
+            />
+          )}
+        </RechartsPieChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function formatPercent(value: number): string {
+  return `${(value * 100).toFixed(1)}%`;
+}

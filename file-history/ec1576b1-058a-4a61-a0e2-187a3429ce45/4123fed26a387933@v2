@@ -1,0 +1,535 @@
+"""
+Viral Hook Generator - Perfume content hook formulas.
+
+Implements proven viral hook patterns for perfume content:
+- Curiosity gaps
+- Sensory immersion
+- Storytelling arcs
+- Authority/Expert positioning
+- Social proof/UGC triggers
+- Controversy/Contrarian takes
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+from typing_extensions import Self
+
+from pydantic import BaseModel, Field
+
+from content.generators.fragrance_profiler import (
+    FragranceProfile,
+    NotePosition,
+    OlfactoryFamily,
+    Occasion,
+    Season,
+)
+
+
+class HookType(str, Enum):
+    """Categories of viral hook formulas."""
+    CURIOSITY_GAP = "curiosity_gap"
+    SENSORY_IMMERSION = "sensory_immersion"
+    STORYTELLING = "storytelling"
+    AUTHORITY_EXPERT = "authority_expert"
+    SOCIAL_PROOF = "social_proof"
+    CONTRARIAN = "contrarian"
+    TRANSFORMATION = "transformation"
+    EDUCATIONAL = "educational"
+    FOMO_URGENCY = "fomo_urgency"
+    INTERACTIVE = "interactive"
+
+
+class HookFormat(str, Enum):
+    """Output format for the hook."""
+    REEL_HOOK = "reel_hook"           # First 3 seconds text overlay
+    CAPTION_OPENING = "caption_opening"  # First line of caption
+    STORY_HOOK = "story_hook"         # Story sticker/text
+    CAROUSEL_SLIDE_1 = "carousel_slide_1"  # First carousel slide
+    THUMBNAIL_TEXT = "thumbnail_text"  # Reel cover text
+
+
+@dataclass(frozen=True)
+class HookFormula:
+    """Immutable hook formula template."""
+    type: HookType
+    format: HookFormat
+    template: str
+    required_fields: list[str]
+    optional_fields: list[str]
+    psychological_trigger: str
+    best_for: list[str]  # Content pillars this works best for
+    performance_score: float = 0.0  # Historical performance 0-1
+
+
+class HookGenerator:
+    """Generates viral hooks for perfume content using proven formulas."""
+
+    # Curated hook formulas based on perfume content performance data
+    FORMULAS: list[HookFormula] = [
+        # CURIOSITY GAP
+        HookFormula(
+            type=HookType.CURIOSITY_GAP,
+            format=HookFormat.REEL_HOOK,
+            template="POV: You smell {note} but it's actually {unexpected_note} 🤯",
+            required_fields=["note", "unexpected_note"],
+            optional_fields=["fragrance_name"],
+            psychological_trigger="Pattern interrupt + curiosity gap",
+            best_for=["educational", "ingredient_spotlight"],
+            performance_score=0.87,
+        ),
+        HookFormula(
+            type=HookType.CURIOSITY_GAP,
+            format=HookFormat.CAPTION_OPENING,
+            template="The {price_tier} fragrance that smells like a ${high_price} niche house...",
+            required_fields=["price_tier", "high_price"],
+            optional_fields=["fragrance_name", "brand"],
+            psychological_trigger="Value revelation + curiosity",
+            best_for=["dupe_content", "value_positioning"],
+            performance_score=0.91,
+        ),
+        HookFormula(
+            type=HookType.CURIOSITY_GAP,
+            format=HookFormat.CAROUSEL_SLIDE_1,
+            template="3 fragrances that smell EXPENSIVE but cost under ${price} 👇",
+            required_fields=["price"],
+            optional_fields=["occasion", "season"],
+            psychological_trigger="Listicle + value curiosity",
+            best_for=["roundups", "budget_guides"],
+            performance_score=0.89,
+        ),
+
+        # SENSORY IMMERSION
+        HookFormula(
+            type=HookType.SENSORY_IMMERSION,
+            format=HookFormat.REEL_HOOK,
+            template="Close your eyes. {top_note} hits first. Then {heart_note}. Dry down? Pure {base_note}.",
+            required_fields=["top_note", "heart_note", "base_note"],
+            optional_fields=["fragrance_name"],
+            psychological_trigger="Guided visualization + sensory language",
+            best_for=["note_breakdown", "first_impression"],
+            performance_score=0.85,
+        ),
+        HookFormula(
+            type=HookType.SENSORY_IMMERSION,
+            format=HookFormat.CAPTION_OPENING,
+            template="It smells like {sensory_memory} — {emotional_context} 🌿",
+            required_fields=["sensory_memory", "emotional_context"],
+            optional_fields=["fragrance_name", "occasion"],
+            psychological_trigger="Nostalgia + emotional anchoring",
+            best_for=["lifestyle", "memory_association"],
+            performance_score=0.88,
+        ),
+        HookFormula(
+            type=HookType.SENSORY_IMMERSION,
+            format=HookFormat.STORY_HOOK,
+            template="This fragrance transports you to {place} at {time_of_day}. Where does it take you?",
+            required_fields=["place", "time_of_day"],
+            optional_fields=["fragrance_name", "season"],
+            psychological_trigger="Mental transportation + engagement prompt",
+            best_for=["atmospheric", "travel_inspo"],
+            performance_score=0.82,
+        ),
+
+        # STORYTELLING
+        HookFormula(
+            type=HookType.STORYTELLING,
+            format=HookFormat.REEL_HOOK,
+            template="I wore {fragrance_name} to {occasion} and {unexpected_result} happened...",
+            required_fields=["fragrance_name", "occasion", "unexpected_result"],
+            optional_fields=["brand"],
+            psychological_trigger="Narrative hook + social outcome",
+            best_for=["wear_test", "occasion_based"],
+            performance_score=0.93,
+        ),
+        HookFormula(
+            type=HookType.STORYTELLING,
+            format=HookFormat.CAPTION_OPENING,
+            template="The fragrance that got me {specific_compliment} from a complete stranger ✨",
+            required_fields=["specific_compliment"],
+            optional_fields=["fragrance_name", "occasion"],
+            psychological_trigger="Social validation + specificity",
+            best_for=["compliment_getters", "social_proof"],
+            performance_score=0.90,
+        ),
+        HookFormula(
+            type=HookType.STORYTELLING,
+            format=HookFormat.CAROUSEL_SLIDE_1,
+            template="My fragrance journey: From {start_fragrance} to {current_fragrance}. Here's what changed.",
+            required_fields=["start_fragrance", "current_fragrance"],
+            optional_fields=["years", "lessons"],
+            psychological_trigger="Personal transformation + relatability",
+            best_for=["collection_evolution", "educational"],
+            performance_score=0.86,
+        ),
+
+        # AUTHORITY/EXPERT
+        HookFormula(
+            type=HookType.AUTHORITY_EXPERT,
+            format=HookFormat.REEL_HOOK,
+            template="Perfumer secret: {technique} is why {fragrance_name} lasts {hours}h+",
+            required_fields=["technique", "fragrance_name", "hours"],
+            optional_fields=["concentration", "note"],
+            psychological_trigger="Insider knowledge + specific claim",
+            best_for=["educational", "longevity_tips"],
+            performance_score=0.88,
+        ),
+        HookFormula(
+            type=HookType.AUTHORITY_EXPERT,
+            format=HookFormat.CAPTION_OPENING,
+            template="Stop rubbing your wrists together. Here's why (and what to do instead) 🧪",
+            required_fields=[],
+            optional_fields=["fragrance_name", "application_tip"],
+            psychological_trigger="Myth-busting + actionable advice",
+            best_for=["application_tips", "myth_busting"],
+            performance_score=0.92,
+        ),
+        HookFormula(
+            type=HookType.AUTHORITY_EXPERT,
+            format=HookFormat.CAROUSEL_SLIDE_1,
+            template="How to read a fragrance pyramid like a pro — {fragrance_name} edition",
+            required_fields=["fragrance_name"],
+            optional_fields=["family", "key_notes"],
+            psychological_trigger="Skill-building + practical value",
+            best_for=["educational", "note_education"],
+            performance_score=0.84,
+        ),
+
+        # SOCIAL PROOF
+        HookFormula(
+            type=HookType.SOCIAL_PROOF,
+            format=HookFormat.REEL_HOOK,
+            template="{count} people asked what I was wearing today. It was {fragrance_name}.",
+            required_fields=["count", "fragrance_name"],
+            optional_fields=["occasion", "setting"],
+            psychological_trigger="Social proof + specificity",
+            best_for=["compliment_getters", "office_appropriate"],
+            performance_score=0.89,
+        ),
+        HookFormula(
+            type=HookType.SOCIAL_PROOF,
+            format=HookFormat.CAPTION_OPENING,
+            template"My DMs after wearing {fragrance_name}: 'What perfume is that?' x {count} 📩",
+            required_fields=["fragrance_name", "count"],
+            optional_fields=["occasion"],
+            psychological_trigger="Social proof + visual evidence",
+            best_for=["social_proof", "engagement_bait"],
+            performance_score=0.87,
+        ),
+
+        # CONTRARIAN
+        HookFormula(
+            type=HookType.CONTRARIAN,
+            format=HookFormat.REEL_HOOK,
+            template="Unpopular opinion: {fragrance_name} is OVERRATED. Here's what to buy instead 👇",
+            required_fields=["fragrance_name"],
+            optional_fields=["alternative", "reason"],
+            psychological_trigger="Contrarian stance + alternative value",
+            best_for=["honest_reviews", "alternatives"],
+            performance_score=0.94,
+        ),
+        HookFormula(
+            type=HookType.CONTRARIAN,
+            format=HookFormat.CAPTION_OPENING,
+            template="Everyone says {common_advice}. They're wrong. Here's the truth 🧵",
+            required_fields=["common_advice"],
+            optional_fields=["correct_advice", "fragrance_name"],
+            psychological_trigger="Myth-busting + authority",
+            best_for=["myth_busting", "educational"],
+            performance_score=0.91,
+        ),
+
+        # TRANSFORMATION
+        HookFormula(
+            type=HookType.TRANSFORMATION,
+            format=HookFormat.REEL_HOOK,
+            template="Before {fragrance_name}: {before_state}. After: {after_state}. The difference? {key_factor}",
+            required_fields=["fragrance_name", "before_state", "after_state", "key_factor"],
+            optional_fields=["occasion"],
+            psychological_trigger="Before/after + identity shift",
+            best_for=["confidence_boost", "mood_change"],
+            performance_score=0.88,
+        ),
+        HookFormula(
+            type=HookType.TRANSFORMATION,
+            format=HookFormat.CAROUSEL_SLIDE_1,
+            template="How {fragrance_name} changed my {aspect}: {specific_change}",
+            required_fields=["fragrance_name", "aspect", "specific_change"],
+            optional_fields=["timeframe", "context"],
+            psychological_trigger="Personal impact + specificity",
+            best_for=["testimonial", "lifestyle_integration"],
+            performance_score=0.85,
+        ),
+
+        # EDUCATIONAL
+        HookFormula(
+            type=HookType.EDUCATIONAL,
+            format=HookFormat.REEL_HOOK,
+            template="Did you know {fact}? This changes how you'll choose {category} forever.",
+            required_fields=["fact", "category"],
+            optional_fields=["fragrance_name", "application"],
+            psychological_trigger="Knowledge gap + practical application",
+            best_for=["ingredient_education", "selection_guides"],
+            performance_score=0.83,
+        ),
+        HookFormula(
+            type=HookType.EDUCATIONAL,
+            format=HookFormat.CAROUSEL_SLIDE_1,
+            template="{number} {family} fragrance myths debunked by a fragrance expert 🧪",
+            required_fields=["number", "family"],
+            optional_fields=["myth_list"],
+            psychological_trigger="Listicle + authority + myth-busting",
+            best_for=["myth_busting", "family_guides"],
+            performance_score=0.86,
+        ),
+
+        # FOMO/URGENCY
+        HookFormula(
+            type=HookType.FOMO_URGENCY,
+            format=HookFormat.REEL_HOOK,
+            template="{fragrance_name} is being discontinued/reformulated. Here's your last chance...",
+            required_fields=["fragrance_name"],
+            optional_fields=["reason", "alternative"],
+            psychological_trigger="Scarcity + loss aversion",
+            best_for=["discontinued_alerts", "vintage_hunting"],
+            performance_score=0.95,
+        ),
+        HookFormula(
+            type=HookType.FOMO_URGENCY,
+            format=HookFormat.STORY_HOOK,
+            template="Limited edition {fragrance_name} drops {date}. Who's setting their alarm? ⏰",
+            required_fields=["fragrance_name", "date"],
+            optional_fields=["quantity", "price"],
+            psychological_trigger="Time scarcity + community action",
+            best_for=["launch_alerts", "limited_editions"],
+            performance_score=0.88,
+        ),
+
+        # INTERACTIVE
+        HookFormula(
+            type=HookType.INTERACTIVE,
+            format=HookFormat.STORY_HOOK,
+            template="Blind smell test: {fragrance_a} vs {fragrance_b}. Vote for the winner! 🗳️",
+            required_fields=["fragrance_a", "fragrance_b"],
+            optional_fields=["category", "price_comparison"],
+            psychological_trigger="Gamification + choice + social comparison",
+            best_for=["comparisons", "engagement"],
+            performance_score=0.84,
+        ),
+        HookFormula(
+            type=HookType.INTERACTIVE,
+            format=HookFormat.CAPTION_OPENING,
+            template="Rate this combo 1-10: {fragrance_name} + {layering_partner} 🔥",
+            required_fields=["fragrance_name", "layering_partner"],
+            optional_fields=["occasion", "ratio"],
+            psychological_trigger="Engagement prompt + expertise display",
+            best_for=["layering_guides", "community"],
+            performance_score=0.81,
+        ),
+    ]
+
+    def __init__(self, rng: random.Random | None = None):
+        self._rng = rng or random.Random()
+        self._formulas_by_type: dict[HookType, list[HookFormula]] = {}
+        self._formulas_by_format: dict[HookFormat, list[HookFormula]] = {}
+        self._build_indices()
+
+    def _build_indices(self) -> None:
+        for formula in self.FORMULAS:
+            self._formulas_by_type.setdefault(formula.type, []).append(formula)
+            self._formulas_by_format.setdefault(formula.format, []).append(formula)
+
+    def get_formulas(
+        self,
+        hook_type: HookType | None = None,
+        format: HookFormat | None = None,
+        content_pillar: str | None = None,
+        min_performance: float = 0.0,
+    ) -> list[HookFormula]:
+        """Filter formulas by criteria."""
+        candidates = self.FORMULAS
+
+        if hook_type:
+            candidates = [f for f in candidates if f.type == hook_type]
+        if format:
+            candidates = [f for f in candidates if f.format == format]
+        if content_pillar:
+            candidates = [f for f in candidates if content_pillar in f.best_for]
+        if min_performance > 0:
+            candidates = [f for f in candidates if f.performance_score >= min_performance]
+
+        return sorted(candidates, key=lambda f: f.performance_score, reverse=True)
+
+    def generate_hook(
+        self,
+        fragrance: FragranceProfile,
+        hook_type: HookType | None = None,
+        format: HookFormat | None = None,
+        content_pillar: str | None = None,
+        custom_fields: dict[str, str] | None = None,
+    ) -> str:
+        """Generate a single hook for a fragrance."""
+        formulas = self.get_formulas(hook_type, format, content_pillar)
+        if not formulas:
+            raise ValueError("No matching hook formulas found")
+
+        # Weight by performance score
+        weights = [f.performance_score for f in formulas]
+        formula = self._rng.choices(formulas, weights=weights, k=1)[0]
+
+        return self._render_formula(formula, fragrance, custom_fields or {})
+
+    def generate_hook_set(
+        self,
+        fragrance: FragranceProfile,
+        count: int = 5,
+        format: HookFormat | None = None,
+        content_pillar: str | None = None,
+        diversify_types: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Generate multiple diverse hooks for a fragrance."""
+        results = []
+        used_types = set()
+
+        for _ in range(count):
+            available_types = [t for t in HookType if t not in used_types] if diversify_types else list(HookType)
+            hook_type = self._rng.choice(available_types) if available_types else None
+
+            try:
+                hook_text = self.generate_hook(
+                    fragrance,
+                    hook_type=hook_type,
+                    format=format,
+                    content_pillar=content_pillar,
+                )
+                results.append({
+                    "hook": hook_text,
+                    "type": hook_type.value if hook_type else "mixed",
+                    "format": format.value if format else "mixed",
+                    "fragrance_id": fragrance.id,
+                })
+                if hook_type:
+                    used_types.add(hook_type)
+            except ValueError:
+                continue
+
+        return results
+
+    def _render_formula(
+        self,
+        formula: HookFormula,
+        fragrance: FragranceProfile,
+        custom_fields: dict[str, str],
+    ) -> str:
+        """Render a hook formula with fragrance data."""
+        # Build field mapping from fragrance
+        fields = self._extract_fragrance_fields(fragrance)
+        fields.update(custom_fields)
+
+        # Ensure required fields are present
+        missing = [f for f in formula.required_fields if f not in fields]
+        if missing:
+            # Try to auto-fill from fragrance data
+            fields = self._auto_fill_fields(fields, fragrance, missing)
+            missing = [f for f in formula.required_fields if f not in fields]
+            if missing:
+                raise ValueError(f"Missing required fields for hook: {missing}")
+
+        # Render template
+        return formula.template.format(**fields)
+
+    def _extract_fragrance_fields(self, fragrance: FragranceProfile) -> dict[str, str]:
+        """Extract template-ready fields from fragrance profile."""
+        top_notes = fragrance.get_top_notes()
+        heart_notes = fragrance.get_heart_notes()
+        base_notes = fragrance.get_base_notes()
+
+        return {
+            "fragrance_name": fragrance.name,
+            "brand": fragrance.brand,
+            "concentration": fragrance.concentration.value.replace("_", " "),
+            "family": fragrance.olfactory_family.value.replace("_", " "),
+            "price_tier": fragrance.price_tier.value.replace("_", " "),
+            "price_usd": f"${fragrance.price_usd:.0f}",
+            "top_note": top_notes[0] if top_notes else "citrus",
+            "heart_note": heart_notes[0] if heart_notes else "floral",
+            "base_note": base_notes[0] if base_notes else "woody",
+            "note": top_notes[0] if top_notes else "bergamot",
+            "unexpected_note": base_notes[0] if base_notes else "oud",
+            "seasons": ", ".join(s.value for s in fragrance.seasons),
+            "occasions": ", ".join(o.value.replace("_", " ") for o in fragrance.occasions),
+            "longevity_hours": str(fragrance.longevity_hours or 8),
+            "sillage": str(fragrance.sillage_rating or 7),
+        }
+
+    def _auto_fill_fields(
+        self,
+        fields: dict[str, str],
+        fragrance: FragranceProfile,
+        missing: list[str],
+    ) -> dict[str, str]:
+        """Auto-fill missing fields with sensible defaults."""
+        auto_fills = {
+            "high_price": str(int(fragrance.price_usd * 5)),
+            "price": str(int(fragrance.price_usd)),
+            "technique": "maceration + high-quality fixatives",
+            "hours": str(fragrance.longevity_hours or 10),
+            "specific_compliment": "you smell amazing",
+            "count": "5+",
+            "start_fragrance": "designer basics",
+            "current_fragrance": fragrance.name,
+            "before_state": "unsure what to wear",
+            "after_state": "confident & complimented",
+            "key_factor": "signature scent found",
+            "aspect": "daily routine",
+            "specific_change": "people notice me differently",
+            "fact": f"{fragrance.olfactory_family.value} fragrances evolve uniquely on each skin",
+            "category": fragrance.olfactory_family.value,
+            "number": "5",
+            "application_tip": "spray on clothes for longevity",
+            "common_advice": "rub wrists together",
+            "correct_advice": "dab, don't rub - preserves top notes",
+            "fragrance_a": fragrance.name,
+            "fragrance_b": "a similar alternative",
+            "layering_partner": "vanilla-based fragrance",
+            "alternative": "a hidden gem at half the price",
+            "reason": "performance doesn't match hype",
+            "place": "a Mediterranean garden",
+            "time_of_day": "golden hour",
+            "sensory_memory": "fresh rain on warm pavement",
+            "emotional_context": "that moment of pure calm",
+            "occasion": fragrance.occasions[0].value.replace("_", " ") if fragrance.occasions else "a date",
+            "unexpected_result": "three strangers asked what I was wearing",
+            "date": "next Friday",
+            "quantity": "500 bottles worldwide",
+        }
+
+        for field in missing:
+            if field in auto_fills:
+                fields[field] = auto_fills[field]
+
+        return fields
+
+
+# Pre-configured generators for common use cases
+def create_reel_hook_generator() -> HookGenerator:
+    """Generator optimized for Reel hooks (first 3 seconds)."""
+    return HookGenerator()
+
+
+def create_caption_hook_generator() -> HookGenerator:
+    """Generator optimized for caption openings."""
+    return HookGenerator()
+
+
+def create_story_hook_generator() -> HookGenerator:
+    """Generator optimized for Story interactions."""
+    return HookGenerator()
+
+
+def create_carousel_hook_generator() -> HookGenerator:
+    """Generator optimized for carousel first slides."""
+    return HookGenerator()

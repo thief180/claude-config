@@ -1,0 +1,188 @@
+PS C:\projects\linkedin> python scripts/auto_apply_pipeline.py --dry-run --max-apps 5
+2026-11-23T08:46:21 | INFO     | auto_apply_pipeline | ============================================================
+2026-11-23T08:46:21 | INFO     | auto_apply_pipeline | Starting LinkedIn Auto-Apply Pipeline
+2026-11-23T08:46:21 | INFO     | auto_apply_pipeline | Queue: pending, Max apps: 5, Dry run: True, Headless: False
+2026-11-23T08:46:21 | INFO     | auto_apply_pipeline | ============================================================
+2026-11-23T08:46:21 | INFO     | auto_apply_pipeline | Daily limit: 0/10 used. Will apply to max 5 jobs.
+2026-11-23T08:46:21 | INFO     | auto_apply_pipeline | Loaded 14 jobs from pending queue
+2026-11-23T08:46:21 | INFO     | auto_apply_pipeline | 14 jobs not yet applied today
+2026-11-23T08:46:21 | INFO     | browser_manager | Starting browser manager
+2026-11-23T08:46:23 | INFO     | browser_manager | Cookies loaded
+2026-11-23T08:46:23 | INFO     | browser_manager | Browser manager started successfully
+2026-11-23T08:46:27 | INFO     | auto_login | Already logged in
+2026-11-23T08:46:27 | WARNING  | browser_manager | Some critical cookies missing
+2026-11-23T08:46:27 | INFO     | browser_manager | Cookies saved
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | Processing job 1/5: 4590564118 - Fullstack Developer
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | [DRY RUN] Would apply to 4590564118 - Fullstack Developer at Agencia Digital Sur
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | Processing job 2/5: 4621203855 - Web Application Developer
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | [DRY RUN] Would apply to 4621203855 - Web Application Developer at Digital Solutions
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | Processing job 3/5: 4548857595 - TypeScript Developer
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | [DRY RUN] Would apply to 4548857595 - TypeScript Developer at Digital Solutions
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | Processing job 4/5: 4346023185 - Web Developer
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | [DRY RUN] Would apply to 4346023185 - Web Developer at Agencia Digital Sur
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | Processing job 5/5: 4172799070 - Fullstack Engineer
+2026-11-23T08:46:27 | INFO     | auto_apply_pipeline | [DRY RUN] Would apply to 4172799070 - Fullstack Engineer at Agencia Digital Sur
+2026-11-23T08:46:27 | INFO     | browser_manager | Closing browser manager
+2026-11-23T08:46:27 | WARNING  | browser_manager | Some critical cookies missing
+2026-11-23T08:46:27 | INFO     | browser_manager | Cookies saved
+2026-11-23T08:46:27 | INFO     | browser_manager | Browser manager closed
+2026-11-23T08:46:27 | WARNING  | browser_manager | No browser context available for saving cookies
+
+============================================================
+AUTO-APPLY PIPELINE SUMMARY
+============================================================
+Status: SUCCESS
+Jobs Processed: 0
+Applied: 0
+Failed: 0
+Skipped: 0
+============================================================
+
+Details:
+  ○ 4590564118 - Fullstack Developer at Agencia Digital Sur
+  ○ 4621203855 - Web Application Developer at Digital Solutions
+  ○ 4548857595 - TypeScript Developer at Digital Solutions
+  ○ 4346023185 - Web Developer at Agencia Digital Sur
+  ○ 4172799070 - Fullstack Engineer at Agencia Digital Sur
+PS C:\projects\linkedin> python scripts/auto_apply_pipeline.py --max-apps 10
+2026-11-23T08:46:39 | INFO     | auto_apply_pipeline | ============================================================
+2026-11-23T08:46:39 | INFO     | auto_apply_pipeline | Starting LinkedIn Auto-Apply Pipeline
+2026-11-23T08:46:39 | INFO     | auto_apply_pipeline | Queue: pending, Max apps: 10, Dry run: False, Headless: False
+2026-11-23T08:46:39 | INFO     | auto_apply_pipeline | ============================================================
+2026-11-23T08:46:39 | INFO     | auto_apply_pipeline | Daily limit: 0/10 used. Will apply to max 10 jobs.
+2026-11-23T08:46:39 | INFO     | auto_apply_pipeline | Loaded 14 jobs from pending queue
+2026-11-23T08:46:39 | INFO     | auto_apply_pipeline | 14 jobs not yet applied today
+2026-11-23T08:46:39 | INFO     | browser_manager | Starting browser manager
+2026-11-23T08:46:40 | INFO     | browser_manager | Cookies loaded
+2026-11-23T08:46:40 | INFO     | browser_manager | Browser manager started successfully
+2026-11-23T08:46:44 | INFO     | auto_login | Already logged in
+2026-11-23T08:46:44 | WARNING  | browser_manager | Some critical cookies missing
+2026-11-23T08:46:44 | INFO     | browser_manager | Cookies saved
+2026-11-23T08:46:44 | INFO     | auto_apply_pipeline | Processing job 1/10: 4590564118 - Fullstack Developer
+2026-11-23T08:46:44 | INFO     | job_applier | Starting application 696cfb13e6d6 for job 4590564118 - Fullstack Developer at Agencia Digital Sur
+2026-11-23T08:47:00 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:47:00 | WARNING  | auto_apply_pipeline | ✗ Failed: Fullstack Developer at Agencia Digital Sur - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:47:00 | INFO     | auto_apply_pipeline | Waiting 79s before next application...
+2026-11-23T08:48:19 | INFO     | auto_apply_pipeline | Processing job 2/10: 4621203855 - Web Application Developer
+2026-11-23T08:49:58 | INFO     | job_applier | Starting application c6e20cff6e8d for job 4621203855 - Web Application Developer at Digital Solutions
+2026-11-23T08:50:14 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:50:14 | WARNING  | auto_apply_pipeline | ✗ Failed: Web Application Developer at Digital Solutions - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:50:14 | INFO     | auto_apply_pipeline | Waiting 78s before next application...
+2026-11-23T08:51:32 | INFO     | auto_apply_pipeline | Processing job 3/10: 4548857595 - TypeScript Developer
+2026-11-23T08:51:32 | INFO     | job_applier | Starting application 96b8946167fd for job 4548857595 - TypeScript Developer at Digital Solutions
+2026-11-23T08:51:48 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:51:48 | WARNING  | auto_apply_pipeline | ✗ Failed: TypeScript Developer at Digital Solutions - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:51:48 | INFO     | auto_apply_pipeline | Waiting 81s before next application...
+2026-11-23T08:53:09 | INFO     | auto_apply_pipeline | Processing job 4/10: 4346023185 - Web Developer
+2026-11-23T08:53:09 | INFO     | job_applier | Starting application 6fa1adc5d696 for job 4346023185 - Web Developer at Agencia Digital Sur
+2026-11-23T08:53:25 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:53:25 | WARNING  | auto_apply_pipeline | ✗ Failed: Web Developer at Agencia Digital Sur - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:53:25 | INFO     | auto_apply_pipeline | Waiting 76s before next application...
+2026-11-23T08:54:41 | INFO     | auto_apply_pipeline | Processing job 5/10: 4172799070 - Fullstack Engineer
+2026-11-23T08:54:41 | INFO     | job_applier | Starting application 54a9de708796 for job 4172799070 - Fullstack Engineer at Agencia Digital Sur
+2026-11-23T08:54:58 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:54:58 | WARNING  | auto_apply_pipeline | ✗ Failed: Fullstack Engineer at Agencia Digital Sur - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:54:58 | INFO     | auto_apply_pipeline | Waiting 80s before next application...
+2026-11-23T08:56:18 | INFO     | auto_apply_pipeline | Processing job 6/10: 4782706116 - Fullstack Developer
+2026-11-23T08:56:18 | INFO     | job_applier | Starting application fbe2d9cf7267 for job 4782706116 - Fullstack Developer at Fintech Innovators
+2026-11-23T08:56:34 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:56:34 | WARNING  | auto_apply_pipeline | ✗ Failed: Fullstack Developer at Fintech Innovators - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:56:34 | INFO     | auto_apply_pipeline | Waiting 70s before next application...
+2026-11-23T08:57:44 | INFO     | auto_apply_pipeline | Processing job 7/10: 4132340634 - React Developer
+2026-11-23T08:57:44 | INFO     | job_applier | Starting application 6f163cf19e08 for job 4132340634 - React Developer at Fintech Innovators
+2026-11-23T08:58:00 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:58:00 | WARNING  | auto_apply_pipeline | ✗ Failed: React Developer at Fintech Innovators - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T08:58:00 | INFO     | auto_apply_pipeline | Waiting 74s before next application...
+2026-11-23T08:59:14 | INFO     | auto_apply_pipeline | Processing job 8/10: 4304522545 - Web Developer
+2026-11-23T08:59:14 | WARNING  | auto_apply_pipeline | ✗ Failed: Web Developer at Digital Solutions - CV PDF not found: C:\projects\linkedin\tailored\cv_4304522545_v1_technical.pdf
+2026-11-23T08:59:14 | INFO     | auto_apply_pipeline | Waiting 76s before next application...
+2026-11-23T09:00:30 | INFO     | auto_apply_pipeline | Processing job 9/10: 4471509150 - Web Developer
+2026-11-23T09:00:30 | INFO     | job_applier | Starting application d5f1b6850d26 for job 4471509150 - Web Developer at HealthTech Solutions
+2026-11-23T09:00:47 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T09:00:47 | WARNING  | auto_apply_pipeline | ✗ Failed: Web Developer at HealthTech Solutions - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T09:00:47 | INFO     | auto_apply_pipeline | Waiting 73s before next application...
+2026-11-23T09:01:59 | INFO     | auto_apply_pipeline | Processing job 10/10: 4522559753 - React Developer
+2026-11-23T09:01:59 | INFO     | job_applier | Starting application dbc2221296c5 for job 4522559753 - React Developer at E-Commerce Plus
+2026-11-23T09:02:15 | ERROR    | job_applier | Application error: Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T09:02:15 | WARNING  | auto_apply_pipeline | ✗ Failed: React Developer at E-Commerce Plus - Page.wait_for_load_state: Timeout 15000ms exceeded.
+=========================== logs ===========================
+  "load" event fired
+============================================================
+2026-11-23T09:02:15 | INFO     | browser_manager | Closing browser manager
+2026-11-23T09:02:15 | WARNING  | browser_manager | Some critical cookies missing
+2026-11-23T09:02:15 | INFO     | browser_manager | Cookies saved
+2026-11-23T09:02:16 | INFO     | browser_manager | Browser manager closed
+2026-11-23T09:02:16 | WARNING  | browser_manager | No browser context available for saving cookies
+
+============================================================
+AUTO-APPLY PIPELINE SUMMARY
+============================================================
+Status: SUCCESS
+Jobs Processed: 10
+Applied: 0
+Failed: 10
+Skipped: 0
+============================================================
+
+Details:
+  ✗ 4590564118 - Fullstack Developer at Agencia Digital Sur
+  ✗ 4621203855 - Web Application Developer at Digital Solutions
+  ✗ 4548857595 - TypeScript Developer at Digital Solutions
+  ✗ 4346023185 - Web Developer at Agencia Digital Sur
+  ✗ 4172799070 - Fullstack Engineer at Agencia Digital Sur
+  ✗ 4782706116 - Fullstack Developer at Fintech Innovators
+  ✗ 4132340634 - React Developer at Fintech Innovators
+  ✗ 4304522545 - Web Developer at Digital Solutions
+  ✗ 4471509150 - Web Developer at HealthTech Solutions
+  ✗ 4522559753 - React Developer at E-Commerce Plus

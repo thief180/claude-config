@@ -1,0 +1,224 @@
+# ADR-003: Zero Trust Architecture
+
+**Status:** Accepted  
+**Date:** 2026-11-25  
+**Deciders:** Architecture Team  
+**Tags:** zero-trust, security, architecture, nist-800-207
+
+## Context
+
+NetShield requiere una arquitectura de confianza cero (Zero Trust) alineada con **NIST SP 800-207** para proteger redes empresariales modernas donde el perímetro tradicional ha desaparecido. Los agentes operan en entornos no confiables (endpoints remotos, redes WiFi públicas, edge routers) y el control plane debe asumir brecha en cualquier componente.
+
+## Decision
+
+Implementar Zero Trust siguiendo los 7 pilares de NIST SP 800-207:
+
+### 1. Identidad (Identity)
+- **Agentes:** SPIFFE IDs (`spiffe://netshield/agent/<uuid>`) emitidos por SPIRE
+- **Servicios:** SPIFFE IDs por workload (`spiffe://netshield/controller`, `spiffe://netshield/dashboard`)
+- **Usuarios:** OIDC + MFA (WebAuthn/TOTP) integrado con IdP corporativo (Entra ID, Okta, Keycloak)
+- **Rotación:** Certificados X.509 SVID de 24h, renovación automática 1h antes de expiración
+
+### 2. Dispositivo (Device)
+- **Agent Attestation:** TPM 2.0 quote + measured boot (PCR 0-7) en enrollment
+- **Health Checks:** Periódicos (cada 5min): integridad binaria, eBPF program checksums, kernel version, secure boot status
+- **Device Identity:** X.509 certificado vinculado a TPM EK (Endorsement Key)
+- **Quarantine:** Dispositivo non-compliant → VLAN aislamiento, solo remediation access
+
+### 3. Red (Network)
+- **Micro-segmentación:** VLANs por zona de confianza + eBPF TC filters en hosts
+- **mTLS Obligatorio:** Todo tráfico este-oeste y norte-sur (incluyendo localhost)
+- **Service Mesh:** Sidecar-less via eBPF (Cilium-style) para L7 policy enforcement
+- **Zero Trust Network Access (ZTNA):** Acceso por aplicación, no por red (no VPN tradicional)
+
+### 4. Carga de Trabajo (Workload)
+- **Immutable Infrastructure:** Container images firmados (cosign), reproducible builds, SBOM
+- **Runtime Security:** eBPF runtime monitoring (syscalls, network, filesystem, capabilities)
+- **Admission Control:** Kyverno/OPA policies: no privileged, no hostNetwork, read-only rootfs
+- **Supply Chain:** SLSA Level 2, SBOM CycloneDX, dependency pinning, vulnerability scanning (Trivy/Grype)
+
+### 5. Datos (Data)
+- **Clasificación:** Automática en ingestion (PII, credenciales, claves, Intellectual Property)
+- **Cifrado:** En tránsito (TLS 1.3, mTLS), en reposo (AES-256-GCM, claves por tenant en KMS/HSM)
+- **Minimización:** Solo campos necesarios en telemetría (OpenTelemetry attribute filtering)
+- **DLP:** eBPF-based data loss prevention en endpoints (patrones regex, ML advisory)
+- **Retención:** Políticas por tipo de dato (alertas: 90d, flows: 30d, raw packets: 7d)
+
+### 6. Visibilidad y Análisis (Visibility & Analytics)
+- **Telemetría Unificada:** OpenTelemetry (metrics, logs, traces) desde todos los componentes
+- **Centralized Logging:** Immutable audit log (append-only, cryptographic chaining)
+- **UEBA:** Baseliner por entidad (host, usuario, servicio) con EWMA + seasonal awareness
+- **Threat Hunting:** KQL-style query builder sobre lakehouse (Parquet/Delta Lake)
+- **Explainability:** Cada alerta trazable a regla/umbral/evidencia + MITRE ATT&CK mapping
+
+### 7. Automatización y Orquestación (Automation & Orchestration)
+- **Policy as Code:** Rego/OPA policies versionadas en Git, CI validation
+- **SOAR-lite:** Playbooks YAML/STIX con approval gates para acciones disruptivas
+- **Auto-remediation:** Solo observacional por defecto; disruptivas requieren política explícita
+- **Chaos Engineering:** Agent crash, controller down, network partition, feed corruption — recovery verificado
+
+## Architecture Diagram
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         ZERO TRUST CONTROL PLANE                            │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────────────────┐  │
+│  │   SPIRE Server  │  │   OPA/Policy    │  │     Audit Log (Immutable)   │  │
+│  │  (Identity CA)  │  │   Engine        │  │  (Cryptographic Chaining)   │  │
+│  └────────┬────────┘  └────────┬────────┘  └──────────────┬──────────────┘  │
+└───────────┼────────────────────┼──────────────────────────┼──────────────────┘
+            │                    │                          │
+            ▼                    ▼                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           DATA PLANE                                        │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────────┐   │
+│  │   Engine    │  │   Agent     │  │ Controller  │  │   Dashboard     │   │
+│  │  (Edge)     │  │ (Endpoint)  │  │  (Mgmt)     │  │    (UI)         │   │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘  └────────┬────────┘   │
+└─────────┼────────────────┼────────────────┼──────────────────┼─────────────┘
+          │                │                │                  │
+          └────────────────┼────────────────┼──────────────────┘
+                           │                │
+                    ┌──────┴──────┐  ┌──────┴──────┐
+                    │  Threat     │  │  Config/    │
+                    │  Intel      │  │  Policy     │
+                    │  Pipeline   │  │  Store      │
+                    └─────────────┘  └─────────────┘
+```
+
+## Communication Flows
+
+### Agent → Controller (Enrollment)
+```
+1. Agent genera CSR + TPM quote (AK)
+2. Agent → SPIRE Agent (local workload API)
+3. SPIRE Agent → SPIRE Server (attestation)
+4. SPIRE Server verifica: TPM quote, PCRs, agent binary hash
+5. SPIRE Server emite SVID (X.509, 24h TTL)
+6. Agent usa SVID para mTLS a Controller gRPC
+7. Controller valida SVID + verifica policy OPA (enrollment allowed?)
+8. Controller emite agent config firmado + rule set
+```
+
+### Agent ↔ Controller (Runtime)
+```
+- Heartbeat cada 30s (mTLS, mutual auth)
+- Telemetría OTel push (metrics/logs/traces)
+- Policy updates: Controller → Agent (gRPC stream, signed)
+- Command/Control: Controller → Agent (approved actions only)
+- Health attestation: Agent → Controller (cada 5min, TPM quote opcional)
+```
+
+### Controller ↔ Dashboard
+```
+- OIDC Authorization Code Flow + PKCE
+- Access Token (JWT, 15min) + Refresh Token (rotating, 24h)
+- MFA requerido para roles admin/analyst
+- Session binding: device fingerprint + IP + user agent
+- WebSocket para real-time (authenticated via access token)
+```
+
+### Threat Intel Pipeline
+```
+- Collectors → Kafka (mTLS, SASL)
+- Enrichment workers → External APIs (VT, OTX, PassiveTotal) con API keys en Vault
+- Dedup → STIX 2.1 objects → TAXII 2.1 server
+- Provenance: Cada objeto lleva source, timestamp, confidence, hash
+- Feed signing: cosign/keyless para verificación downstream
+```
+
+## Policy Model (OPA/Rego)
+
+```rego
+# Example: Agent enrollment policy
+package netshield.enrollment
+
+default allow = false
+
+allow {
+    input.attestation.tpm_quote.valid
+    input.attestation.pcr_values == expected_pcrs[input.agent_hardware_class]
+    input.attestation.binary_hash == approved_hashes[input.agent_version]
+    input.request.timestamp < time.now_ns() + 300_000_000  # 5min clock skew
+    not revoked[input.agent_id]
+}
+
+# Example: API access policy
+package netshield.api
+
+default allow = false
+
+allow {
+    # Admin: full access with MFA
+    input.token.claims.role == "admin"
+    input.token.claims.mfa_verified == true
+    input.token.claims.session_bound == input.request.device_fingerprint
+}
+
+allow {
+    # Analyst: read-only + threat hunt
+    input.token.claims.role == "analyst"
+    input.method in {"GET", "POST"}  # POST only for /hunt queries
+    input.path != "/admin/*"
+}
+
+allow {
+    # Viewer: read-only dashboards
+    input.token.claims.role == "viewer"
+    input.method == "GET"
+    input.path in ["/dashboard/*", "/api/v1/alerts", "/api/v1/topology"]
+}
+```
+
+## Failure Modes & Degraded Operation
+
+| Failure | Detection | Degraded Mode | Recovery |
+|---------|-----------|---------------|----------|
+| SPIRE Server down | Health check, cert expiration warning | Agents usan SVIDs cacheados (hasta 24h), enrollments nuevos bloqueados | SPIRE HA (3+ replicas), backup/restore |
+| Controller down | Agent heartbeat missed (3x30s) | Agent modo standalone: cache local rules, detection continua, queue alerts | Controller HA, leader election (Raft) |
+| Network partition | mTLS handshake failures, OTel export failures | Local buffering (ring buffer, max 1GB), store-and-forward | Auto-reconnect, backoff exponencial |
+| Agent compromise detected | Attestation failure, integrity check fail | Auto-quarantine: revoke SVID, VLAN isolation, alert SOC | Forensic capture, re-enrollment tras remediation |
+| Threat intel feed corruption | Schema validation fail, provenance mismatch | Quarantine feed, alert, fallback a feeds verificados | Feed validation pipeline, source scoring |
+
+## Consequences
+
+### Positive
+- ✅ Alineación con NIST SP 800-207 y estándares industriales (CISA Zero Trust Maturity Model)
+- ✅ Protección contra movimiento lateral, credential theft, supply chain
+- ✅ Auditoría completa y explicabilidad para compliance (SOC2, ISO 27001)
+- ✅ Operación segura en entornos hostiles (edge, remoto, cloud)
+
+### Negative / Trade-offs
+- ⚠️ **Complejidad operacional:** SPIRE, OPA, mTLS, TPM requieren expertise
+- ⚠️ **Latencia:** mTLS handshake + policy evaluation en cada request (~5-15ms overhead)
+- ⚠️ **Hardware requirements:** TPM 2.0 obligatorio para agent attestation fuerte
+- ⚠️ **Bootstrapping:** Chicken-egg problem en enrollment inicial (resuelto con join tokens de un solo uso)
+- ⚠️ **Resource overhead:** eBPF programs, sidecar-less mesh consumen CPU/memoria en endpoints
+
+### Risks
+- 🔴 **Single point of failure:** SPIRE Server / Controller cluster → mitigado con HA
+- 🔴 **Certificate management:** Rotación automática crítica → cert-manager + SPIRE integration
+- 🔴 **Policy drift:** Config drift detection + GitOps reconciliation obligatorio
+- 🔴 **Performance at scale:** 10k+ agents → load testing, sharding, caching strategies
+
+## Implementation Plan
+
+| Phase | Deliverable | Timeline |
+|-------|-------------|----------|
+| 1 | SPIRE deployment (dev), agent enrollment flow | Sprint 1-2 |
+| 2 | mTLS agent↔controller, OPA policy engine | Sprint 2-3 |
+| 3 | Controller HA (Raft), dashboard OIDC + MFA | Sprint 3-4 |
+| 4 | Audit log inmutable, device attestation TPM | Sprint 4-5 |
+| 5 | Micro-segmentación eBPF, ZTNA gateway | Sprint 5-6 |
+| 6 | Chaos engineering validation, performance tuning | Sprint 6-7 |
+
+## References
+
+- [NIST SP 800-207: Zero Trust Architecture](https://csrc.nist.gov/publications/detail/sp/800-207/final)
+- [CISA Zero Trust Maturity Model](https://www.cisa.gov/zero-trust-maturity-model)
+- [SPIFFE/SPIRE Documentation](https://spiffe.io/docs/latest/)
+- [OPA/Rego Policy Language](https://www.openpolicyagent.org/docs/latest/)
+- [Cilium eBPF Datapath](https://docs.cilium.io/en/stable/architecture/datapath/)
+- ADR-001: Stack Selection
+- ADR-002: Deployment Model
+- THREAT_MODEL.md: Threat modeling completo

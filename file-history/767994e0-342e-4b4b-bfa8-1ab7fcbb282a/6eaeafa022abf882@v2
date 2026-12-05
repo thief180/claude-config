@@ -1,0 +1,187 @@
+{
+  "version": "14.23.1",
+  "patch": "14.23",
+  "releaseDate": "2024-11-20T00:00:00Z",
+  "nextPatch": "14.24",
+  "nextPatchDate": "2024-12-11T00:00:00Z",
+  "status": "current",
+  "changes": {
+    "champions": [
+      {
+        "name": "Jinx",
+        "type": "buff",
+        "details": "Q - Switcheroo! minigun attack speed increased: 130/150/170/190/210% → 140/160/180/200/220%"
+      },
+      {
+        "name": "Caitlyn",
+        "type": "nerf",
+        "details": "Base attack speed reduced: 0.625 → 0.575"
+      },
+      {
+        "name": "Kai'Sa",
+        "type": "adjustment",
+        "details": "R - Killer Instinct shield duration reduced: 2.5s → 2s"
+      },
+      {
+        "name": "Ezreal",
+        "type": "buff",
+        "details": "Q - Mystic Shot cooldown reduced: 5.5/5/4.5/4/3.5s → 5/4.5/4/3.5/3s"
+      },
+      {
+        "name": "Draven",
+        "type": "nerf",
+        "details": "Passive - League of Draven gold per stack reduced: 2 → 1.5"
+      },
+      {
+        "name": "Aphelios",
+        "type": "buff",
+        "details": "Base armor increased: 23 → 26"
+      },
+      {
+        "name": "Xayah",
+        "type": "adjustment",
+        "details": "E - Bladecaller recall speed increased: 1600 → 1800"
+      },
+      {
+        "name": "Lucian",
+        "type": "nerf",
+        "details": "Q - Piercing Light mana cost increased: 50/55/60/65/70 → 55/60/65/70/75"
+      },
+      {
+        "name": "Samira",
+        "type": "buff",
+        "details": "Base health increased: 570 → 600"
+      },
+      {
+        "name": "Zeri",
+        "type": "adjustment",
+        "details": "Q - Burst Fire on-hit damage vs minions reduced: 50% → 40%"
+      }
+    ],
+    "items": [
+      {
+        "name": "Kraken Slayer",
+        "type": "buff",
+        "details": "Mythic passive Attack Speed: 5% → 7%"
+      },
+      {
+        "name": "Galeforce",
+        "type": "adjustment",
+        "details": "Active dash distance reduced: 450 → 400"
+      },
+      {
+        "name": "Infinity Edge",
+        "type": "nerf",
+        "details": "Critical strike damage multiplier: 35% → 30%"
+      },
+      {
+        "name": "Runaan's Hurricane",
+        "type": "buff",
+        "details": "Bolt damage: 50% AD → 55% AD"
+      },
+      {
+        "name": "Lord Dominik's Regards",
+        "type": "buff",
+        "details": "Giant Slayer max damage increase: 15% → 20%"
+      },
+      {
+        "name": "Mortal Reminder",
+        "type": "adjustment",
+        "details": "Grievous Wounds: 40% → 60%"
+      },
+      {
+        "name": "Navori Flickerblade",
+        "type": "new",
+        "details": "New Legendary item: 60 AD, 20% Crit, 20 AH. Passive: Crits reduce non-ultimate CDs by 15%."
+      },
+      {
+        "name": "Terminus",
+        "type": "nerf",
+        "details": "Execute threshold: 20% → 15% HP"
+      },
+      {
+        "name": "Serpent's Fang",
+        "type": "buff",
+        "details": "Shield breaker damage: 40% → 50%"
+      }
+    ],
+    "runes": [
+      {
+        "name": "Conqueror",
+        "type": "adjustment",
+        "details": "Adaptive Force per stack: 1.7-3.8% → 1.2-2.7%. Healing at max stacks: 10% → 9%"
+      },
+      {
+        "name": "Lethal Tempo",
+        "type": "nerf",
+        "details": "Attack Speed cap increase duration: 6s → 5s"
+      },
+      {
+        "name": "Fleet Footwork",
+        "type": "buff",
+        "details": "Heal ratio: 30% → 35% (60% → 70% vs minions)"
+      },
+      {
+        "name": "Press the Attack",
+        "type": "adjustment",
+        "details": "Damage amplification: 8-12% → 8-10%"
+      },
+      {
+        "name": "Electrocute",
+        "type": "buff",
+        "details": "Base damage: 30-180 → 30-220"
+      },
+      {
+        "name": "Dark Harvest",
+        "type": "nerf",
+        "details": "Soul damage: 20-60 → 20-50. Max stacks: 300 → 200"
+      },
+      {
+        "name": "Phase Rush",
+        "type": "buff",
+        "details": "Movement Speed: 50% → 75%. Slow Resistance: 50% → 75%"
+      },
+      {
+        "name": "Summon Aery",
+        "type": "adjustment",
+        "details": "Shield/damage: 20-80 → 25-90. Cooldown: 2s → 1.5s"
+      }
+    ],
+    "systems": [
+      {
+        "name": "Baron Nashor",
+        "type": "adjustment",
+        "details": "Void-corrupted Baron now grants 40% more damage to minions (was 30%)"
+      },
+      {
+        "name": "Elder Dragon",
+        "type": "buff",
+        "details": "Execute threshold increased: 20% → 25% max HP"
+      },
+      {
+        "name": "Turrets",
+        "type": "nerf",
+        "details": "First turret gold: 300 → 250. Local gold: 150 → 100"
+      },
+      {
+        "name": "Experience",
+        "type": "adjustment",
+        "details": "Solo lane XP from first wave: 280 → 300. Jungle camp XP slightly increased."
+      }
+    ]
+  },
+  "metaSnapshot": {
+    "top": ["Ornn", "Malphite", "Fiora", "Camille", "Jayce", "Garen", "Darius", "Aatrox"],
+    "jungle": ["Vi", "Jarvan IV", "Sejuani", "Lee Sin", "Elise", "Zac", "Graves", "Kindred"],
+    "mid": ["Syndra", "Orianna", "Ahri", "Viktor", "LeBlanc", "Zed", "Yasuo", "Anivia"],
+    "adc": ["Jinx", "Kai'Sa", "Ezreal", "Caitlyn", "Aphelios", "Xayah", "Lucian", "Draven"],
+    "support": ["Thresh", "Leona", "Lulu", "Nautilus", "Morgana", "Blitzcrank", "Bard", "Pyke"]
+  },
+  "deprecatedItems": [
+    "Navori Quickblades",
+    "Essence Reaver (old)",
+    "Spear of Shojin"
+  ],
+  "deprecatedRunes": [],
+  "notes": "Patch 14.23 focuses on ADC itemization balance and early game pacing. Kraken Slayer and Runaan's Hurricane buffed to compensate for IE nerf. Conqueror reworked for less stacking power but more consistent value."
+}

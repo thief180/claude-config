@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""
+Compliance Output Validator (PostToolUse)
+Escanea output de comandos por violaciones de compliance, PII, tokens.
+"""
+import json
+import re
+import sys
+from datetime import datetime
+
+COMPLIANCE_PATTERNS = [
+    # FTC Disclosure faltante en output promocional
+    (r"(?i)(compre|comprar|descuento|promo|código|tienda|shop|buy).*(?<!#ad)(?<!#sponsored)(?<!#gifted)(?<!#paidpartnership)", "missing_ftc_disclosure"),
+    # Tokens expuestos
+    (r"EAA[A-Za-z0-9_-]{80,}", "fb_access_token_exposed"),
+    (r"IGAA[A-Za-z0-9_-]{80,}", "ig_access_token_exposed"),
+    (r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "jwt_exposed"),
+    # PII
+    (r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b", "credit_card_exposed"),
+    (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b", "email_exposed"),
+    (r"\b\d{3}-\d{2}-\d{4}\b", "ssn_exposed"),
+    # Claims médicos en output
+    (r"(?i)\b(cura|curar|sanar|tratar|alivia|mejora|elimina)\s+(la\s+)?(ansiedad|depresi[oó]n|estr[ée]s|insomnio|c[aá]ncer)\b", "medical_claim_in_output"),
+    # Contenido sexual
+    (r"(?i)\b(sensual|er[oó]tico|afrodis[íi]aco|provocativ[oa])\b", "sexual_content_in_output"),
+]
+
+def defang_output(text: str) -> str:
+    """Defang URLs, IPs, hashes para logging seguro"""
+    text = re.sub(r"https?://", "hxxp://", text)
+    text = re.sub(r"\b(\d{1,3}\.){3}\d{1,3}\b", lambda m: m.group(0).replace(".", "[.]"), text)
+    text = re.sub(r"\b([a-fA-F0-9]{32,64})\b", lambda m: m.group(0)[:8] + "[...]" + m.group(0)[-8:], text)
+    return text
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+        tool_output = data.get("tool_output", "")
+    except Exception:
+        return
+
+    output_str = str(tool_output)
+    if not output_str.strip():
+        return
+
+    findings = []
+    for pattern, ftype in COMPLIANCE_PATTERNS:
+        for match in re.finditer(pattern, output_str):
+            findings.append({
+                "type": ftype,
+                "match": match.group(0)[:100],
+                "position": match.start()
+            })
+
+    if findings:
+        print(f"[COMPLIANCE ALERT] {len(findings)} hallazgos en output:", file=sys.stderr)
+        for f in findings:
+            print(f"  - {f['type']}: {f['match']}", file=sys.stderr)
+
+        # Log a archivo de compliance
+        log_entry = {
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "findings": findings,
+            "output_preview": defang_output(output_str[:500])
+        }
+        try:
+            with open("logs/compliance.log", "a") as f:
+                f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+        # No bloquear en PostToolUse - solo alertar
+        # El operador decide si regenerar
+
+if __name__ == "__main__":
+    main()

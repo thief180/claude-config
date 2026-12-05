@@ -1,0 +1,124 @@
+//! Telemetry with OpenTelemetry (metrics, traces, logs) and privacy-first redaction
+
+pub mod metrics;
+pub mod traces;
+pub mod logs;
+pub mod redaction;
+pub mod exporters;
+pub mod types;
+
+use anyhow::Result;
+use std::sync::Arc;
+use tracing::info;
+
+use crate::exporters::TelemetryExporters;
+use crate::metrics::MetricsRegistry;
+use crate::traces::TraceProvider;
+use crate::logs::LogProcessor;
+use crate::types::TelemetryConfig;
+
+/// Main telemetry module entry point
+pub struct TelemetryModule {
+    config: TelemetryConfig,
+    exporters: Arc<TelemetryExporters>,
+    metrics: Arc<MetricsRegistry>,
+    traces: Arc<TraceProvider>,
+    logs: Arc<LogProcessor>,
+    redaction: Arc<redaction::RedactionEngine>,
+}
+
+impl TelemetryModule {
+    /// Create a new telemetry module
+    pub async fn new(config: TelemetryConfig) -> Result<Self> {
+        info!("Initializing telemetry module");
+
+        let redaction = Arc::new(redaction::RedactionEngine::new(config.redaction.clone())?);
+        let exporters = Arc::new(TelemetryExporters::new(config.exporters.clone(), &config.environment).await?);
+        let metrics = Arc::new(MetricsRegistry::new(config.metrics.clone(), exporters.clone(), redaction.clone()));
+        let traces = Arc::new(TraceProvider::new(config.traces.clone(), exporters.clone(), redaction.clone()));
+        let logs = Arc::new(LogProcessor::new(config.logs.clone(), exporters.clone(), redaction.clone()));
+
+        // Initialize tracing subscriber (without OpenTelemetry layers for now)
+        Self::init_tracing(&config)?;
+
+        Ok(Self {
+            config,
+            exporters,
+            metrics,
+            traces,
+            logs,
+            redaction,
+        })
+    }
+
+    /// Initialize tracing subscriber
+    fn init_tracing(config: &TelemetryConfig) -> Result<()> {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+
+        let filter = EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new("info,netsword=debug"));
+
+        let fmt_layer = tracing_subscriber::fmt::layer()
+            .json()
+            .with_current_span(true)
+            .with_span_list(true);
+
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(fmt_layer)
+            .init();
+
+        Ok(())
+    }
+
+    /// Get metrics registry
+    pub fn metrics(&self) -> &MetricsRegistry {
+        &self.metrics
+    }
+
+    /// Get trace provider
+    pub fn traces(&self) -> &TraceProvider {
+        &self.traces
+    }
+
+    /// Get log processor
+    pub fn logs(&self) -> &LogProcessor {
+        &self.logs
+    }
+
+    /// Get redaction engine
+    pub fn redaction(&self) -> &redaction::RedactionEngine {
+        &self.redaction
+    }
+
+    /// Record a metric
+    pub fn record_metric(&self, name: &str, value: f64, attributes: Vec<(String, String)>) {
+        self.metrics.record(name, value, attributes);
+    }
+
+    /// Create a span
+    pub fn create_span(&self, name: &str) -> tracing::Span {
+        self.traces.create_span(name)
+    }
+
+    /// Shutdown telemetry
+    pub async fn shutdown(self) -> Result<()> {
+        self.exporters.shutdown().await?;
+        self.metrics.shutdown().await?;
+        self.traces.shutdown().await?;
+        self.logs.shutdown().await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_telemetry_module_creation() {
+        let config = TelemetryConfig::default();
+        let module = TelemetryModule::new(config).await;
+        assert!(module.is_ok());
+    }
+}

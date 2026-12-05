@@ -1,0 +1,257 @@
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { Send, Image as ImgIcon, Loader2, Menu } from 'lucide-react';
+import { useChat, useChatStore } from '../hooks/useChat';
+import { useImages } from '../hooks/useImages';
+import { Sidebar } from './Sidebar';
+import { Message } from './Message';
+import { ImageGenerator } from './ImageGenerator';
+import { CommandPalette } from './CommandPalette';
+
+export function Chat() {
+  const {
+    sessions,
+    currentSessionId,
+    messages,
+    loading,
+    connect,
+    sendMessage,
+    sendCommand,
+    createSession,
+    currentModel,
+    currentEffort,
+  } = useChat();
+
+  const { generateImage: _generateImage, loading: _imgLoading } = useImages();
+
+  const [input, setInput] = useState('');
+  const [showImageGen, setShowImageGen] = useState(false);
+  const [sidebarMobile, setSidebarMobile] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    connect();
+  }, [connect]);
+
+  // Auto-create session on mount if none exists
+  useEffect(() => {
+    if (sessions.length === 0 && !currentSessionId && !loading) {
+      createSession().catch(console.error);
+    }
+  }, [sessions, currentSessionId, loading, createSession]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, currentSessionId]);
+
+  // Keyboard shortcuts for command palette
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Cmd/Ctrl + K to open command palette
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault();
+        setShowCommandPalette(true);
+        return;
+      }
+      // "/" key to open command palette (only when not focused on textarea/input)
+      if (e.key === '/' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const activeElement = document.activeElement;
+        if (activeElement === inputRef.current || activeElement?.tagName === 'INPUT' || activeElement?.tagName === 'TEXTAREA') {
+          return; // Don't open if typing in input
+        }
+        e.preventDefault();
+        setShowCommandPalette(true);
+      }
+      // Escape to close command palette
+      if (e.key === 'Escape') {
+        setShowCommandPalette(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const handleCommand = useCallback(async (command: string) => {
+    try {
+      await sendCommand(command);
+    } catch (err) {
+      console.error('Error executing command:', err);
+    }
+  }, [sendCommand]);
+
+  const session = sessions.find(s => s.id === currentSessionId);
+  const currentMessages = currentSessionId ? messages[currentSessionId] || [] : [];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!input.trim() || loading) return;
+    const text = input;
+    setInput('');
+    textareaRef.current?.style.setProperty('height', 'auto');
+    try {
+      await sendMessage(text);
+    } catch (err) {
+      console.error('Error enviando mensaje:', err);
+    }
+  };
+
+  const handleImageGenerated = useCallback(async (url: string, prompt: string) => {
+    let sessionId = currentSessionId;
+
+    // Si no hay sesión, crear una automáticamente
+    if (!sessionId) {
+      try {
+        sessionId = await createSession();
+      } catch (err) {
+        console.error('Error creando sesión para imagen:', err);
+        return;
+      }
+    }
+
+    // Agregar la imagen generada como mensaje del assistant directamente en el chat
+    const imageMsg = {
+      id: `img-${Date.now()}`,
+      session_id: sessionId,
+      role: 'assistant' as const,
+      content: `![${prompt}](${url})`,
+      created_at: Date.now(),
+    };
+
+    // Usar el store directamente para agregar el mensaje
+    useChatStore.setState((state: any) => ({
+      messages: {
+        ...state.messages,
+        [sessionId]: [...(state.messages[sessionId] || []), imageMsg]
+      }
+    }));
+
+    setShowImageGen(false);
+  }, [currentSessionId, createSession]);
+
+  const adjustHeight = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    e.target.style.height = 'auto';
+    e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+  };
+
+  return (
+    <div className="flex h-screen bg-gray-50">
+      {sidebarMobile && (
+        <div
+          className="fixed inset-0 bg-black/50 z-40 lg:hidden"
+          onClick={() => setSidebarMobile(false)}
+        >
+          <Sidebar onClose={() => setSidebarMobile(false)} />
+        </div>
+      )}
+
+      <Sidebar onClose={() => setSidebarMobile(false)} />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="bg-white border-b px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setSidebarMobile(true)}
+              className="lg:hidden p-2 hover:bg-gray-100 rounded-lg"
+            >
+              <Menu className="w-6 h-6" />
+            </button>
+            <h1 className="font-medium text-gray-900 truncate">
+              {session?.title || 'Selecciona una conversación'}
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            {loading && <Loader2 className="w-5 h-5 animate-spin text-blue-600" />}
+          </div>
+        </header>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4" ref={messagesEndRef}>
+          {currentSessionId ? (
+            currentMessages.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-full text-gray-500">
+                <ImgIcon className="w-16 h-16 mb-4 opacity-50" />
+                <p className="text-lg font-medium">Nueva conversación</p>
+                <p className="text-sm mt-1">Escribe un mensaje para empezar</p>
+              </div>
+            ) : (
+              currentMessages.map((msg, idx) => (
+                <Message
+                  key={msg.id}
+                  message={msg}
+                  isStreaming={idx === currentMessages.length - 1 && msg.role === 'assistant' && loading}
+                />
+              ))
+            )
+          ) : (
+            <div className="flex flex-col items-center justify-center h-full text-gray-500">
+              <ImgIcon className="w-16 h-16 mb-4 opacity-50" />
+              <p className="text-lg font-medium">Bienvenido a Claude Web UI</p>
+              <p className="text-sm mt-1">Crea una nueva conversación para empezar</p>
+            </div>
+          )}
+        </div>
+
+        {showImageGen && (
+          <ImageGenerator
+            onClose={() => setShowImageGen(false)}
+            sessionId={currentSessionId}
+            onImageGenerated={handleImageGenerated}
+          />
+        )}
+
+        <div className="bg-white border-t p-4">
+          <div className="flex gap-2">
+            <button
+              onClick={() => setShowImageGen(!showImageGen)}
+              className="p-2.5 hover:bg-gray-100 rounded-lg text-gray-500 hover:text-gray-700 transition-colors flex-shrink-0"
+              title="Generar imagen"
+            >
+              <ImgIcon className="w-5 h-5" />
+            </button>
+
+            <form onSubmit={handleSubmit} className="flex-1 flex gap-2">
+              <textarea
+                ref={textareaRef}
+                value={input}
+                onChange={e => setInput(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit(e);
+                  }
+                }}
+                onInput={adjustHeight}
+                placeholder="Escribe un mensaje..."
+                className="flex-1 px-4 py-3 border border-gray-300 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none resize-none min-h-[48px] max-h-[200px]"
+                rows={1}
+                disabled={loading}
+              />
+              <button
+                type="submit"
+                disabled={!input.trim() || loading}
+                className="flex-shrink-0 p-3 bg-blue-600 text-white rounded-2xl hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors self-end mb-1"
+              >
+                {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+              </button>
+            </form>
+          </div>
+
+          <p className="text-xs text-gray-400 text-center mt-2">
+            Enter para enviar • Shift+Enter para nueva línea • ⌘K o / para comandos
+          </p>
+        </div>
+      </div>
+
+      {/* Command Palette */}
+      <CommandPalette
+        isOpen={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        onCommand={handleCommand}
+        currentModel={currentModel ?? undefined}
+        currentEffort={currentEffort ?? undefined}
+      />
+    </div>
+  );
+}

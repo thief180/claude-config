@@ -1,0 +1,14 @@
+┌──(thief180㉿kali)-[/tmp]
+└─$ which bettercap
+/usr/local/bin/bettercap
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[/tmp]
+└─$ sudo ln -sf $(which bettercap) /usr/local/bin/bettercap
+ln: '/usr/local/bin/bettercap' y '/usr/local/bin/bettercap' son el mismo fichero
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[/tmp]
+└─$ sudo bettercap -version
+sudo: bettercap: command not found
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[/tmp]
+└─$ 

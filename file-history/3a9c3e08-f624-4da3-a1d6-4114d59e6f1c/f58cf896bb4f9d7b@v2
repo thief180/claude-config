@@ -1,0 +1,51 @@
+'use client';
+
+import { Button } from '@kbeauty/ui-components/components/button';
+import { X } from 'lucide-react';
+
+interface SupplierPerformanceProps {
+  supplierId: string;
+  supplierName: string;
+  performance?: any;
+  isLoading?: boolean;
+  onClose: () => void;
+}
+
+export function SupplierPerformance({
+  supplierId,
+  supplierName,
+  performance,
+  isLoading = false,
+  onClose,
+}: SupplierPerformanceProps) {
+  if (isLoading || !performance) {
+    return (
+      <div className="flex flex-col h-full">
+        <div className="flex items-center justify-between border-b p-4">
+          <h1 className="text-2xl font-bold">Performance: {supplierName}</h1>
+          <Button variant="ghost" size="icon" onClick={onClose}>
+            <X className="h-5 w-5" />
+          </Button>
+        </div>
+        <div className="flex-1 flex items-center justify-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center justify-between border-b p-4">
+        <div>
+          <h1 className="text-2xl font-bold">Performance: {supplierName}</h1>
+          <p className="text-muted-foreground">Supplier performance metrics and trends</p>
+        </div>
+        <Button variant="ghost" size="icon" onClick={onClose}>
+          <X className="h-5 w-5" />
+        </Button>
+      </div>
+      <div className="p-4">Content here</div>
+    </div>
+  );
+}

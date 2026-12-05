@@ -1,0 +1,13 @@
+#!/bin/bash
+set -e
+
+echo "[Entrypoint] Starting as $(whoami) (UID: $(id -u))"
+
+# Configurar DNS como root
+echo 'nameserver 8.8.8.8' > /etc/resolv.conf
+echo 'nameserver 1.1.1.1' >> /etc/resolv.conf
+
+echo "[Entrypoint] DNS configured, dropping to node user"
+echo "[Entrypoint] Executing: gosu node $@"
+# Ejecutar como usuario node
+exec gosu node "$@"

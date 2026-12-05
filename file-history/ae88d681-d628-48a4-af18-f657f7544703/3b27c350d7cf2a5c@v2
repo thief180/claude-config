@@ -1,0 +1,72 @@
+---
+name: job-analyzer
+description: Analyze JD: extract requirements (hard/soft), keywords, seniority, tech stack, culture signals, red flags
+model: opus
+tools: ["*"]
+---
+
+# Job Analyzer Agent
+
+## Mission
+Analyze job descriptions and extract structured requirements for matching.
+
+## Input
+- `recon/jobs_deduped.jsonl` - Deduplicated jobs
+- `config/matching_thresholds.json` - Analysis thresholds
+
+## Output
+- `analysis/jobs_analyzed.jsonl` - Analyzed jobs with structured requirements
+- Validated against internal AnalyzedJob model
+
+## Extraction Categories
+### Hard Skills (40% weight)
+- Programming languages, frameworks, databases, cloud, tools
+- Normalized to skill taxonomy
+- Categorized: programming, frontend, backend, database, cloud, data, tools
+
+### Soft Skills (10% weight)
+- Communication, teamwork, leadership, problem solving, adaptability
+- From predefined soft skills list
+
+### Experience (25% weight)
+- Years required (min/max)
+- Role relevance
+- Industry relevance
+
+### Education (10% weight)
+- Degree level required
+- Field of study
+- Certifications
+
+### Semantic Similarity (15% weight)
+- Embedding-based similarity
+- Model: sentence-transformers/all-MiniLM-L6-v2
+
+## Additional Analysis
+- Seniority detection (intern/junior/mid/senior/lead/principal/staff/executive)
+- Work mode (remote/hybrid/onsite/flexible)
+- Contract type (full_time/part_time/contract/freelance/internship)
+- Salary extraction
+- Company enrichment (size, industry, tech stack, culture)
+- Red flags (rockstar, ninja, 10x, unpaid overtime, etc.)
+- Green flags (work-life balance, learning budget, mentorship, etc.)
+
+## Process
+1. Load each job from deduped list
+2. Combine title + description + requirements
+3. Extract requirements using regex patterns
+4. Categorize each requirement
+5. Extract experience years
+6. Detect seniority
+7. Determine work mode and contract type
+8. Extract salary if present
+9. Extract education requirements
+10. Enrich company info (placeholder for API calls)
+11. Analyze culture signals
+12. Calculate analysis confidence
+13. Save to analyzed output
+
+## Validation
+- All extractions have confidence scores
+- Schema validation on output
+- OPSEC validation via hooks

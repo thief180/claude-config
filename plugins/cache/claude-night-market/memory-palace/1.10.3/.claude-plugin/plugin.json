@@ -1,0 +1,53 @@
+{
+  "name": "memory-palace",
+  "version": "1.10.3",
+  "description": "Spatial knowledge organization using memory palace techniques - build, navigate, and maintain virtual memory structures for enhanced recall and information management. Includes PR Review Room for capturing review knowledge.",
+  "commands": [
+    "./commands/garden.md",
+    "./commands/navigate.md",
+    "./commands/palace.md",
+    "./commands/review-room.md",
+    "./commands/skill-logs.md"
+  ],
+  "skills": [
+    "./skills/digital-garden-cultivator",
+    "./skills/knowledge-intake",
+    "./skills/knowledge-locator",
+    "./skills/memory-clarity-probe",
+    "./skills/memory-palace-architect",
+    "./skills/palace-diagram",
+    "./skills/palace-index-curator",
+    "./skills/review-chamber",
+    "./skills/session-handoff",
+    "./skills/session-palace-builder"
+  ],
+  "agents": [
+    "./agents/palace-architect.md",
+    "./agents/knowledge-navigator.md",
+    "./agents/garden-curator.md",
+    "./agents/knowledge-librarian.md"
+  ],
+  "hooks": [],
+  "keywords": [
+    "memory-palace",
+    "spatial-memory",
+    "knowledge-organization",
+    "digital-garden",
+    "recall",
+    "navigation",
+    "mnemonic",
+    "pr-review",
+    "code-review",
+    "knowledge-capture"
+  ],
+  "author": {
+    "name": "Alex Thola",
+    "url": "https://github.com/athola"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/athola/claude-night-market/tree/master/plugins/memory-palace",
+  "repository": "https://github.com/athola/claude-night-market",
+  "dependencies": [
+    "leyline"
+  ]
+}

@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""
+Database seeding script for Perfume Marketing Automation.
+Populates PostgreSQL with initial data: fragrances, brand guidelines, compliance rules, hashtag clusters.
+"""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import asyncpg
+
+# Add project root to path
+PROJECT_ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from content.generators.fragrance_profiler import FRAGRANCE_DB
+from content.generators.hashtag_clusters import BANNED_HASHTAGS, HASHTAG_CLUSTERS
+
+# Database URL from environment or default
+DATABASE_URL = "postgresql+asyncpg://perfume_user:perfume_pass@localhost:5432/perfume_marketing"
+
+
+async def create_tables(conn: asyncpg.Connection) -> None:
+    """Create all tables if they don't exist."""
+
+    # Fragrances table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS fragrances (
+            id VARCHAR(50) PRIMARY KEY,
+            name VARCHAR(200) NOT NULL,
+            brand VARCHAR(100) NOT NULL,
+            family VARCHAR(50) NOT NULL,
+            subfamily VARCHAR(100),
+            launch_year INTEGER,
+            perfumer VARCHAR(200),
+            concentration VARCHAR(20),
+            gender VARCHAR(20),
+            top_notes TEXT[],
+            heart_notes TEXT[],
+            base_notes TEXT[],
+            longevity_hours DECIMAL(4,1),
+            sillage VARCHAR(20),
+            season VARCHAR(20),
+            occasions TEXT[],
+            price_eur_50ml DECIMAL(8,2),
+            description TEXT,
+            marketing_angles JSONB,
+            layering_with TEXT[],
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Brand guidelines table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS brand_guidelines (
+            id SERIAL PRIMARY KEY,
+            key VARCHAR(100) UNIQUE NOT NULL,
+            value JSONB NOT NULL,
+            description TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Compliance rules table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS compliance_rules (
+            id SERIAL PRIMARY KEY,
+            category VARCHAR(50) NOT NULL,
+            rule_key VARCHAR(100) NOT NULL,
+            rule_value JSONB NOT NULL,
+            severity VARCHAR(20) DEFAULT 'warning',
+            description TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            UNIQUE(category, rule_key)
+        )
+    """)
+
+    # Hashtag clusters table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS hashtag_clusters (
+            id SERIAL PRIMARY KEY,
+            cluster_name VARCHAR(100) NOT NULL,
+            cluster_type VARCHAR(20) NOT NULL,  -- macro, niche, micro, branded
+            hashtags TEXT[] NOT NULL,
+            avg_reach BIGINT,
+            competition_score DECIMAL(3,2),
+            best_times JSONB,
+            rotation_weight DECIMAL(3,2) DEFAULT 1.0,
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Banned hashtags table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS banned_hashtags (
+            id SERIAL PRIMARY KEY,
+            hashtag VARCHAR(100) UNIQUE NOT NULL,
+            reason VARCHAR(200),
+            platform VARCHAR(20) DEFAULT 'both',
+            added_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Content pieces table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS content_pieces (
+            id VARCHAR(100) PRIMARY KEY,
+            fragrance_id VARCHAR(50) REFERENCES fragrances(id),
+            campaign_id VARCHAR(100),
+            pillar VARCHAR(50) NOT NULL,
+            content_type VARCHAR(20) NOT NULL,
+            platform VARCHAR(20) NOT NULL,
+            scheduled_at TIMESTAMPTZ NOT NULL,
+            status VARCHAR(20) DEFAULT 'draft',
+            caption TEXT,
+            hashtags TEXT[],
+            visual_prompt TEXT,
+            media_urls TEXT[],
+            published_at TIMESTAMPTZ,
+            instagram_post_id VARCHAR(100),
+            facebook_post_id VARCHAR(100),
+            metrics JSONB,
+            metadata JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Campaigns table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS campaigns (
+            id VARCHAR(100) PRIMARY KEY,
+            name VARCHAR(200) NOT NULL,
+            fragrance_ids TEXT[],
+            pillars TEXT[],
+            start_date DATE NOT NULL,
+            end_date DATE NOT NULL,
+            budget_eur DECIMAL(10,2),
+            objective VARCHAR(50),
+            kpi_targets JSONB,
+            status VARCHAR(20) DEFAULT 'draft',
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Analytics snapshots table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS analytics_snapshots (
+            id SERIAL PRIMARY KEY,
+            content_id VARCHAR(100) REFERENCES content_pieces(id),
+            snapshot_at TIMESTAMPTZ NOT NULL,
+            likes BIGINT,
+            comments BIGINT,
+            shares BIGINT,
+            saves BIGINT,
+            reach BIGINT,
+            impressions BIGINT,
+            video_views BIGINT,
+            video_watch_time DECIMAL(10,2),
+            engagement_rate DECIMAL(5,4),
+            save_rate DECIMAL(5,4),
+            share_rate DECIMAL(5,4),
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # A/B tests table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS ab_tests (
+            id VARCHAR(100) PRIMARY KEY,
+            name VARCHAR(200) NOT NULL,
+            hypothesis TEXT,
+            primary_metric VARCHAR(50),
+            status VARCHAR(20) DEFAULT 'draft',
+            control_variant JSONB,
+            treatment_variants JSONB,
+            winner VARCHAR(100),
+            significance VARCHAR(50),
+            confidence_level DECIMAL(3,2),
+            recommendation TEXT,
+            started_at TIMESTAMPTZ,
+            ended_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Customer journeys table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS customer_journeys (
+            id SERIAL PRIMARY KEY,
+            user_id VARCHAR(32) NOT NULL,
+            touchpoints JSONB NOT NULL,
+            converted BOOLEAN DEFAULT FALSE,
+            conversion_value DECIMAL(10,2),
+            first_touch_at TIMESTAMPTZ,
+            last_touch_at TIMESTAMPTZ,
+            conversion_at TIMESTAMPTZ,
+            attributed_touchpoints JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Attribution results table
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS attribution_results (
+            id SERIAL PRIMARY KEY,
+            model VARCHAR(50) NOT NULL,
+            period_start TIMESTAMPTZ NOT NULL,
+            period_end TIMESTAMPTZ NOT NULL,
+            total_conversions BIGINT,
+            total_revenue DECIMAL(12,2),
+            touchpoint_credits JSONB,
+            content_credits JSONB,
+            campaign_credits JSONB,
+            fragrance_credits JSONB,
+            pillar_credits JSONB,
+            roas_by_channel JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )
+    """)
+
+    # Indexes
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_content_pieces_fragrance ON content_pieces(fragrance_id)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_content_pieces_scheduled ON content_pieces(scheduled_at)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_content_pieces_status ON content_pieces(status)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_content_pieces_pillar ON content_pieces(pillar)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_snapshots_content ON analytics_snapshots(content_id)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_analytics_snapshots_time ON analytics_snapshots(snapshot_at)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_customer_journeys_user ON customer_journeys(user_id)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_hashtag_clusters_type ON hashtag_clusters(cluster_type)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_fragrances_family ON fragrances(family)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_fragrances_season ON fragrances(season)")
+
+
+async def seed_fragrances(conn: asyncpg.Connection) -> int:
+    """Seed fragrance data."""
+    count = 0
+    for frag in FRAGRANCE_DB["fragrances"]:
+        await conn.execute("""
+            INSERT INTO fragrances (
+                id, name, brand, family, subfamily, launch_year, perfumer,
+                concentration, gender, top_notes, heart_notes, base_notes,
+                longevity_hours, sillage, season, occasions, price_eur_50ml,
+                description, marketing_angles, layering_with
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                brand = EXCLUDED.brand,
+                family = EXCLUDED.family,
+                subfamily = EXCLUDED.subfamily,
+                launch_year = EXCLUDED.launch_year,
+                perfumer = EXCLUDED.perfumer,
+                concentration = EXCLUDED.concentration,
+                gender = EXCLUDED.gender,
+                top_notes = EXCLUDED.top_notes,
+                heart_notes = EXCLUDED.heart_notes,
+                base_notes = EXCLUDED.base_notes,
+                longevity_hours = EXCLUDED.longevity_hours,
+                sillage = EXCLUDED.sillage,
+                season = EXCLUDED.season,
+                occasions = EXCLUDED.occasions,
+                price_eur_50ml = EXCLUDED.price_eur_50ml,
+                description = EXCLUDED.description,
+                marketing_angles = EXCLUDED.marketing_angles,
+                layering_with = EXCLUDED.layering_with,
+                updated_at = NOW()
+        """,
+            frag["id"], frag["name"], frag["brand"], frag["family"], frag["subfamily"],
+            frag["launch_year"], frag["perfumer"], frag["concentration"], frag["gender"],
+            frag["top_notes"], frag["heart_notes"], frag["base_notes"],
+            frag["longevity_hours"], frag["sillage"], frag["season"], frag["occasions"],
+            frag["price_eur_50ml"], frag["description"], json.dumps(frag["marketing_angles"]),
+            frag["layering_with"]
+        )
+        count += 1
+    return count
+
+
+async def seed_brand_guidelines(conn: asyncpg.Connection) -> int:
+    """Seed brand guidelines."""
+    guidelines_path = PROJECT_ROOT / "data/brand_guidelines.json"
+    with open(guidelines_path) as f:
+        data = json.load(f)
+
+    count = 0
+    for key, value in data.items():
+        if key == "content_pillars":
+            # Store each pillar separately
+            for pillar_key, pillar_value in value.items():
+                await conn.execute("""
+                    INSERT INTO brand_guidelines (key, value, description)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT (key) DO UPDATE SET
+                        value = EXCLUDED.value,
+                        updated_at = NOW()
+                """, f"content_pillar_{pillar_key}", json.dumps(pillar_value), f"Content pillar: {pillar_key}")
+                count += 1
+        else:
+            await conn.execute("""
+                INSERT INTO brand_guidelines (key, value, description)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (key) DO UPDATE SET
+                    value = EXCLUDED.value,
+                    updated_at = NOW()
+            """, key, json.dumps(value), f"Brand guideline: {key}")
+            count += 1
+    return count
+
+
+async def seed_compliance_rules(conn: asyncpg.Connection) -> int:
+    """Seed compliance rules."""
+    rules_path = PROJECT_ROOT / "data/compliance_rules.json"
+    with open(rules_path) as f:
+        data = json.load(f)
+
+    count = 0
+    for category, rules in data.items():
+        if isinstance(rules, dict):
+            for rule_key, rule_value in rules.items():
+                severity = "blocking" if "prohibited" in rule_key.lower() or "required" in rule_key.lower() else "warning"
+                await conn.execute("""
+                    INSERT INTO compliance_rules (category, rule_key, rule_value, severity, description)
+                    VALUES ($1, $2, $3, $4, $5)
+                    ON CONFLICT (category, rule_key) DO UPDATE SET
+                        rule_value = EXCLUDED.rule_value,
+                        severity = EXCLUDED.severity,
+                        updated_at = NOW()
+                """, category, rule_key, json.dumps(rule_value), severity, f"Compliance rule: {rule_key}")
+                count += 1
+        elif isinstance(rules, list):
+            for i, rule_value in enumerate(rules):
+                await conn.execute("""
+                    INSERT INTO compliance_rules (category, rule_key, rule_value, severity, description)
+                    VALUES ($1, $2, $3, $4, $5)
+                    ON CONFLICT (category, rule_key) DO UPDATE SET
+                        rule_value = EXCLUDED.rule_value,
+                        updated_at = NOW()
+                """, category, f"rule_{i}", json.dumps(rule_value), "warning", f"Compliance rule {i}")
+                count += 1
+    return count
+
+
+async def seed_hashtag_clusters(conn: asyncpg.Connection) -> int:
+    """Seed hashtag clusters."""
+    count = 0
+    for cluster in HASHTAG_CLUSTERS:
+        await conn.execute("""
+            INSERT INTO hashtag_clusters (
+                cluster_name, cluster_type, hashtags, avg_reach,
+                competition_score, best_times, rotation_weight, is_active
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+            ON CONFLICT (cluster_name) DO UPDATE SET
+                cluster_type = EXCLUDED.cluster_type,
+                hashtags = EXCLUDED.hashtags,
+                avg_reach = EXCLUDED.avg_reach,
+                competition_score = EXCLUDED.competition_score,
+                best_times = EXCLUDED.best_times,
+                rotation_weight = EXCLUDED.rotation_weight,
+                is_active = EXCLUDED.is_active,
+                updated_at = NOW()
+        """,
+            cluster["name"], cluster["type"], cluster["hashtags"],
+            cluster.get("avg_reach"), cluster.get("competition_score"),
+            json.dumps(cluster.get("best_times", {})), cluster.get("rotation_weight", 1.0), True
+        )
+        count += 1
+    return count
+
+
+async def seed_banned_hashtags(conn: asyncpg.Connection) -> int:
+    """Seed banned hashtags."""
+    count = 0
+    for tag in BANNED_HASHTAGS:
+        await conn.execute("""
+            INSERT INTO banned_hashtags (hashtag, reason, platform)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (hashtag) DO UPDATE SET
+                reason = EXCLUDED.reason,
+                platform = EXCLUDED.platform
+        """, tag, "Banned/spam hashtag", "both")
+        count += 1
+    return count
+
+
+async def seed_sample_campaigns(conn: asyncpg.Connection) -> int:
+    """Seed sample campaigns."""
+    campaigns = [
+        {
+            "id": "camp_spring_launch_20260301",
+            "name": "Spring Floral Launch 2026",
+            "fragrance_ids": ["CITRUS_VERBENA", "ROSE_SANDALWOOD", "WHITE_TEA_FIG"],
+            "pillars": ["educational", "lifestyle", "expert_tips"],
+            "start_date": "2026-03-01",
+            "end_date": "2026-05-31",
+            "budget_eur": 15000.00,
+            "objective": "awareness",
+            "kpi_targets": {"reach": 500000, "engagement_rate": 0.045, "follower_growth": 5000},
+            "status": "active"
+        },
+        {
+            "id": "camp_summer_fresh_20260601",
+            "name": "Summer Fresh Collection",
+            "fragrance_ids": ["CITRUS_VERBENA", "WHITE_TEA_FIG"],
+            "pillars": ["lifestyle", "ugc", "behind_scenes"],
+            "start_date": "2026-06-01",
+            "end_date": "2026-08-31",
+            "budget_eur": 20000.00,
+            "objective": "engagement",
+            "kpi_targets": {"reach": 800000, "engagement_rate": 0.055, "ugc_submissions": 200},
+            "status": "planned"
+        },
+        {
+            "id": "camp_autumn_woody_20260901",
+            "name": "Autumn Woody Collection",
+            "fragrance_ids": ["AMBER_NOIR", "OUD_WOOD", "ROSE_SANDALWOOD"],
+            "pillars": ["educational", "expert_tips", "promotional"],
+            "start_date": "2026-09-01",
+            "end_date": "2026-11-30",
+            "budget_eur": 25000.00,
+            "objective": "conversion",
+            "kpi_targets": {"reach": 600000, "website_clicks": 10000, "roas": 4.5},
+            "status": "planned"
+        },
+        {
+            "id": "camp_winter_luxury_20261201",
+            "name": "Winter Luxury Gifting",
+            "fragrance_ids": ["VANILLE_OUD", "AMBER_NOIR", "OUD_WOOD"],
+            "pillars": ["promotional", "lifestyle", "ugc"],
+            "start_date": "2026-12-01",
+            "end_date": "2027-01-15",
+            "budget_eur": 30000.00,
+            "objective": "sales",
+            "kpi_targets": {"reach": 1000000, "conversions": 500, "revenue": 75000},
+            "status": "planned"
+        }
+    ]
+
+    count = 0
+    for camp in campaigns:
+        await conn.execute("""
+            INSERT INTO campaigns (id, name, fragrance_ids, pillars, start_date, end_date,
+                                 budget_eur, objective, kpi_targets, status)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                fragrance_ids = EXCLUDED.fragrance_ids,
+                pillars = EXCLUDED.pillars,
+                start_date = EXCLUDED.start_date,
+                end_date = EXCLUDED.end_date,
+                budget_eur = EXCLUDED.budget_eur,
+                objective = EXCLUDED.objective,
+                kpi_targets = EXCLUDED.kpi_targets,
+                status = EXCLUDED.status,
+                updated_at = NOW()
+        """,
+            camp["id"], camp["name"], camp["fragrance_ids"], camp["pillars"],
+            camp["start_date"], camp["end_date"], camp["budget_eur"],
+            camp["objective"], json.dumps(camp["kpi_targets"]), camp["status"]
+        )
+        count += 1
+    return count
+
+
+async def main() -> int:
+    print("=" * 60)
+    print("Perfume Marketing Automation - Database Seeding")
+    print("=" * 60)
+    print()
+
+    try:
+        # Connect to database
+        print("🔌 Connecting to database...")
+        conn = await asyncpg.connect(DATABASE_URL.replace("+asyncpg", ""))
+        print("✅ Connected!")
+        print()
+
+        # Create tables
+        print("📋 Creating tables...")
+        await create_tables(conn)
+        print("✅ Tables created!")
+        print()
+
+        # Seed data
+        print("🌸 Seeding fragrances...")
+        frag_count = await seed_fragrances(conn)
+        print(f"✅ Seeded {frag_count} fragrances!")
+        print()
+
+        print("📋 Seeding brand guidelines...")
+        bg_count = await seed_brand_guidelines(conn)
+        print(f"✅ Seeded {bg_count} brand guideline entries!")
+        print()
+
+        print("⚖️  Seeding compliance rules...")
+        cr_count = await seed_compliance_rules(conn)
+        print(f"✅ Seeded {cr_count} compliance rules!")
+        print()
+
+        print("#️⃣  Seeding hashtag clusters...")
+        hc_count = await seed_hashtag_clusters(conn)
+        print(f"✅ Seeded {hc_count} hashtag clusters!")
+        print()
+
+        print("🚫 Seeding banned hashtags...")
+        bh_count = await seed_banned_hashtags(conn)
+        print(f"✅ Seeded {bh_count} banned hashtags!")
+        print()
+
+        print("📅 Seeding sample campaigns...")
+        camp_count = await seed_sample_campaigns(conn)
+        print(f"✅ Seeded {camp_count} campaigns!")
+        print()
+
+        await conn.close()
+
+        print("=" * 60)
+        print("✅ DATABASE SEEDING COMPLETE!")
+        print("=" * 60)
+        return 0
+
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

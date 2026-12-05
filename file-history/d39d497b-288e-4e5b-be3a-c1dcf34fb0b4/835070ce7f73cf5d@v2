@@ -1,0 +1,283 @@
+﻿//! Certification Framework for netsword
+//!
+//! This crate provides certification evidence generation and tracking for:
+//! - Penetration testing
+//! - Code audits
+//! - FIPS 140-3
+//! - Common Criteria
+//! - SOC 2 Type II
+//! - Supply Chain Security (SLSA, SBOM)
+
+pub mod pentest;
+pub mod code_audit;
+pub mod fips;
+pub mod common_criteria;
+pub mod soc2;
+pub mod supply_chain;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+/// Certification types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CertificationType {
+    PenetrationTest,
+    CodeAudit,
+    Fips140_3,
+    CommonCriteria,
+    Soc2Type2,
+    SupplyChain,
+}
+
+/// Certification status
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CertificationStatus {
+    NotStarted,
+    InProgress,
+    EvidenceCollection,
+    UnderReview,
+    Certified,
+    Expired,
+    Failed,
+}
+
+/// Certification evidence
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertificationEvidence {
+    pub evidence_id: Uuid,
+    pub certification_type: CertificationType,
+    pub requirement_id: String,
+    pub title: String,
+    pub description: String,
+    pub evidence_type: EvidenceType,
+    pub file_path: Option<String>,
+    pub content: Option<String>,
+    pub collected_at: DateTime<Utc>,
+    pub collected_by: String,
+    pub verified: bool,
+    pub verified_by: Option<String>,
+    pub verified_at: Option<DateTime<Utc>>,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EvidenceType {
+    Document, Screenshot, Log, Config, TestResult, Report, Attestation, Policy, Procedure, Code, Scan, Pcap, Other,
+}
+
+/// Certification project
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertificationProject {
+    pub project_id: Uuid,
+    pub name: String,
+    pub certification_type: CertificationType,
+    pub version: String,
+    pub scope: String,
+    pub status: CertificationStatus,
+    pub start_date: DateTime<Utc>,
+    pub target_date: Option<DateTime<Utc>>,
+    pub completion_date: Option<DateTime<Utc>>,
+    pub auditor: Option<String>,
+    pub evidence: Vec<Uuid>,
+    pub findings: Vec<CertificationFinding>,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+/// Certification finding
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertificationFinding {
+    pub finding_id: Uuid,
+    pub requirement_id: String,
+    pub severity: FindingSeverity,
+    pub title: String,
+    pub description: String,
+    pub recommendation: String,
+    pub status: FindingStatus,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub evidence: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FindingSeverity { Critical, High, Medium, Low, Informational }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FindingStatus { Open, InProgress, Resolved, AcceptedRisk, Deferred, FalsePositive }
+
+/// Certification manager
+pub struct CertificationManager {
+    projects: DashMap<Uuid, CertificationProject>,
+    evidence_store: DashMap<Uuid, CertificationEvidence>,
+    requirements: DashMap<CertificationType, Vec<CertificationRequirement>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertificationRequirement {
+    pub requirement_id: String,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub mandatory: bool,
+    pub evidence_types: Vec<EvidenceType>,
+    pub references: Vec<String>,
+}
+
+impl CertificationManager {
+    pub fn new() -> Self {
+        let mut requirements: DashMap<CertificationType, Vec<CertificationRequirement>> = DashMap::new();
+        Self::load_default_requirements(&mut requirements);
+        Self { projects: DashMap::new(), evidence_store: DashMap::new(), requirements }
+    }
+
+    fn load_default_requirements(requirements: &mut DashMap<CertificationType, Vec<CertificationRequirement>>) {
+        // Penetration test requirements
+        requirements.insert(CertificationType::PenetrationTest, vec![
+            CertificationRequirement { requirement_id: "PT-01".to_string(), title: "Network Penetration Test".to_string(), description: "External and internal network penetration testing".to_string(), category: "Network".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Report, EvidenceType::Log], references: vec!["NIST SP 800-115".to_string()] },
+            CertificationRequirement { requirement_id: "PT-02".to_string(), title: "Web Application Penetration Test".to_string(), description: "OWASP Top 10 testing".to_string(), category: "Application".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Report, EvidenceType::Screenshot], references: vec!["OWASP Testing Guide".to_string()] },
+            CertificationRequirement { requirement_id: "PT-03".to_string(), title: "Wireless Penetration Test".to_string(), description: "WiFi security assessment".to_string(), category: "Wireless".to_string(), mandatory: false, evidence_types: vec![EvidenceType::Report, EvidenceType::Pcap], references: vec![] },
+            CertificationRequirement { requirement_id: "PT-04".to_string(), title: "Social Engineering Assessment".to_string(), description: "Phishing and physical security testing".to_string(), category: "Human".to_string(), mandatory: false, evidence_types: vec![EvidenceType::Report], references: vec![] },
+        ]);
+
+        // Code audit requirements
+        requirements.insert(CertificationType::CodeAudit, vec![
+            CertificationRequirement { requirement_id: "CA-01".to_string(), title: "Static Analysis".to_string(), description: "SAST scan with zero critical findings".to_string(), category: "Static".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Scan, EvidenceType::Report], references: vec!["OWASP Code Review".to_string()] },
+            CertificationRequirement { requirement_id: "CA-02".to_string(), title: "Dependency Scanning".to_string(), description: "SCA with no known vulnerabilities in production".to_string(), category: "Dependencies".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Scan, EvidenceType::Report], references: vec!["NVD".to_string()] },
+            CertificationRequirement { requirement_id: "CA-03".to_string(), title: "Secret Scanning".to_string(), description: "No hardcoded secrets in codebase".to_string(), category: "Secrets".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Scan], references: vec![] },
+            CertificationRequirement { requirement_id: "CA-04".to_string(), title: "License Compliance".to_string(), description: "All dependencies have compatible licenses".to_string(), category: "Legal".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Report], references: vec!["SPDX".to_string()] },
+        ]);
+
+        // FIPS 140-3 requirements
+        requirements.insert(CertificationType::Fips140_3, vec![
+            CertificationRequirement { requirement_id: "FIPS-01".to_string(), title: "Approved Algorithms Only".to_string(), description: "Only FIPS-approved cryptographic algorithms used".to_string(), category: "Crypto".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Code, EvidenceType::TestResult], references: vec!["FIPS 140-3 IG".to_string()] },
+            CertificationRequirement { requirement_id: "FIPS-02".to_string(), title: "Key Management".to_string(), description: "FIPS-compliant key generation, storage, and destruction".to_string(), category: "KeyMgmt".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Document, EvidenceType::TestResult], references: vec![] },
+            CertificationRequirement { requirement_id: "FIPS-03".to_string(), title: "Self-Tests".to_string(), description: "Power-up and conditional self-tests implemented".to_string(), category: "SelfTest".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Code, EvidenceType::TestResult], references: vec![] },
+            CertificationRequirement { requirement_id: "FIPS-04".to_string(), title: "Entropy Source".to_string(), description: "Approved entropy source for random number generation".to_string(), category: "RNG".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Document, EvidenceType::TestResult], references: vec!["SP 800-90B".to_string()] },
+        ]);
+
+        // Common Criteria requirements
+        requirements.insert(CertificationType::CommonCriteria, vec![
+            CertificationRequirement { requirement_id: "CC-01".to_string(), title: "Security Target".to_string(), description: "Security Target (ST) document completed".to_string(), category: "Documentation".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Document], references: vec!["CC Part 1".to_string()] },
+            CertificationRequirement { requirement_id: "CC-02".to_string(), title: "Functional Requirements".to_string(), description: "Security Functional Requirements (SFRs) defined".to_string(), category: "Requirements".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Document], references: vec!["CC Part 2".to_string()] },
+            CertificationRequirement { requirement_id: "CC-03".to_string(), title: "Assurance Requirements".to_string(), description: "Security Assurance Requirements (SARs) defined".to_string(), category: "Assurance".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Document], references: vec!["CC Part 3".to_string()] },
+            CertificationRequirement { requirement_id: "CC-04".to_string(), title: "Development Evidence".to_string(), description: "Design, implementation, and test evidence".to_string(), category: "Development".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Document, EvidenceType::Code, EvidenceType::TestResult], references: vec![] },
+        ]);
+
+        // SOC 2 Type II requirements
+        requirements.insert(CertificationType::Soc2Type2, vec![
+            CertificationRequirement { requirement_id: "SOC2-01".to_string(), title: "Security Principle".to_string(), description: "System protected against unauthorized access".to_string(), category: "Security".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Policy, EvidenceType::Procedure, EvidenceType::TestResult], references: vec!["AICPA TSP".to_string()] },
+            CertificationRequirement { requirement_id: "SOC2-02".to_string(), title: "Availability Principle".to_string(), description: "System available for operation and use".to_string(), category: "Availability".to_string(), mandatory: false, evidence_types: vec![EvidenceType::Document, EvidenceType::TestResult], references: vec![] },
+            CertificationRequirement { requirement_id: "SOC2-03".to_string(), title: "Processing Integrity".to_string(), description: "System processing complete, valid, accurate, timely, authorized".to_string(), category: "Integrity".to_string(), mandatory: false, evidence_types: vec![EvidenceType::Document, EvidenceType::TestResult], references: vec![] },
+            CertificationRequirement { requirement_id: "SOC2-04".to_string(), title: "Confidentiality Principle".to_string(), description: "Confidential information protected".to_string(), category: "Confidentiality".to_string(), mandatory: false, evidence_types: vec![EvidenceType::Policy, EvidenceType::Procedure], references: vec![] },
+            CertificationRequirement { requirement_id: "SOC2-05".to_string(), title: "Privacy Principle".to_string(), description: "Personal information collected, used, retained, disclosed, disposed".to_string(), category: "Privacy".to_string(), mandatory: false, evidence_types: vec![EvidenceType::Policy, EvidenceType::Procedure], references: vec![] },
+        ]);
+
+        // Supply Chain requirements
+        requirements.insert(CertificationType::SupplyChain, vec![
+            CertificationRequirement { requirement_id: "SC-01".to_string(), title: "SLSA Level 3".to_string(), description: "Supply chain Levels for Software Artifacts Level 3".to_string(), category: "SLSA".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Document, EvidenceType::Report], references: vec!["SLSA Spec".to_string()] },
+            CertificationRequirement { requirement_id: "SC-02".to_string(), title: "SBOM Generation".to_string(), description: "Software Bill of Materials for all releases".to_string(), category: "SBOM".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Report], references: vec!["NTIA SBOM".to_string()] },
+            CertificationRequirement { requirement_id: "SC-03".to_string(), title: "Provenance".to_string(), description: "Build provenance attestations".to_string(), category: "Provenance".to_string(), mandatory: true, evidence_types: vec![EvidenceType::Attestation], references: vec!["in-toto".to_string()] },
+            CertificationRequirement { requirement_id: "SC-04".to_string(), title: "Dependency Verification".to_string(), description: "Verified dependency integrity and authenticity".to_string(), category: "Verification".to_string(), mandatory: true, evidence_types: vec![EvidenceType::TestResult], references: vec!["Sigstore".to_string()] },
+        ]);
+    }
+
+    pub fn create_project(&self, name: String, cert_type: CertificationType, version: String, scope: String) -> Uuid {
+        let project_id = Uuid::new_v4();
+        let project = CertificationProject {
+            project_id, name, certification_type: cert_type, version, scope,
+            status: CertificationStatus::NotStarted, start_date: Utc::now(),
+            target_date: None, completion_date: None, auditor: None,
+            evidence: Vec::new(), findings: Vec::new(), metadata: HashMap::new(),
+        };
+        self.projects.insert(project_id, project);
+        project_id
+    }
+
+    pub fn add_evidence(&self, project_id: Uuid, evidence: CertificationEvidence) -> Result<()> {
+        if let Some(mut project) = self.projects.get_mut(&project_id) {
+            project.evidence.push(evidence.evidence_id);
+            self.evidence_store.insert(evidence.evidence_id, evidence);
+            Ok(())
+        } else { Err(anyhow::anyhow!("Project not found")) }
+    }
+
+    pub fn add_finding(&self, project_id: Uuid, finding: CertificationFinding) -> Result<()> {
+        if let Some(mut project) = self.projects.get_mut(&project_id) {
+            project.findings.push(finding);
+            Ok(())
+        } else { Err(anyhow::anyhow!("Project not found")) }
+    }
+
+    pub fn get_requirements(&self, cert_type: CertificationType) -> Vec<CertificationRequirement> {
+        self.requirements.get(&cert_type).map(|r| r.clone()).unwrap_or_default()
+    }
+
+    pub fn get_project(&self, project_id: &Uuid) -> Option<CertificationProject> {
+        self.projects.get(project_id).map(|p| p.clone())
+    }
+
+    pub fn get_evidence(&self, evidence_id: &Uuid) -> Option<CertificationEvidence> {
+        self.evidence_store.get(evidence_id).map(|e| e.clone())
+    }
+
+    pub fn generate_report(&self, project_id: &Uuid) -> Result<CertificationReport> {
+        let project = self.get_project(project_id).ok_or_else(|| anyhow::anyhow!("Project not found"))?;
+        let requirements = self.get_requirements(project.certification_type);
+
+        let mut requirement_status = Vec::new();
+        for req in &requirements {
+            let has_evidence = project.evidence.iter().any(|eid| {
+                self.evidence_store.get(eid).map(|e| e.requirement_id == req.requirement_id).unwrap_or(false)
+            });
+            let findings: Vec<_> = project.findings.iter().filter(|f| f.requirement_id == req.requirement_id).collect();
+
+            requirement_status.push(RequirementStatus {
+                requirement_id: req.requirement_id.clone(),
+                title: req.title.clone(),
+                satisfied: has_evidence && findings.iter().all(|f| f.status == FindingStatus::Resolved),
+                evidence_count: project.evidence.iter().filter(|eid| {
+                    self.evidence_store.get(eid).map(|e| e.requirement_id == req.requirement_id).unwrap_or(false)
+                }).count(),
+                open_findings: findings.iter().filter(|f| f.status == FindingStatus::Open).count(),
+            });
+        }
+
+        let all_satisfied = requirement_status.iter().all(|r| r.satisfied);
+        let overall_status = if all_satisfied { CertificationStatus::Certified } else { project.status };
+        let satisfied_count = requirement_status.iter().filter(|r| r.satisfied).count();
+
+        Ok(CertificationReport {
+            project_id: *project_id, project_name: project.name, certification_type: project.certification_type,
+            version: project.version, generated_at: Utc::now(), overall_status,
+            requirement_status, total_requirements: requirements.len(),
+            satisfied_requirements: satisfied_count,
+            total_findings: project.findings.len(),
+            open_findings: project.findings.iter().filter(|f| f.status == FindingStatus::Open).count(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequirementStatus {
+    pub requirement_id: String, pub title: String, pub satisfied: bool,
+    pub evidence_count: usize, pub open_findings: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertificationReport {
+    pub project_id: Uuid, pub project_name: String, pub certification_type: CertificationType,
+    pub version: String, pub generated_at: DateTime<Utc>, pub overall_status: CertificationStatus,
+    pub requirement_status: Vec<RequirementStatus>, pub total_requirements: usize,
+    pub satisfied_requirements: usize, pub total_findings: usize, pub open_findings: usize,
+}
+
+#[cfg(test)] mod tests { use super::*; #[test] fn test_cert_manager_creation() { let mgr = CertificationManager::new(); assert_eq!(mgr.requirements.len(), 6); let reqs = mgr.get_requirements(CertificationType::PenetrationTest); assert_eq!(reqs.len(), 4); } }

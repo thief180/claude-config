@@ -1,0 +1,507 @@
+"""
+CV Tailor - generates tailored CV versions for specific job applications.
+"""
+import os
+import json
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass
+
+from core.matching.engine import MatchingEngine, MatchResult
+
+
+@dataclass
+class TailoredCV:
+    """Tailored CV output."""
+    version: str
+    job_id: str
+    content: str
+    pdf_path: str = ""
+    ats_score: float = 0.0
+    highlighted_skills: list[str] = None
+    reordered_sections: list[str] = None
+
+    def __post_init__(self):
+        if self.highlighted_skills is None:
+            self.highlighted_skills = []
+        if self.reordered_sections is None:
+            self.reordered_sections = []
+
+
+class CVTailor:
+    """Generate tailored CV versions for specific jobs."""
+
+    STRATEGIES = {
+        'v1_technical': {
+            'name': 'Technical Focus',
+            'description': 'Emphasizes technical skills, tools, and hard competencies',
+            'section_order': ['skills', 'experience', 'projects', 'education', 'certifications'],
+            'skill_priority': 'technical',
+            'bullet_style': 'technical'
+        },
+        'v2_impact': {
+            'name': 'Impact Focus',
+            'description': 'Emphasizes achievements, metrics, and business impact',
+            'section_order': ['experience', 'projects', 'skills', 'education', 'certifications'],
+            'skill_priority': 'impact',
+            'bullet_style': 'achievement'
+        },
+        'v3_hybrid': {
+            'name': 'Balanced Hybrid',
+            'description': 'Balanced technical skills with achievements',
+            'section_order': ['summary', 'skills', 'experience', 'projects', 'education', 'certifications'],
+            'skill_priority': 'balanced',
+            'bullet_style': 'hybrid'
+        }
+    }
+
+    def __init__(self, cv_path: str):
+        self.cv_path = cv_path
+        self.base_cv = self._load_base_cv()
+        self.matching_engine = None
+
+    def _load_base_cv(self) -> dict:
+        """Load base CV data."""
+        from core.cv.parser import CVParser
+        parser = CVParser()
+        return parser.parse(self.cv_path)
+
+    def generate(self, job, strategy: str = 'v1_technical', output_path: str = None) -> TailoredCV:
+        """Generate tailored CV for a job using specified strategy."""
+        if strategy not in self.STRATEGIES:
+            strategy = 'v1_technical'
+
+        config = self.STRATEGIES[strategy]
+
+        # Get match analysis if available
+        match_result = None
+        if hasattr(job, 'raw_data') and job.raw_data.get('match_breakdown'):
+            match_result = MatchResult(
+                overall_score=job.match_score,
+                breakdown=job.raw_data['match_breakdown'],
+                matched_skills=job.raw_data.get('matched_skills', []),
+                missing_skills=job.raw_data.get('missing_skills', [])
+            )
+        elif self.matching_engine:
+            match_result = self.matching_engine.calculate_match(job)
+
+        # Generate tailored content
+        content = self._build_tailored_cv(job, config, match_result)
+
+        # Generate PDF if output path provided
+        pdf_path = ""
+        if output_path:
+            pdf_path = self._generate_pdf(content, output_path)
+
+        return TailoredCV(
+            version=strategy,
+            job_id=job.job_id,
+            content=content,
+            pdf_path=pdf_path,
+            highlighted_skills=match_result.matched_skills if match_result else [],
+            reordered_sections=config['section_order']
+        )
+
+    def _build_tailored_cv(self, job, config: dict, match_result: MatchResult = None) -> str:
+        """Build tailored CV content as markdown."""
+        lines = []
+
+        # Header
+        personal = self.base_cv.get('personal_info', {})
+        lines.append(f"# {personal.get('name', 'Candidate')}")
+
+        contact_parts = []
+        if personal.get('email'):
+            contact_parts.append(personal['email'])
+        if personal.get('phone'):
+            contact_parts.append(personal['phone'])
+        if personal.get('linkedin'):
+            contact_parts.append(f"LinkedIn: {personal['linkedin']}")
+        if personal.get('github'):
+            contact_parts.append(f"GitHub: {personal['github']}")
+
+        if contact_parts:
+            lines.append(" | ".join(contact_parts))
+
+        lines.append("")
+
+        # Summary - tailored to job
+        summary = self._generate_tailored_summary(job, match_result)
+        if summary:
+            lines.append("## Professional Summary")
+            lines.append(summary)
+            lines.append("")
+
+        # Sections in configured order
+        for section in config['section_order']:
+            if section == 'skills':
+                lines.append(self._generate_skills_section(job, config, match_result))
+            elif section == 'experience':
+                lines.append(self._generate_experience_section(job, config, match_result))
+            elif section == 'projects':
+                lines.append(self._generate_projects_section(job, config))
+            elif section == 'education':
+                lines.append(self._generate_education_section())
+            elif section == 'certifications':
+                lines.append(self._generate_certifications_section())
+            elif section == 'summary':
+                # Already handled above
+                pass
+            lines.append("")
+
+        return "\n".join(lines)
+
+    def _generate_tailored_summary(self, job, match_result: MatchResult = None) -> str:
+        """Generate tailored professional summary."""
+        base_summary = self.base_cv.get('summary', '')
+
+        # Extract key job requirements
+        job_keywords = []
+        if match_result:
+            job_keywords = match_result.matched_keywords[:5]
+
+        # Build summary
+        parts = []
+
+        # Start with base summary if available
+        if base_summary:
+            parts.append(base_summary)
+
+        # Add job-specific hook
+        if job_keywords:
+            top_skills = ", ".join(job_keywords[:3])
+            parts.append(f"Experienced in {top_skills}, seeking to contribute to {job.company}'s {job.title} role.")
+
+        # Add years experience
+        cv_years = self._calculate_total_experience()
+        if cv_years > 0:
+            parts.append(f"{cv_years}+ years of experience in software development and engineering.")
+
+        return " ".join(parts)
+
+    def _calculate_total_experience(self) -> int:
+        """Calculate total years of experience."""
+        total = 0
+        for exp in self.base_cv.get('experience', []):
+            if exp.get('start_date') and exp.get('end_date'):
+                try:
+                    start = int(exp['start_date'][:4])
+                    end_str = exp['end_date'].lower()
+                    if 'present' in end_str or 'actualidad' in end_str:
+                        end = 2025
+                    else:
+                        end = int(end_str[:4])
+                    total += max(0, end - start)
+                except:
+                    pass
+        return total
+
+    def _generate_skills_section(self, job, config: dict, match_result: MatchResult = None) -> str:
+        """Generate tailored skills section."""
+        lines = ["## Technical Skills"]
+
+        all_skills = self.base_cv.get('skills', [])
+
+        # Categorize skills
+        categories = {
+            'Languages': [],
+            'Frameworks': [],
+            'Databases': [],
+            'Cloud & DevOps': [],
+            'Tools': [],
+            'Data & ML': [],
+            'Other': []
+        }
+
+        skill_categories = {
+            'python': 'Languages', 'javascript': 'Languages', 'typescript': 'Languages',
+            'java': 'Languages', 'c++': 'Languages', 'c#': 'Languages', 'go': 'Languages',
+            'rust': 'Languages', 'ruby': 'Languages', 'php': 'Languages', 'swift': 'Languages',
+            'kotlin': 'Languages', 'scala': 'Languages', 'r': 'Languages', 'sql': 'Languages',
+            'react': 'Frameworks', 'vue': 'Frameworks', 'angular': 'Frameworks',
+            'next.js': 'Frameworks', 'nuxt': 'Frameworks', 'django': 'Frameworks',
+            'flask': 'Frameworks', 'fastapi': 'Frameworks', 'spring': 'Frameworks',
+            'express': 'Frameworks', 'nest.js': 'Frameworks', 'rails': 'Frameworks',
+            'laravel': 'Frameworks', '.net': 'Frameworks', 'node.js': 'Frameworks',
+            'postgresql': 'Databases', 'mysql': 'Databases', 'mongodb': 'Databases',
+            'redis': 'Databases', 'elasticsearch': 'Databases', 'sqlite': 'Databases',
+            'dynamodb': 'Databases', 'cassandra': 'Databases',
+            'aws': 'Cloud & DevOps', 'azure': 'Cloud & DevOps', 'gcp': 'Cloud & DevOps',
+            'docker': 'Cloud & DevOps', 'kubernetes': 'Cloud & DevOps',
+            'terraform': 'Cloud & DevOps', 'ansible': 'Cloud & DevOps',
+            'jenkins': 'Cloud & DevOps', 'gitlab ci': 'Cloud & DevOps',
+            'github actions': 'Cloud & DevOps', 'circleci': 'Cloud & DevOps',
+            'helm': 'Cloud & DevOps', 'prometheus': 'Cloud & DevOps',
+            'grafana': 'Cloud & DevOps', 'linux': 'Cloud & DevOps',
+            'bash': 'Cloud & DevOps', 'ci/cd': 'Cloud & DevOps',
+            'pandas': 'Data & ML', 'numpy': 'Data & ML', 'scikit-learn': 'Data & ML',
+            'tensorflow': 'Data & ML', 'pytorch': 'Data & ML', 'keras': 'Data & ML',
+            'spark': 'Data & ML', 'hadoop': 'Data & ML', 'kafka': 'Data & ML',
+            'airflow': 'Data & ML', 'dbt': 'Data & ML', 'tableau': 'Data & ML',
+            'power bi': 'Data & ML',
+            'git': 'Tools', 'jira': 'Tools', 'confluence': 'Tools',
+            'figma': 'Tools', 'sketch': 'Tools'
+        }
+
+        # Prioritize matched skills
+        matched_skills = set(match_result.matched_skills) if match_result else set()
+
+        # Sort skills: matched first, then by category priority
+        def skill_sort_key(skill):
+            skill_lower = skill.lower()
+            if skill_lower in matched_skills:
+                return (0, skill)
+            cat = skill_categories.get(skill_lower, 'Other')
+            cat_order = {'Languages': 1, 'Frameworks': 2, 'Databases': 3, 'Cloud & DevOps': 4, 'Data & ML': 5, 'Tools': 6, 'Other': 7}
+            return (cat_order.get(cat, 7), skill)
+
+        sorted_skills = sorted(all_skills, key=skill_sort_key)
+
+        # Group by category
+        for skill in sorted_skills:
+            cat = skill_categories.get(skill.lower(), 'Other')
+            categories[cat].append(skill)
+
+        # Output
+        for cat, skills in categories.items():
+            if skills:
+                # Mark matched skills
+                display_skills = []
+                for s in skills:
+                    if s.lower() in matched_skills:
+                        display_skills.append(f"**{s}**")
+                    else:
+                        display_skills.append(s)
+                lines.append(f"**{cat}**: {', '.join(display_skills)}")
+
+        return "\n".join(lines)
+
+    def _generate_experience_section(self, job, config: dict, match_result: MatchResult = None) -> str:
+        """Generate tailored experience section."""
+        lines = ["## Professional Experience"]
+
+        experiences = self.base_cv.get('experience', [])
+
+        # Sort by relevance if match_result available
+        if match_result:
+            matched_skills = set(match_result.matched_skills)
+            matched_keywords = set(match_result.matched_keywords)
+
+            def relevance_score(exp):
+                score = 0
+                exp_text = f"{exp.get('role', '')} {exp.get('company', '')} {exp.get('description', '')}".lower()
+                for skill in matched_skills:
+                    if skill.lower() in exp_text:
+                        score += 2
+                for kw in matched_keywords:
+                    if kw.lower() in exp_text:
+                        score += 1
+                return -score  # Negative for descending sort
+
+            experiences = sorted(experiences, key=relevance_score)
+
+        for exp in experiences:
+            role = exp.get('role', 'Software Engineer')
+            company = exp.get('company', '')
+            start = exp.get('start_date', '')
+            end = exp.get('end_date', '')
+
+            date_str = ""
+            if start or end:
+                start_fmt = start[:7] if start else ""
+                end_fmt = end[:7] if end and 'present' not in end.lower() and 'actualidad' not in end.lower() else "Present"
+                date_str = f" ({start_fmt} – {end_fmt})"
+
+            lines.append(f"### {role} at {company}{date_str}")
+
+            description = exp.get('description', '')
+            if description:
+                # Generate bullets based on strategy
+                bullets = self._generate_experience_bullets(description, config['bullet_style'], match_result)
+                for bullet in bullets:
+                    lines.append(f"- {bullet}")
+
+            lines.append("")
+
+        return "\n".join(lines)
+
+    def _generate_experience_bullets(self, description: str, style: str, match_result: MatchResult = None) -> list[str]:
+        """Generate tailored experience bullets."""
+        # Split description into sentences/bullets
+        sentences = re.split(r'[.•]\s+', description)
+        sentences = [s.strip() for s in sentences if len(s.strip()) > 10]
+
+        bullets = []
+        matched_skills = set(match_result.matched_skills) if match_result else set()
+        matched_keywords = set(match_result.matched_keywords) if match_result else set()
+
+        for sentence in sentences[:5]:  # Max 5 bullets per role
+            # Enhance based on style
+            if style == 'technical':
+                bullet = self._enhance_technical(sentence, matched_skills)
+            elif style == 'achievement':
+                bullet = self._enhance_achievement(sentence)
+            else:  # hybrid
+                bullet = self._enhance_hybrid(sentence, matched_skills, matched_keywords)
+
+            bullets.append(bullet)
+
+        return bullets
+
+    def _enhance_technical(self, sentence: str, matched_skills: set) -> str:
+        """Enhance bullet for technical focus."""
+        # Bold matched skills in sentence
+        for skill in matched_skills:
+            pattern = re.compile(re.escape(skill), re.IGNORECASE)
+            sentence = pattern.sub(f"**{skill}**", sentence)
+        return sentence
+
+    def _enhance_achievement(self, sentence: str) -> str:
+        """Enhance bullet for achievement focus."""
+        # Add metrics language if missing
+        if not any(kw in sentence.lower() for kw in ['%', 'percent', 'increased', 'decreased', 'improved', 'reduced', 'saved', 'delivered', 'built', 'created', 'developed', 'designed', 'implemented', 'optimized']):
+            sentence = f"Delivered {sentence.lower()}"
+        return sentence
+
+    def _enhance_hybrid(self, sentence: str, matched_skills: set, matched_keywords: set) -> str:
+        """Enhance bullet for hybrid style."""
+        sentence = self._enhance_technical(sentence, matched_skills)
+        sentence = self._enhance_achievement(sentence)
+        return sentence
+
+    def _generate_projects_section(self, job, config: dict) -> str:
+        """Generate projects section."""
+        lines = ["## Key Projects"]
+
+        projects = self.base_cv.get('projects', [])
+
+        # Filter/sort by relevance to job
+        job_text = f"{job.title} {job.description} {' '.join(job.requirements)}".lower()
+
+        def project_relevance(proj):
+            score = 0
+            proj_text = f"{proj.get('name', '')} {proj.get('description', '')}".lower()
+            for word in job_text.split():
+                if len(word) > 3 and word in proj_text:
+                    score += 1
+            return -score
+
+        projects = sorted(projects, key=project_relevance)[:4]
+
+        for proj in projects:
+            name = proj.get('name', 'Project')
+            desc = proj.get('description', '')
+            lines.append(f"### {name}")
+            if desc:
+                lines.append(desc[:300])
+            lines.append("")
+
+        return "\n".join(lines)
+
+    def _generate_education_section(self) -> str:
+        """Generate education section."""
+        lines = ["## Education"]
+
+        education = self.base_cv.get('education', [])
+
+        for edu in education:
+            inst = edu.get('institution', '')
+            degree = edu.get('degree', '')
+            details = edu.get('details', [])
+
+            if inst or degree:
+                line = f"**{degree}** — {inst}" if degree and inst else (degree or inst)
+                lines.append(f"- {line}")
+
+            for detail in details:
+                lines.append(f"  - {detail}")
+
+        return "\n".join(lines)
+
+    def _generate_certifications_section(self) -> str:
+        """Generate certifications section."""
+        lines = ["## Certifications"]
+
+        certs = self.base_cv.get('certifications', [])
+
+        for cert in certs:
+            name = cert.get('name', '')
+            if name:
+                lines.append(f"- {name}")
+
+        if not certs:
+            lines.append("- None listed")
+
+        return "\n".join(lines)
+
+    def _generate_pdf(self, content: str, output_path: str) -> str:
+        """Generate PDF from markdown content."""
+        try:
+            import markdown
+            from weasyprint import HTML, CSS
+
+            # Convert markdown to HTML
+            html_content = markdown.markdown(content, extensions=['tables', 'fenced_code'])
+
+            # Add styling
+            styled_html = f"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta charset="utf-8">
+                <style>
+                    body {{ font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 40px 20px; color: #333; }}
+                    h1 {{ color: #1a1a2e; font-size: 28px; margin-bottom: 4px; }}
+                    h2 {{ color: #16213e; font-size: 20px; margin-top: 30px; margin-bottom: 12px; border-bottom: 2px solid #e94560; padding-bottom: 4px; }}
+                    h3 {{ color: #0f3460; font-size: 16px; margin-top: 20px; margin-bottom: 8px; }}
+                    strong {{ color: #e94560; }}
+                    ul {{ padding-left: 20px; }}
+                    li {{ margin-bottom: 6px; }}
+                    p {{ margin-bottom: 12px; }}
+                    hr {{ border: none; border-top: 1px solid #eee; margin: 20px 0; }}
+                </style>
+            </head>
+            <body>{html_content}</body>
+            </html>
+            """
+
+            # Generate PDF
+            HTML(string=styled_html).write_pdf(output_path)
+            return output_path
+
+        except ImportError:
+            # Fallback: save as markdown
+            md_path = output_path.replace('.pdf', '.md')
+            with open(md_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+            return md_path
+        except Exception as e:
+            print(f"  PDF generation failed: {e}")
+            md_path = output_path.replace('.pdf', '.md')
+            with open(md_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+            return md_path
+
+
+import re
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 2:
+        cv_path = sys.argv[1]
+        job_path = sys.argv[2]
+
+        tailor = CVTailor(cv_path)
+
+        # Load job
+        with open(job_path) as f:
+            job_data = json.load(f)
+
+        from core.models import Job
+        job = Job.from_dict(job_data)
+
+        # Generate all versions
+        for version in ['v1_technical', 'v2_impact', 'v3_hybrid']:
+            output = f"cv_{job.job_id}_{version}.pdf"
+            result = tailor.generate(job, version, output)
+            print(f"Generated {version}: {result.pdf_path}")

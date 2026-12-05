@@ -1,0 +1,345 @@
+//! Main detection engine coordinating all detection methods
+
+use anyhow::Result;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+use tracing::{debug, info, warn};
+
+use crate::sigma::SigmaCompiler;
+use crate::dsl::DslExecutor;
+use crate::wasm::WasmRuntime;
+use crate::types::*;
+
+/// Main detection engine
+pub struct DetectionEngine {
+    config: DetectionConfig,
+    sigma_compiler: Option<SigmaCompiler>,
+    dsl_executor: Option<DslExecutor>,
+    wasm_runtime: Option<WasmRuntime>,
+    rules: Arc<RwLock<RuleSet>>,
+    stats: Arc<RwLock<DetectionStats>>,
+    rate_limiter: RateLimiter,
+}
+
+impl DetectionEngine {
+    /// Create a new detection engine
+    pub async fn new(config: DetectionConfig) -> Result<Self> {
+        info!("Creating detection engine");
+
+        let sigma_compiler = if config.sigma.enabled {
+            Some(SigmaCompiler::new(config.sigma.clone()))
+        } else {
+            None
+        };
+
+        let dsl_executor = if config.dsl.enabled {
+            Some(DslExecutor::new(config.dsl.clone()))
+        } else {
+            None
+        };
+
+        let wasm_runtime = if config.wasm.enabled {
+            Some(WasmRuntime::new(config.wasm.clone())?)
+        } else {
+            None
+        };
+
+        let mut engine = Self {
+            config,
+            sigma_compiler,
+            dsl_executor,
+            wasm_runtime,
+            rules: Arc::new(RwLock::new(RuleSet::default())),
+            stats: Arc::new(RwLock::new(DetectionStats::new())),
+            rate_limiter: RateLimiter::new(1000, 5000),
+        };
+
+        // Initial rule load
+        engine.reload().await?;
+
+        Ok(engine)
+    }
+
+    /// Reload all rules
+    pub async fn reload(&mut self) -> Result<()> {
+        info!("Reloading detection rules");
+        let start = Instant::now();
+        let mut new_rules = RuleSet::default();
+        new_rules.version = self.rules.read().unwrap().version + 1;
+        new_rules.loaded_at = SystemTime::now();
+
+        // Load Sigma rules
+        if let Some(ref mut compiler) = self.sigma_compiler {
+            match compiler.compile_all().await {
+                Ok(rules) => {
+                    info!("Loaded {} Sigma rules", rules.len());
+                    new_rules.sigma_rules = rules;
+                }
+                Err(e) => {
+                    warn!("Failed to load Sigma rules: {}", e);
+                }
+            }
+        }
+
+        // Load DSL rules
+        if let Some(ref mut executor) = self.dsl_executor {
+            match executor.load_rules().await {
+                Ok(rules) => {
+                    info!("Loaded {} DSL rules", rules.len());
+                    new_rules.dsl_rules = rules;
+                }
+                Err(e) => {
+                    warn!("Failed to load DSL rules: {}", e);
+                }
+            }
+        }
+
+        // Load WASM plugins
+        if let Some(ref mut runtime) = self.wasm_runtime {
+            match runtime.load_plugins().await {
+                Ok(plugins) => {
+                    info!("Loaded {} WASM plugins", plugins.len());
+                    new_rules.wasm_plugins = plugins;
+                }
+                Err(e) => {
+                    warn!("Failed to load WASM plugins: {}", e);
+                }
+            }
+        }
+
+        *self.rules.write().unwrap() = new_rules;
+        info!("Rule reload completed in {:?}", start.elapsed());
+        Ok(())
+    }
+
+    /// Process a detection event
+    pub async fn process(&self, event: &DetectionEvent) -> Vec<DetectionEvent> {
+        let start = Instant::now();
+        let mut results = Vec::new();
+
+        // Rate limiting
+        if !self.rate_limiter.try_acquire() {
+            self.increment_errors();
+            return results;
+        }
+
+        let rules = self.rules.read().unwrap();
+
+        // Check severity threshold
+        if event.metadata.get("severity")
+            .and_then(|v| v.as_str())
+            .map(|s| Severity::from_str(s).unwrap_or(Severity::Info))
+            .unwrap_or(Severity::Info) < self.config.thresholds.min_severity {
+            return results;
+        }
+
+        // Process Sigma rules
+        if self.config.sigma.enabled {
+            for rule in &rules.sigma_rules {
+                if self.eval_sigma_rule(rule, event) {
+                    results.push(self.create_detection_result(event, rule, RuleType::Sigma));
+                    self.increment_sigma_matches();
+                }
+            }
+        }
+
+        // Process DSL rules
+        if self.config.dsl.enabled {
+            if let Some(ref executor) = self.dsl_executor {
+                let matches = executor.evaluate_all(event);
+                for (rule_id, actions) in matches {
+                    if let Some(rule) = rules.dsl_rules.iter().find(|r| r.id == rule_id) {
+                        results.push(self.create_detection_result(event, rule, RuleType::Dsl));
+                        self.increment_dsl_matches();
+                    }
+                }
+            }
+        }
+
+        // Process WASM plugins
+        if self.config.wasm.enabled {
+            if let Some(ref mut runtime) = self.wasm_runtime {
+                let alerts = runtime.process(event);
+                for alert in alerts {
+                    results.push(DetectionEvent {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        timestamp: SystemTime::now(),
+                        flow_key: event.flow_key.clone(),
+                        protocol: event.protocol,
+                        layer: event.layer,
+                        payload: Vec::new(),
+                        metadata: {
+                            let mut m = HashMap::new();
+                            m.insert("alert_message".to_string(), serde_json::Value::String(alert.message));
+                            m.insert("alert_severity".to_string(), serde_json::Value::String(format!("{:?}", alert.severity)));
+                            m
+                        },
+                    });
+                    self.increment_wasm_matches();
+                }
+            }
+        }
+
+        // Update stats
+        let latency = start.elapsed().as_micros() as f64;
+        self.update_stats(results.len() > 0, latency);
+
+        results
+    }
+
+    fn eval_sigma_rule(&self, rule: &CompiledSigmaRule, event: &DetectionEvent) -> bool {
+        match &rule.logic {
+            SigmaLogic::Simple(cond) => cond.evaluate(event),
+            SigmaLogic::And(conds) => conds.iter().all(|c| c.evaluate(event)),
+            SigmaLogic::Or(conds) => conds.iter().any(|c| c.evaluate(event)),
+            SigmaLogic::Not(cond) => !cond.evaluate(event),
+        }
+    }
+
+    fn create_detection_result(&self, event: &DetectionEvent, rule: &CompiledSigmaRule, rule_type: RuleType) -> DetectionEvent {
+        DetectionEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: SystemTime::now(),
+            flow_key: event.flow_key.clone(),
+            protocol: event.protocol,
+            layer: event.layer,
+            payload: Vec::new(),
+            metadata: {
+                let mut m = HashMap::new();
+                m.insert("rule_id".to_string(), serde_json::Value::String(rule.id.clone()));
+                m.insert("rule_title".to_string(), serde_json::Value::String(rule.title.clone()));
+                m.insert("rule_type".to_string(), serde_json::Value::String(format!("{:?}", rule_type)));
+                m.insert("severity".to_string(), serde_json::Value::String(format!("{:?}", rule.severity)));
+                m.insert("mitre_techniques".to_string(), serde_json::Value::Array(
+                    rule.mitre_techniques.iter()
+                        .map(|t| serde_json::Value::String(t.clone()))
+                        .collect()
+                ));
+                m
+            },
+        }
+    }
+
+    fn create_detection_result(&self, event: &DetectionEvent, rule: &CompiledDslRule, rule_type: RuleType) -> DetectionEvent {
+        DetectionEvent {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: SystemTime::now(),
+            flow_key: event.flow_key.clone(),
+            protocol: event.protocol,
+            layer: event.layer,
+            payload: Vec::new(),
+            metadata: {
+                let mut m = HashMap::new();
+                m.insert("rule_id".to_string(), serde_json::Value::String(rule.id.clone()));
+                m.insert("rule_name".to_string(), serde_json::Value::String(rule.name.clone()));
+                m.insert("rule_type".to_string(), serde_json::Value::String(format!("{:?}", rule_type)));
+                m.insert("severity".to_string(), serde_json::Value::String(format!("{:?}", rule.severity)));
+                m
+            },
+        }
+    }
+
+    fn increment_errors(&self) {
+        self.stats.write().unwrap().errors += 1;
+    }
+
+    fn increment_sigma_matches(&self) {
+        self.stats.write().unwrap().sigma_matches += 1;
+    }
+
+    fn increment_dsl_matches(&self) {
+        self.stats.write().unwrap().dsl_matches += 1;
+    }
+
+    fn increment_wasm_matches(&self) {
+        self.stats.write().unwrap().wasm_matches += 1;
+    }
+
+    fn update_stats(&self, alert_generated: bool, latency_us: f64) {
+        let mut stats = self.stats.write().unwrap();
+        stats.events_processed += 1;
+        if alert_generated {
+            stats.alerts_generated += 1;
+        }
+        // Exponential moving average for latency
+        stats.avg_latency_us = stats.avg_latency_us * 0.99 + latency_us * 0.01;
+    }
+
+    /// Get current rules
+    pub fn rules(&self) -> &RuleSet {
+        // This is a hack - in real code we'd return a reference properly
+        unsafe { &*self.rules.as_ptr() }
+    }
+
+    /// Get detection statistics
+    pub fn stats(&self) -> DetectionStats {
+        self.stats.read().unwrap().clone()
+    }
+
+    /// Reset statistics
+    pub fn reset_stats(&self) {
+        *self.stats.write().unwrap() = DetectionStats::new();
+    }
+}
+
+/// Simple token bucket rate limiter
+struct RateLimiter {
+    tokens: std::sync::Mutex<f64>,
+    max_tokens: f64,
+    refill_rate: f64, // tokens per second
+    last_refill: std::sync::Mutex<Instant>,
+}
+
+impl RateLimiter {
+    fn new(rate_limit: u32, burst_limit: u32) -> Self {
+        Self {
+            tokens: std::sync::Mutex::new(burst_limit as f64),
+            max_tokens: burst_limit as f64,
+            refill_rate: rate_limit as f64,
+            last_refill: std::sync::Mutex::new(Instant::now()),
+        }
+    }
+
+    fn try_acquire(&self) -> bool {
+        let mut tokens = self.tokens.lock().unwrap();
+        let mut last_refill = self.last_refill.lock().unwrap();
+        let now = Instant::now();
+        let elapsed = now.duration_since(*last_refill).as_secs_f64();
+
+        *tokens = (*tokens + elapsed * self.refill_rate).min(self.max_tokens);
+        *last_refill = now;
+
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Severity {
+    fn from_str(s: &str) -> Option<Self> {
+        match s.to_lowercase().as_str() {
+            "info" => Some(Severity::Info),
+            "low" => Some(Severity::Low),
+            "medium" => Some(Severity::Medium),
+            "high" => Some(Severity::High),
+            "critical" => Some(Severity::Critical),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_engine_creation() {
+        let config = DetectionConfig::default();
+        let engine = DetectionEngine::new(config).await;
+        assert!(engine.is_ok());
+    }
+}

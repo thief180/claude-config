@@ -1,0 +1,57 @@
+[package]
+name = "netsword-response"
+version = "0.1.0"
+edition = "2021"
+description = "Response engine with approval-gated disruptive actions"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/netsword/netsword"
+categories = ["security", "network", "response"]
+keywords = ["ids", "ips", "response", "block", "quarantine"]
+
+[features]
+default = ["nftables"]
+nftables = ["dep:nftables"]
+iptables = ["dep:iptables"]
+ebpf = ["dep:aya", "dep:aya-log"]
+wfp = []
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time", "macros", "fs"] }
+tracing = { workspace = true }
+dashmap = { workspace = true }
+parking_lot = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+pnet = { workspace = true }
+reqwest = { workspace = true }
+async-trait = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+# eBPF (Linux only)
+aya = { version = "0.16", optional = true }
+aya-log = { version = "0.4", optional = true }
+libbpf-rs = { version = "0.6", optional = true }
+
+# Firewall backends
+nftables = { workspace = true, optional = true, features = [] }
+iptables = { workspace = true, optional = true }
+
+# Telemetry
+netsword-telemetry = { path = "../telemetry" }
+prometheus = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+mockall = { workspace = true }
+
+# Linux-only dependencies for eBPF
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = { version = "0.16" }
+aya-log = { version = "0.4" }
+libbpf-rs = { version = "0.6" }

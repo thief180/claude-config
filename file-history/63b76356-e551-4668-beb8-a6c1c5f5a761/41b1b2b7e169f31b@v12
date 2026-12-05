@@ -1,0 +1,77 @@
+services:
+  # HTTPS Proxy for Hugging Face API (bypasses CloudFlare/WAF blocking Docker IPs)
+  # Uses bridge network with custom DNS configuration
+  hf-proxy:
+    build:
+      context: .
+      dockerfile: proxy/Dockerfile
+    container_name: claude-web-ui-hf-proxy
+    environment:
+      - PROXY_PORT=8080
+      - PROXY_TARGET_HOST=router.huggingface.co
+      - PROXY_TARGET_PORT=443
+      - LOG_LEVEL=info
+    restart: unless-stopped
+    # Expose port for internal network access
+    expose:
+      - "8080"
+    networks:
+      - claude-network
+    # Use external DNS only (127.0.0.11 is Docker internal DNS, may not resolve external domains well)
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: claude-web-ui-app
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - JWT_SECRET=${JWT_SECRET}
+      - HF_TOKEN=${HF_TOKEN}
+      - NVIDIA_NIM_API_KEY=${NVIDIA_NIM_API_KEY}
+      - RUNCOMFY_TOKEN=${RUNCOMFY_TOKEN}
+      # Proxy configuration for Hugging Face API - proxy runs on bridge network
+      - HF_PROXY_HOST=hf-proxy
+      - HF_PROXY_PORT=8080
+      - PORT=3000
+      - FCC_CLAUDE_CMD=claude
+      - CLAUDE_CONFIG_DIR=/home/node/.claude
+      - HOME=/home/node
+    volumes:
+      - ./data:/app/data
+      - ./public:/app/public
+      - claude-config:/home/node/.claude
+    restart: unless-stopped
+    dns:
+      - 127.0.0.11
+      - 8.8.8.8
+      - 1.1.1.1
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      hf-proxy:
+        condition: service_healthy
+    networks:
+      - claude-network
+
+networks:
+  claude-network:
+    driver: bridge
+
+volumes:
+  claude-config:

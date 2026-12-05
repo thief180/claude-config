@@ -1,0 +1,355 @@
+# Architecture Documentation
+
+## System Overview
+
+Perfume Marketing Automation is a modular, event-driven system for managing Instagram and Facebook content lifecycle for perfume brands. Built on Python 3.11+ with async/await throughout.
+
+## High-Level Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                            EXTERNAL SYSTEMS                                  │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  Meta APIs (IG Graph, FB Marketing)  │  Composio MCP  │  Claude CLI/API    │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           API GATEWAY / WEBHOOKS                             │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────────────────┐  │
+│  │ Instagram       │  │ Facebook        │  │ Webhook Processor           │  │
+│  │ Graph API Client│  │ Marketing API   │  │ (comments, mentions, DMs)   │  │
+│  └─────────────────┘  └─────────────────┘  └─────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                    ┌─────────────────┼─────────────────┐
+                    ▼                 ▼                 ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                            CORE SERVICES                                     │
+├───────────────────┬───────────────────┬───────────────────┬─────────────────┤
+│  Content          │  Scheduler        │  Analytics        │  Compliance     │
+│  Generation       │  & Publishing     │  & Attribution    │  & Audit        │
+│                   │                   │                   │                 │
+│ • Hook Generator  │ • Content Calendar│ • Performance     │ • Brand Safety  │
+│ • Caption Writer  │ • Auto Poster     │   Tracker         │ • Rate Limits   │
+│ • Hashtag Clusters│ • Cross-posting   │ • A/B Testing     │ • Content Val.  │
+│ • Visual Prompts  │ • Frequency Caps  │ • Attribution     │ • Evidence Log  │
+└───────────────────┴───────────────────┴───────────────────┴─────────────────┘
+                    │                 │                 │                 │
+                    └─────────────────┼─────────────────┘
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           DATA LAYER                                         │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌────────────────┐  │
+│  │ PostgreSQL   │  │ Redis        │  │ File Storage │  │ Evidence Chain │  │
+│  │ (Content,    │  │ (Rate limit, │  │ (Templates,  │  │ (Immutable     │  │
+│  │  Campaigns,  │  │  Cache,      │  │  Assets,     │  │  Audit Trail)  │  │
+│  │  Metrics)    │  │  Queues)     │  │  Exports)    │  │                │  │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └────────────────┘  │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Component Details
+
+### 1. Instagram Graph API Client (`instagram/client.py`)
+
+**Responsibilities:**
+- Async HTTP client with connection pooling
+- Automatic retry with exponential backoff
+- Circuit breaker pattern for fault tolerance
+- Request/response logging for audit
+- Media upload (images, videos, carousels)
+- Insights fetching
+
+**Key Classes:**
+- `InstagramGraphClient` - Main client
+- `MediaContainer` - Media upload abstraction
+- `PublishResult` - Publication response
+
+**Rate Limiting:**
+- Token bucket algorithm (Redis-backed)
+- Local fallback when Redis unavailable
+- Per-user, per-app limits enforced
+
+### 2. Authentication (`instagram/auth.py`)
+
+**OAuth 2.0 Flow:**
+```
+User → Meta Login → Authorization Code → Token Exchange → Long-lived Token
+                                                           ↓
+                                              Page Access Token → IG Business Account
+```
+
+**Token Management:**
+- Short-lived → Long-lived (60 days)
+- Automatic refresh before expiry
+- Secure storage (encrypted in DB)
+- Page/IG Business Account resolution
+
+### 3. Content Generation Pipeline
+
+**Fragrance Profiler** (`content/generators/fragrance_profiler.py`)
+- Curated database of 6 fragrances with full olfactory data
+- Seasonal/occasion mapping
+- Content angle generation
+- Layering suggestions
+
+**Hook Generator** (`content/generators/hook_generator.py`)
+- 10 viral hook formulas (curiosity_gap, sensory_promise, contrarian, etc.)
+- Format-specific optimization (Reel overlay, Feed first line, Story, Carousel)
+- A/B test variant generation
+
+**Caption Writer** (`content/generators/caption_writer.py`)
+- Jinja2 templates by pillar/format
+- Automatic hashtag selection
+- FTC disclosure injection
+- Character limit enforcement
+
+**Hashtag Clusters** (`content/generators/hashtag_clusters.py`)
+- Macro/Niche/Micro/Branded/Campaign clusters
+- Rotation engine to avoid repetition penalties
+- Banned/shadowbanned tag filtering
+- Performance tracking per tag
+
+**Visual Prompts** (`content/generators/visual_prompts.py`)
+- Family-specific color palettes & textures
+- Style modifiers (luxury_editorial, moody_atmospheric, etc.)
+- Reel storyboard generation (8-frame sequences)
+- Carousel slide layouts (5-slide narratives)
+- Midjourney/DALL-E optimized prompts
+
+### 4. Scheduler (`content/scheduler/`)
+
+**Content Calendar** (`content_calendar.py`)
+- Campaign-based planning (12-week rolling)
+- 4-3-2-1 content mix enforcement
+- Optimal time slot selection (engagement-scored)
+- Frequency caps per content type
+- Cross-posting IG→FB with delay
+
+**Auto Poster** (`auto_poster.py`)
+- Composio-ready publishing interface
+- Media upload → Container creation → Publication
+- Circuit breaker for API resilience
+- Compliance checks pre-publish
+- Background loop with configurable interval
+
+### 5. Analytics (`analytics/`)
+
+**Performance Tracker** (`performance_tracker.py`)
+- Insights API synchronization
+- Content-level metrics (reach, engagement, saves, shares)
+- Fragrance-level aggregation
+- Campaign performance reports
+- Weekly automated reports
+
+**A/B Testing** (`ab_testing.py`)
+- Statistical significance testing (z-test for proportions)
+- Sample size calculation
+- Sequential testing for continuous optimization
+- Hook, caption, visual, time, format variants
+
+**Attribution** (`attribution.py`)
+- Multi-touch attribution models
+  - First touch, Last touch, Linear, Time decay, Position-based, Data-driven
+- Customer journey reconstruction
+- Touchpoint recording from webhooks/insights
+- Revenue attribution by content/campaign/fragrance
+
+### 6. Compliance & Audit
+
+**Hooks (`.claude/hooks/`)**
+| Hook | Type | Purpose |
+|------|------|---------|
+| `validate_brand_safety.py` | PreToolUse (Blocking) | Medical claims, sexual content, FTC disclosure |
+| `validate_rate_limits.py` | PreToolUse (Blocking) | API quota enforcement |
+| `validate_content_compliance.py` | PreToolUse (Write/Edit) | JSON schema, content structure |
+| `log_content_evidence.py` | PostToolUse | Immutable audit trail |
+| `validate_compliance_output.py` | PostToolUse | Token/PII/violation scanning |
+
+**Evidence Chain (`evidence/`)**
+```
+evidence/
+├── raw/                    # API responses, LLM generations
+├── processed/              # Validated, enriched content
+├── screenshots/            # Published posts with EXIF
+└── chain_of_custody.log   # SHA-256 linked append-only log
+```
+
+## Data Flow
+
+### Content Creation Flow
+```
+1. Content Strategist creates Campaign
+         │
+         ▼
+2. Scheduler generates Posts per content mix
+         │
+         ▼
+3. For each Post:
+   ├─ Hook Generator creates hook
+   ├─ Caption Writer creates caption
+   ├─ Hashtag Clusters selects tags
+   ├─ Visual Prompts generates MJ/DALL-E prompt
+   └─ Compliance hooks validate
+         │
+         ▼
+4. Post saved to Calendar (DRAFT)
+         │
+         ▼
+5. Auto Poster publishes at scheduled time
+         │
+         ▼
+6. Webhooks capture engagement
+         │
+         ▼
+7. Performance Tracker syncs metrics
+         │
+         ▼
+8. Analytics generate insights
+```
+
+### Real-time Engagement Flow
+```
+User Interaction (comment, like, share, DM)
+         │
+         ▼
+Meta Webhook → Webhook Processor
+         │
+         ├─→ Record Touchpoint (Attribution)
+         ├─→ Queue Response (Engagement Manager)
+         ├─→ Update Metrics Cache (Redis)
+         └─→ Log to Evidence Chain
+```
+
+## Security Architecture
+
+### Authentication & Authorization
+- OAuth 2.0 with PKCE for Meta APIs
+- JWT for internal service communication
+- Role-based access (Platform Lead, DevOps, Content Strategist, Team)
+
+### Data Protection
+- Encryption at rest (PostgreSQL TDE, Redis TLS)
+- Encryption in transit (TLS 1.3 everywhere)
+- PII minimization (hashed user IDs in attribution)
+- Secrets management (Docker secrets, GitHub Secrets)
+
+### Compliance
+- FTC: Mandatory disclosure injection
+- GDPR: Consent tracking, right to deletion, data minimization
+- Meta: Community Standards, rate limit compliance
+- IFRA/EU: Ingredient compliance validation
+
+## Scalability Patterns
+
+### Horizontal Scaling
+- Stateless workers (content-worker, analytics-worker)
+- Redis for distributed rate limiting & caching
+- PostgreSQL read replicas for analytics queries
+- Nginx load balancing for webhook ingestion
+
+### Async Processing
+- All I/O operations async (aiohttp, asyncpg, redis.asyncio)
+- Background tasks via asyncio tasks
+- Webhook processing with queue buffering
+
+### Caching Strategy
+- L1: In-memory (TTL 60s) for hot data
+- L2: Redis (TTL 5m) for shared caches
+- L3: PostgreSQL materialized views for reports
+
+## Monitoring & Observability
+
+### Metrics (Prometheus)
+- Request latency, error rates, throughput
+- Rate limit utilization
+- Queue depths
+- Content generation performance
+- Publication success/failure rates
+
+### Logging (Structured JSON)
+- Correlation IDs for request tracing
+- Audit fields (user, action, resource, hash)
+- Log levels: DEBUG, INFO, WARNING, ERROR, CRITICAL
+
+### Alerting
+- P0: API quota exhausted, policy violation
+- P1: Hook failure, compliance gap
+- P2: Content quality below threshold
+- P3: Enhancement, optimization
+
+## Deployment Architecture
+
+### Development
+```
+docker-compose.yml
+├── redis (single)
+├── postgres (single)
+├── app (dev target, hot reload)
+├── content-worker
+├── analytics-worker
+└── ngrok (webhook tunneling)
+```
+
+### Production (Swarm/K8s)
+```
+docker-compose.prod.yml
+├── redis (HA, 2 replicas)
+├── postgres (primary + read replicas)
+├── app (3 replicas, gunicorn)
+├── content-worker (2 replicas)
+├── analytics-worker (1 replica)
+├── nginx (2 replicas, SSL termination)
+├── prometheus (90d retention)
+└── grafana (provisioned dashboards)
+```
+
+## Technology Stack
+
+| Layer | Technology | Version |
+|-------|------------|---------|
+| Runtime | Python | 3.11+ |
+| Async Framework | asyncio / aiohttp | Latest |
+| Database | PostgreSQL | 15+ |
+| Cache/Queue | Redis | 7+ |
+| ORM/Validation | Pydantic v2 + SQLAlchemy 2.0 | Latest |
+| Testing | pytest + pytest-asyncio | Latest |
+| Linting | ruff | Latest |
+| Type Checking | mypy --strict | Latest |
+| Containerization | Docker + Compose | Latest |
+| Orchestration | Docker Swarm / GKE | Latest |
+| Monitoring | Prometheus + Grafana | Latest |
+| CI/CD | GitHub Actions | Latest |
+
+## Extension Points
+
+### Adding New Content Types
+1. Add `ContentType` enum value
+2. Create template in `templates/captions/`
+3. Add visual prompt template in `templates/visual_prompts/`
+4. Update `ContentCalendar._frequency_caps`
+5. Add handling in `AutoPoster.publish_post()`
+
+### Adding New Hook Formulas
+1. Add to `HookFormula` enum
+2. Add templates in `HookGenerator._load_templates()`
+3. Update `_get_formulas_for_pillar()` mapping
+
+### Adding New Attribution Models
+1. Add to `AttributionModel` enum
+2. Implement in `AttributionEngine._apply_model()`
+
+### Adding New Platforms
+1. Create new API client in `instagram/` (or new package)
+2. Add platform to `Platform` enum
+3. Update `AutoPoster` for cross-posting
+4. Add webhook handler
+
+## Future Considerations
+
+- **Multi-brand support**: Namespace all data by brand_id
+- **Influencer marketplace**: Integration layer for creator collaborations
+- **AI-generated visuals**: Direct API integration with Midjourney/DALL-E
+- **Predictive scheduling**: ML model for optimal posting times
+- **Real-time bidding**: Programmatic ad buying integration

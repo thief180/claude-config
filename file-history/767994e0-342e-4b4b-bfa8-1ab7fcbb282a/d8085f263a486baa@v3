@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""
+fetch_opgg.py - OP.GG Data Fetcher
+
+Fetches historical stats, build trends, and matchup data from OP.GG.
+"""
+
+import argparse
+import hashlib
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+try:
+    import requests
+except ImportError:
+    print("ERROR: requests not installed. Run: pip install requests", file=sys.stderr)
+    sys.exit(1)
+
+
+class OPGGFetcher:
+    def __init__(self, cache_dir: Path | None = None):
+        self.base_url = "https://op.gg/api/v1.0"
+        self.cache_dir = cache_dir or Path("./cache/opgg")
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": "LoL-Coach/1.0 (Educational)"
+        })
+
+    def _cache_key(self, *parts: str) -> str:
+        """Generate cache key from parts."""
+        return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
+
+    def _get_cached(self, key: str, max_age_hours: int = 24) -> dict[str, Any] | None:
+        """Get cached data if fresh."""
+        cache_file = self.cache_dir / f"{key}.json"
+        if cache_file.exists():
+            mtime = datetime.fromtimestamp(cache_file.stat().st_mtime)
+            if datetime.now() - mtime < timedelta(hours=max_age_hours):
+                with open(cache_file) as f:
+                    return json.load(f)  # type: ignore[no-any-return]
+        return None
+
+    def _save_cache(self, key: str, data: dict[str, Any]) -> None:
+        """Save data to cache."""
+        cache_file = self.cache_dir / f"{key}.json"
+        with open(cache_file, "w") as f:
+            json.dump(data, f)
+
+    def fetch_summoner(self, summoner_name: str, region: str = "kr") -> dict[str, Any] | None:
+        """Fetch summoner basic info."""
+        key = self._cache_key("summoner", summoner_name.lower(), region.lower())
+        cached = self._get_cached(key, max_age_hours=168)  # 1 week
+        if cached:
+            return cached
+
+        # Note: OP.GG API requires specific endpoints
+        # This is a placeholder implementation
+        url = f"{self.base_url}/internal/bypass/summoners/{region}/{summoner_name}"
+        try:
+            resp = self.session.get(url, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                self._save_cache(key, data)
+                return data  # type: ignore[no-any-return]
+        except Exception as e:
+            print(f"Warning: Failed to fetch summoner: {e}", file=sys.stderr)
+        return None
+
+    def fetch_champion_stats(self, champion: str, role: str, patch: str = "14.23",
+                             tier: str = "diamond_plus", region: str = "kr") -> dict[str, Any] | None:
+        """Fetch champion statistics for a role."""
+        key = self._cache_key("champ_stats", champion.lower(), role.lower(), patch, tier, region)
+        cached = self._get_cached(key, max_age_hours=24)
+        if cached:
+            return cached
+
+        url = f"{self.base_url}/internal/bypass/champions/{champion}/stats"
+        params = {
+            "role": role.lower(),
+            "patch": patch,
+            "tier": tier,
+            "region": region
+        }
+        try:
+            resp = self.session.get(url, params=params, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                self._save_cache(key, data)
+                return data  # type: ignore[no-any-return]
+        except Exception as e:
+            print(f"Warning: Failed to fetch champion stats: {e}", file=sys.stderr)
+        return None
+
+    def fetch_build_paths(self, champion: str, role: str, patch: str = "14.23",
+                          region: str = "kr") -> dict[str, Any] | None:
+        """Fetch popular build paths for champion."""
+        key = self._cache_key("builds", champion.lower(), role.lower(), patch, region)
+        cached = self._get_cached(key, max_age_hours=24)
+        if cached:
+            return cached
+
+        url = f"{self.base_url}/internal/bypass/champions/{champion}/builds"
+        params = {"role": role.lower(), "patch": patch, "region": region}
+        try:
+            resp = self.session.get(url, params=params, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                self._save_cache(key, data)
+                return data  # type: ignore[no-any-return]
+        except Exception as e:
+            print(f"Warning: Failed to fetch builds: {e}", file=sys.stderr)
+        return None
+
+    def fetch_rune_pages(self, champion: str, role: str, patch: str = "14.23",
+                         region: str = "kr") -> dict[str, Any] | None:
+        """Fetch rune page statistics."""
+        key = self._cache_key("runes", champion.lower(), role.lower(), patch, region)
+        cached = self._get_cached(key, max_age_hours=24)
+        if cached:
+            return cached
+
+        url = f"{self.base_url}/internal/bypass/champions/{champion}/runes"
+        params = {"role": role.lower(), "patch": patch, "region": region}
+        try:
+            resp = self.session.get(url, params=params, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                self._save_cache(key, data)
+                return data  # type: ignore[no-any-return]
+        except Exception as e:
+            print(f"Warning: Failed to fetch runes: {e}", file=sys.stderr)
+        return None
+
+    def fetch_matchup_winrates(self, champion: str, role: str, enemy_champion: str,
+                                patch: str = "14.23", region: str = "kr") -> dict[str, Any] | None:
+        """Fetch matchup winrate data."""
+        key = self._cache_key("matchup", champion.lower(), enemy_champion.lower(), role.lower(), patch, region)
+        cached = self._get_cached(key, max_age_hours=168)  # 1 week
+        if cached:
+            return cached
+
+        url = f"{self.base_url}/internal/bypass/champions/{champion}/matchups"
+        params = {"role": role.lower(), "patch": patch, "region": region, "enemy": enemy_champion}
+        try:
+            resp = self.session.get(url, params=params, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                self._save_cache(key, data)
+                return data  # type: ignore[no-any-return]
+        except Exception as e:
+            print(f"Warning: Failed to fetch matchup: {e}", file=sys.stderr)
+        return None
+
+    def fetch_trends(self, champion: str, role: str, days: int = 30,
+                     patch: str = "14.23", region: str = "kr") -> dict[str, Any] | None:
+        """Fetch historical trends (CS/min, vision, damage share, KP%)."""
+        key = self._cache_key("trends", champion.lower(), role.lower(), patch, region, str(days))
+        cached = self._get_cached(key, max_age_hours=168)
+        if cached:
+            return cached
+
+        url = f"{self.base_url}/internal/bypass/champions/{champion}/trends"
+        params = {"role": role.lower(), "patch": patch, "region": region, "days": days}
+        try:
+            resp = self.session.get(url, params=params, timeout=10)  # type: ignore[arg-type]
+            if resp.status_code == 200:
+                data = resp.json()
+                self._save_cache(key, data)
+                return data  # type: ignore[no-any-return]
+        except Exception as e:
+            print(f"Warning: Failed to fetch trends: {e}", file=sys.stderr)
+        return None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Fetch OP.GG data for LoL coaching")
+    parser.add_argument("--summoner", help="Summoner name")
+    parser.add_argument("--region", default="kr", help="Region (kr, na, euw, etc.)")
+    parser.add_argument("--champion", help="Champion name")
+    parser.add_argument("--role", choices=["top", "jungle", "mid", "adc", "support"], help="Role")
+    parser.add_argument("--patch", default="14.23", help="Patch version")
+    parser.add_argument("--tier", default="diamond_plus", help="Tier filter")
+    parser.add_argument("--enemy", help="Enemy champion for matchup")
+    parser.add_argument("--data", choices=["summoner", "stats", "builds", "runes", "matchup", "trends"],
+                        required=True, help="Data type to fetch")
+    parser.add_argument("--output", help="Output file (JSON)")
+    parser.add_argument("--cache-dir", default="./cache/opgg", help="Cache directory")
+
+    args = parser.parse_args()
+
+    fetcher = OPGGFetcher(Path(args.cache_dir))
+
+    result = None
+
+    if args.data == "summoner":
+        if not args.summoner:
+            print("ERROR: --summoner required for summoner data", file=sys.stderr)
+            sys.exit(1)
+        result = fetcher.fetch_summoner(args.summoner, args.region)
+
+    elif args.data == "stats":
+        if not args.champion or not args.role:
+            print("ERROR: --champion and --role required for stats", file=sys.stderr)
+            sys.exit(1)
+        result = fetcher.fetch_champion_stats(args.champion, args.role, args.patch, args.tier, args.region)
+
+    elif args.data == "builds":
+        if not args.champion or not args.role:
+            print("ERROR: --champion and --role required for builds", file=sys.stderr)
+            sys.exit(1)
+        result = fetcher.fetch_build_paths(args.champion, args.role, args.patch, args.region)
+
+    elif args.data == "runes":
+        if not args.champion or not args.role:
+            print("ERROR: --champion and --role required for runes", file=sys.stderr)
+            sys.exit(1)
+        result = fetcher.fetch_rune_pages(args.champion, args.role, args.patch, args.region)
+
+    elif args.data == "matchup":
+        if not args.champion or not args.role or not args.enemy:
+            print("ERROR: --champion, --role, and --enemy required for matchup", file=sys.stderr)
+            sys.exit(1)
+        result = fetcher.fetch_matchup_winrates(args.champion, args.role, args.enemy, args.patch, args.region)
+
+    elif args.data == "trends":
+        if not args.champion or not args.role:
+            print("ERROR: --champion and --role required for trends", file=sys.stderr)
+            sys.exit(1)
+        result = fetcher.fetch_trends(args.champion, args.role, patch=args.patch, region=args.region)
+
+    if result:
+        if args.output:
+            with open(args.output, "w") as f:
+                json.dump(result, f, indent=2)
+            print(f"Data written to: {args.output}")
+        else:
+            print(json.dumps(result, indent=2))
+    else:
+        print("ERROR: No data returned", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

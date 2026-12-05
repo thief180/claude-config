@@ -1,0 +1,1164 @@
+"""
+Composio Integration for Instagram Graph API and Facebook Marketing API (v0.34+).
+
+This module provides a high-level wrapper around Composio's SDK to execute
+Instagram and Facebook actions with automatic token management, rate limiting,
+and error handling.
+
+Requires: COMPOSIO_API_KEY environment variable (from Settings > API Keys in Composio dashboard)
+Connections: Instagram Graph API and Facebook Marketing API must be connected in Composio dashboard.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Any, Optional
+
+
+class MediaType(str, Enum):
+    """Instagram media types"""
+    IMAGE = "IMAGE"
+    VIDEO = "VIDEO"
+    CAROUSEL = "CAROUSEL"
+    REEL = "REEL"
+    STORY = "STORY"
+
+
+class FacebookCampaignObjective(str, Enum):
+    """Facebook campaign objectives"""
+    BRAND_AWARENESS = "BRAND_AWARENESS"
+    REACH = "REACH"
+    TRAFFIC = "TRAFFIC"
+    ENGAGEMENT = "ENGAGEMENT"
+    APP_INSTALLS = "APP_INSTALLS"
+    VIDEO_VIEWS = "VIDEO_VIEWS"
+    LEAD_GENERATION = "LEAD_GENERATION"
+    MESSAGES = "MESSAGES"
+    CONVERSIONS = "CONVERSIONS"
+    CATALOG_SALES = "CATALOG_SALES"
+    STORE_TRAFFIC = "STORE_TRAFFIC"
+
+
+class FacebookOptimizationGoal(str, Enum):
+    """Facebook ad set optimization goals"""
+    CONVERSIONS = "CONVERSIONS"
+    LINK_CLICKS = "LINK_CLICKS"
+    IMPRESSIONS = "IMPRESSIONS"
+    REACH = "REACH"
+    VIDEO_VIEWS = "VIDEO_VIEWS"
+    POST_ENGAGEMENT = "POST_ENGAGEMENT"
+    PAGE_LIKES = "PAGE_LIKES"
+    EVENT_RESPONSES = "EVENT_RESPONSES"
+    MESSAGES = "MESSAGES"
+    LEAD_GENERATION = "LEAD_GENERATION"
+    APP_INSTALLS = "APP_INSTALLS"
+    OFFSITE_CONVERSIONS = "OFFSITE_CONVERSIONS"
+
+
+@dataclass
+class PublishResult:
+    """Result of a publish operation"""
+    success: bool
+    post_id: Optional[str] = None
+    permalink: Optional[str] = None
+    error: Optional[str] = None
+    raw_response: Optional[dict] = None
+    timestamp: datetime = None
+
+    def __post_init__(self):
+        if self.timestamp is None:
+            self.timestamp = datetime.utcnow()
+
+
+@dataclass
+class ConnectionStatus:
+    """Status of a Composio connection"""
+    app_name: str
+    connected: bool
+    status: str
+    account_id: Optional[str] = None
+    account_name: Optional[str] = None
+    scopes: list[str] = None
+    expires_at: Optional[datetime] = None
+    error: Optional[str] = None
+
+
+# Tool slugs for Composio v3+
+INSTAGRAM_TOOLS = {
+    "publish_media": "instagram-publish-media",
+    "publish_reel": "instagram-publish-reel",
+    "publish_story": "instagram-publish-story",
+    "get_media_insights": "instagram-get-media-insights",
+    "get_user_insights": "instagram-get-user-insights",
+    "get_comments": "instagram-get-comments",
+    "reply_comment": "instagram-reply-comment",
+    "hide_comment": "instagram-hide-comment",
+    "get_hashtag_media": "instagram-get-hashtag-media",
+}
+
+FACEBOOK_TOOLS = {
+    "create_campaign": "facebook-create-campaign",
+    "create_ad_set": "facebook-create-ad-set",
+    "create_ad_creative": "facebook-create-ad-creative",
+    "create_ad": "facebook-create-ad",
+    "get_campaign_insights": "facebook-get-campaign-insights",
+    "get_ad_set_insights": "facebook-get-ad-set-insights",
+    "get_ad_insights": "facebook-get-ad-insights",
+    "update_campaign": "facebook-update-campaign",
+    "update_ad_set": "facebook-update-ad-set",
+    "update_ad": "facebook-update-ad",
+}
+
+
+class ComposioInstagramAuth:
+    """
+    Authentication manager using Composio for Instagram and Facebook.
+
+    Handles OAuth flows, token refresh, and connection status monitoring.
+    """
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        entity_id: str = "default",
+        base_url: str = "https://backend.composio.dev/api"
+    ):
+        """
+        Initialize Composio authentication.
+
+        Args:
+            api_key: Composio API key (defaults to COMPOSIO_API_KEY env var).
+                     Get this from Settings > API Keys in Composio dashboard.
+            entity_id: Entity identifier for multi-user support
+            base_url: Composio backend URL
+        """
+        self.api_key = api_key or os.getenv("COMPOSIO_API_KEY")
+        if not self.api_key:
+            raise ValueError(
+                "COMPOSIO_API_KEY must be provided or set in environment. "
+                "Get your API key from Settings > API Keys in Composio dashboard."
+            )
+
+        self.entity_id = entity_id
+        self.base_url = base_url
+
+        # Import here to avoid issues if composio not installed
+        from composio import Composio
+        self.client = Composio(api_key=self.api_key, base_url=base_url)
+        self._connected_accounts_cache: dict[str, Any] = {}
+
+    def _get_connected_account_id(self, app_name: str) -> Optional[str]:
+        """
+        Get the connected account ID (nanoid) for an app.
+
+        Returns the nanoid that can be used with tools.execute()
+        """
+        if app_name in self._connected_accounts_cache:
+            return self._connected_accounts_cache[app_name]
+
+        try:
+            accounts = self.client.connected_accounts.list(
+                statuses=["ACTIVE"],
+                limit=100
+            )
+            for account in accounts.items:
+                # Check if this account is for the requested app
+                # The toolkit slug will contain the app name
+                if hasattr(account, 'toolkit') and account.toolkit:
+                    toolkit_slug = getattr(account.toolkit, 'slug', '')
+                    if app_name.lower() in toolkit_slug.lower():
+                        self._connected_accounts_cache[app_name] = account.id
+                        return account.id
+                # Fallback: check auth config
+                if hasattr(account, 'auth_config') and account.auth_config:
+                    # Could check auth_config for app-specific identifiers
+                    pass
+        except Exception:
+            pass
+
+        return None
+
+    def get_connection_status(self, app_name: str) -> ConnectionStatus:
+        """
+        Get connection status for an app.
+
+        Args:
+            app_name: "instagram" or "facebook"
+
+        Returns:
+            ConnectionStatus with connection details
+        """
+        try:
+            accounts = self.client.connected_accounts.list(
+                statuses=["ACTIVE"],
+                limit=100
+            )
+
+            for account in accounts.items:
+                # Check toolkit slug for app name
+                toolkit_slug = ""
+                if hasattr(account, 'toolkit') and account.toolkit:
+                    toolkit_slug = getattr(account.toolkit, 'slug', '')
+
+                if app_name.lower() in toolkit_slug.lower():
+                    auth_config = getattr(account, 'auth_config', {}) or {}
+                    return ConnectionStatus(
+                        app_name=app_name,
+                        connected=account.status == "ACTIVE",
+                        status=account.status,
+                        account_id=auth_config.get("account_id") or auth_config.get("user_id"),
+                        account_name=auth_config.get("account_name") or auth_config.get("username"),
+                        scopes=auth_config.get("scopes", []),
+                        expires_at=self._parse_expiry(auth_config.get("expires_at")),
+                    )
+
+            return ConnectionStatus(
+                app_name=app_name,
+                connected=False,
+                status="NOT_CONNECTED",
+                error=f"No active connection found for {app_name}"
+            )
+        except Exception as e:
+            return ConnectionStatus(
+                app_name=app_name,
+                connected=False,
+                status="ERROR",
+                error=str(e)
+            )
+
+    def _parse_expiry(self, expiry_str: Optional[str]) -> Optional[datetime]:
+        """Parse expiry string to datetime"""
+        if not expiry_str:
+            return None
+        try:
+            return datetime.fromisoformat(expiry_str.replace("Z", "+00:00"))
+        except Exception:
+            return None
+
+    def get_access_token(self, app_name: str) -> Optional[str]:
+        """
+        Get valid access token for an app.
+
+        Args:
+            app_name: "instagram" or "facebook"
+
+        Returns:
+            Access token string or None if not connected
+        """
+        status = self.get_connection_status(app_name)
+        if status.connected:
+            # The access token is managed by Composio internally
+            # Tools.execute() handles authentication automatically
+            return "managed-by-composio"
+        return None
+
+    def get_instagram_token(self) -> Optional[str]:
+        """Get Instagram access token"""
+        return self.get_access_token("instagram")
+
+    def get_facebook_token(self) -> Optional[str]:
+        """Get Facebook access token"""
+        return self.get_access_token("facebook")
+
+    def get_instagram_business_account_id(self) -> Optional[str]:
+        """Get Instagram Business Account ID"""
+        status = self.get_connection_status("instagram")
+        return status.account_id
+
+    def get_facebook_page_ids(self) -> list[str]:
+        """Get connected Facebook Page IDs"""
+        status = self.get_connection_status("facebook")
+        # In new SDK, pages might be in auth_config
+        return []  # Would need to check actual auth_config structure
+
+    def ensure_connected(self, apps: list[str] = None) -> dict[str, bool]:
+        """
+        Verify connections are active for required apps.
+
+        Args:
+            apps: List of app names to check (defaults to ["instagram", "facebook"])
+
+        Returns:
+            Dict of app_name -> connected status
+        """
+        apps = apps or ["instagram", "facebook"]
+        results = {}
+        for app in apps:
+            status = self.get_connection_status(app)
+            results[app] = status.connected
+            if not status.connected:
+                print(f"[WARN] {app.upper()} not connected: {status.error or status.status}")
+        return results
+
+    def initiate_oauth(self, app_name: str, redirect_url: Optional[str] = None) -> str:
+        """
+        Initiate OAuth flow for an app.
+
+        Args:
+            app_name: "instagram" or "facebook"
+            redirect_url: OAuth redirect URL (defaults to COMPOSIO_REDIRECT_URI env var)
+
+        Returns:
+            Authorization URL to open in browser
+        """
+        redirect_url = redirect_url or os.getenv("COMPOSIO_REDIRECT_URI", "http://localhost:8000/callback")
+
+        # Map app name to toolkit slug
+        toolkit_map = {
+            "instagram": "instagram",
+            "facebook": "facebook-marketing-api",
+            "threads": "threads",
+        }
+        toolkit_slug = toolkit_map.get(app_name, app_name)
+
+        # New SDK uses user_id and toolkit parameters
+        auth_url = self.client.toolkits.authorize(
+            user_id=self.entity_id,
+            toolkit=toolkit_slug
+        )
+        return auth_url
+
+    def wait_for_connection(self, app_name: str, timeout: int = 300) -> bool:
+        """
+        Wait for OAuth connection to complete.
+
+        Args:
+            app_name: App to wait for
+            timeout: Maximum seconds to wait
+
+        Returns:
+            True if connected, False if timeout
+        """
+        import time
+        start = time.time()
+        while time.time() - start < timeout:
+            status = self.get_connection_status(app_name)
+            if status.connected:
+                return True
+            time.sleep(5)
+        return False
+
+    def disconnect(self, app_name: str) -> bool:
+        """Disconnect an app"""
+        try:
+            account_id = self._get_connected_account_id(app_name)
+            if account_id:
+                self.client.connected_accounts.delete(nanoid=account_id)
+                self._connected_accounts_cache.pop(app_name, None)
+                return True
+            return False
+        except Exception:
+            return False
+
+    def list_connections(self) -> list[ConnectionStatus]:
+        """List all connections for this entity"""
+        connections = []
+        for app in ["instagram", "facebook", "threads"]:
+            connections.append(self.get_connection_status(app))
+        return connections
+
+
+class ComposioInstagramClient:
+    """
+    High-level client for executing Instagram and Facebook actions via Composio (v0.34+).
+
+    Provides type-safe methods for common operations with automatic error handling
+    and response parsing.
+    """
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        entity_id: str = "default",
+        base_url: str = "https://backend.composio.dev/api",
+        auth: Optional[ComposioInstagramAuth] = None
+    ):
+        """
+        Initialize Composio client.
+
+        Args:
+            api_key: Composio API key (from Settings > API Keys in Composio dashboard)
+            entity_id: Entity identifier
+            base_url: Composio backend URL
+            auth: Optional pre-configured auth instance
+        """
+        self.api_key = api_key or os.getenv("COMPOSIO_API_KEY")
+        if not self.api_key:
+            raise ValueError(
+                "COMPOSIO_API_KEY must be provided or set in environment. "
+                "Get your API key from Settings > API Keys in Composio dashboard."
+            )
+
+        self.entity_id = entity_id
+        self.base_url = base_url
+
+        from composio import Composio
+        self.client = Composio(api_key=self.api_key, base_url=base_url)
+        self.auth = auth or ComposioInstagramAuth(
+            api_key=self.api_key,
+            entity_id=entity_id,
+            base_url=base_url
+        )
+
+        # Cache connected account IDs
+        self._ig_account_id: Optional[str] = None
+        self._fb_account_id: Optional[str] = None
+
+    def _get_ig_account_id(self) -> Optional[str]:
+        """Get Instagram connected account ID"""
+        if self._ig_account_id is None:
+            self._ig_account_id = self.auth._get_connected_account_id("instagram")
+        return self._ig_account_id
+
+    def _get_fb_account_id(self) -> Optional[str]:
+        """Get Facebook connected account ID"""
+        if self._fb_account_id is None:
+            self._fb_account_id = self.auth._get_connected_account_id("facebook")
+        return self._fb_account_id
+
+    def _execute(
+        self,
+        tool_slug: str,
+        params: dict,
+        app: str = "instagram"
+    ) -> dict[str, Any]:
+        """
+        Execute a Composio tool.
+
+        Args:
+            tool_slug: Tool slug (e.g., "instagram-publish-media")
+            params: Parameters for the tool
+            app: "instagram" or "facebook" - used to get correct account ID
+
+        Returns:
+            Tool execution response
+        """
+        account_id = self._get_ig_account_id() if app == "instagram" else self._get_fb_account_id()
+
+        if not account_id:
+            raise ValueError(
+                f"No active {app} connection found. "
+                f"Run OAuth first: python scripts/setup_composio.py --oauth {app}"
+            )
+
+        response = self.client.tools.execute(
+            slug=tool_slug,
+            arguments=params,
+            connected_account_id=account_id,
+            user_id=self.entity_id,
+        )
+
+        # Handle response - it may be a ToolExecutionResponse object
+        if hasattr(response, 'model_dump'):
+            return response.model_dump()
+        elif hasattr(response, '__dict__'):
+            return response.__dict__
+        return response
+
+    # ============================================================
+    # INSTAGRAM ACTIONS
+    # ============================================================
+
+    def publish_media(
+        self,
+        media_url: str,
+        caption: str,
+        media_type: MediaType = MediaType.IMAGE,
+        location_id: Optional[str] = None,
+        user_tags: Optional[list[dict]] = None,
+        share_to_feed: bool = True
+    ) -> PublishResult:
+        """
+        Publish media to Instagram Feed.
+
+        Args:
+            media_url: Public URL of image/video
+            caption: Post caption (include FTC disclosures #ad #sponsored)
+            media_type: IMAGE, VIDEO, or CAROUSEL
+            location_id: Optional location ID
+            user_tags: Optional list of user tags [{"username": "x", "x": 0.5, "y": 0.5}]
+            share_to_feed: Whether to share to feed (vs just profile)
+
+        Returns:
+            PublishResult with post_id and permalink
+        """
+        try:
+            params = {
+                "media_url": media_url,
+                "caption": caption,
+                "media_type": media_type.value,
+            }
+            if location_id:
+                params["location_id"] = location_id
+            if user_tags:
+                params["user_tags"] = user_tags
+            if not share_to_feed:
+                params["share_to_feed"] = False
+
+            result = self._execute(INSTAGRAM_TOOLS["publish_media"], params, "instagram")
+
+            return PublishResult(
+                success=result.get("success", False),
+                post_id=result.get("id") or result.get("media_id"),
+                permalink=result.get("permalink"),
+                error=result.get("error"),
+                raw_response=result
+            )
+        except Exception as e:
+            return PublishResult(success=False, error=str(e))
+
+    def publish_reel(
+        self,
+        video_url: str,
+        caption: str,
+        cover_url: Optional[str] = None,
+        location_id: Optional[str] = None,
+        share_to_feed: bool = True
+    ) -> PublishResult:
+        """
+        Publish Reel to Instagram.
+
+        Args:
+            video_url: Public URL of video (MP4, max 90s)
+            caption: Reel caption with hashtags
+            cover_url: Optional cover image URL
+            location_id: Optional location ID
+            share_to_feed: Also share to profile feed
+
+        Returns:
+            PublishResult with reel_id and permalink
+        """
+        try:
+            params = {
+                "video_url": video_url,
+                "caption": caption,
+            }
+            if cover_url:
+                params["cover_url"] = cover_url
+            if location_id:
+                params["location_id"] = location_id
+            if not share_to_feed:
+                params["share_to_feed"] = False
+
+            result = self._execute(INSTAGRAM_TOOLS["publish_reel"], params, "instagram")
+
+            return PublishResult(
+                success=result.get("success", False),
+                post_id=result.get("id") or result.get("media_id"),
+                permalink=result.get("permalink"),
+                error=result.get("error"),
+                raw_response=result
+            )
+        except Exception as e:
+            return PublishResult(success=False, error=str(e))
+
+    def publish_carousel(
+        self,
+        media_urls: list[str],
+        caption: str,
+        location_id: Optional[str] = None
+    ) -> PublishResult:
+        """
+        Publish carousel (multiple images/videos) to Instagram.
+
+        Args:
+            media_urls: List of public URLs (2-10 items)
+            caption: Post caption
+            location_id: Optional location ID
+
+        Returns:
+            PublishResult with post_id and permalink
+        """
+        try:
+            # Use PUBLISH_MEDIA with CAROUSEL type and carousel_items
+            params = {
+                "media_url": media_urls[0],
+                "caption": caption,
+                "media_type": MediaType.CAROUSEL.value,
+                "carousel_items": media_urls[1:],
+            }
+            if location_id:
+                params["location_id"] = location_id
+
+            result = self._execute(INSTAGRAM_TOOLS["publish_media"], params, "instagram")
+
+            return PublishResult(
+                success=result.get("success", False),
+                post_id=result.get("id") or result.get("media_id"),
+                permalink=result.get("permalink"),
+                error=result.get("error"),
+                raw_response=result
+            )
+        except Exception as e:
+            return PublishResult(success=False, error=str(e))
+
+    def publish_story(
+        self,
+        media_url: str,
+        media_type: MediaType = MediaType.IMAGE,
+        background_color: Optional[str] = None,
+        sticker_params: Optional[dict] = None
+    ) -> PublishResult:
+        """
+        Publish Story to Instagram.
+
+        Args:
+            media_url: Public URL of image/video
+            media_type: IMAGE or VIDEO
+            background_color: Hex color for background
+            sticker_params: Optional stickers (mentions, hashtags, links)
+
+        Returns:
+            PublishResult with story_id
+        """
+        try:
+            params = {
+                "media_url": media_url,
+                "media_type": media_type.value,
+            }
+            if background_color:
+                params["background_color"] = background_color
+            if sticker_params:
+                params["sticker_params"] = sticker_params
+
+            result = self._execute(INSTAGRAM_TOOLS["publish_story"], params, "instagram")
+
+            return PublishResult(
+                success=result.get("success", False),
+                post_id=result.get("id") or result.get("media_id"),
+                permalink=result.get("permalink"),
+                error=result.get("error"),
+                raw_response=result
+            )
+        except Exception as e:
+            return PublishResult(success=False, error=str(e))
+
+    def get_media_insights(
+        self,
+        media_id: str,
+        metrics: Optional[list[str]] = None
+    ) -> dict[str, Any]:
+        """
+        Get insights for a media post.
+
+        Args:
+            media_id: Instagram media ID
+            metrics: List of metrics (defaults to standard set)
+
+        Returns:
+            Dict with insights data
+        """
+        if metrics is None:
+            metrics = [
+                "impressions", "reach", "likes", "comments",
+                "shares", "saves", "video_views", "video_watch_through_rate",
+                "profile_visits", "follows", "navigation"
+            ]
+
+        return self._execute(
+            INSTAGRAM_TOOLS["get_media_insights"],
+            {"media_id": media_id, "metrics": metrics},
+            "instagram"
+        )
+
+    def get_user_insights(
+        self,
+        metrics: Optional[list[str]] = None,
+        period: str = "day",
+        since: Optional[str] = None,
+        until: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        Get account-level insights.
+
+        Args:
+            metrics: Metrics to retrieve
+            period: day, week, days_28
+            since: Start date (YYYY-MM-DD)
+            until: End date (YYYY-MM-DD)
+
+        Returns:
+            Dict with account insights
+        """
+        if metrics is None:
+            metrics = [
+                "impressions", "reach", "profile_views",
+                "follower_count", "email_contacts", "phone_calls",
+                "text_message_clicks", "get_directions_clicks",
+                "website_clicks"
+            ]
+
+        params = {"metrics": metrics, "period": period}
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+
+        return self._execute(
+            INSTAGRAM_TOOLS["get_user_insights"],
+            params,
+            "instagram"
+        )
+
+    def get_comments(
+        self,
+        media_id: str,
+        limit: int = 50,
+        after: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        Get comments on a media post.
+
+        Args:
+            media_id: Instagram media ID
+            limit: Maximum comments to retrieve
+            after: Pagination cursor
+
+        Returns:
+            Dict with comments data
+        """
+        params = {"media_id": media_id, "limit": limit}
+        if after:
+            params["after"] = after
+
+        return self._execute(
+            INSTAGRAM_TOOLS["get_comments"],
+            params,
+            "instagram"
+        )
+
+    def reply_comment(
+        self,
+        comment_id: str,
+        message: str
+    ) -> PublishResult:
+        """
+        Reply to a comment.
+
+        Args:
+            comment_id: Comment ID to reply to
+            message: Reply text
+
+        Returns:
+            PublishResult
+        """
+        try:
+            result = self._execute(
+                INSTAGRAM_TOOLS["reply_comment"],
+                {"comment_id": comment_id, "message": message},
+                "instagram"
+            )
+
+            return PublishResult(
+                success=result.get("success", False),
+                post_id=result.get("id"),
+                error=result.get("error"),
+                raw_response=result
+            )
+        except Exception as e:
+            return PublishResult(success=False, error=str(e))
+
+    def hide_comment(self, comment_id: str) -> PublishResult:
+        """Hide a comment"""
+        try:
+            result = self._execute(
+                INSTAGRAM_TOOLS["hide_comment"],
+                {"comment_id": comment_id},
+                "instagram"
+            )
+            return PublishResult(
+                success=result.get("success", False),
+                error=result.get("error"),
+                raw_response=result
+            )
+        except Exception as e:
+            return PublishResult(success=False, error=str(e))
+
+    def get_hashtag_media(
+        self,
+        hashtag: str,
+        limit: int = 20
+    ) -> dict[str, Any]:
+        """Get recent media for a hashtag"""
+        return self._execute(
+            INSTAGRAM_TOOLS["get_hashtag_media"],
+            {"hashtag": hashtag, "limit": limit},
+            "instagram"
+        )
+
+    # ============================================================
+    # FACEBOOK MARKETING ACTIONS
+    # ============================================================
+
+    def create_campaign(
+        self,
+        name: str,
+        objective: FacebookCampaignObjective,
+        budget: float,
+        daily_budget: bool = True,
+        status: str = "PAUSED",
+        special_ad_categories: Optional[list[str]] = None
+    ) -> dict[str, Any]:
+        """
+        Create Facebook ad campaign.
+
+        Args:
+            name: Campaign name
+            objective: Campaign objective
+            budget: Daily or lifetime budget
+            daily_budget: True for daily, False for lifetime
+            status: PAUSED or ACTIVE
+            special_ad_categories: ["HOUSING", "EMPLOYMENT", "CREDIT", "ISSUES"]
+
+        Returns:
+            Campaign creation result with campaign_id
+        """
+        params = {
+            "name": name,
+            "objective": objective.value,
+            "status": status,
+        }
+        if daily_budget:
+            params["daily_budget"] = budget
+        else:
+            params["lifetime_budget"] = budget
+        if special_ad_categories:
+            params["special_ad_categories"] = special_ad_categories
+
+        return self._execute(
+            FACEBOOK_TOOLS["create_campaign"],
+            params,
+            "facebook"
+        )
+
+    def create_ad_set(
+        self,
+        campaign_id: str,
+        name: str,
+        targeting: dict,
+        optimization_goal: FacebookOptimizationGoal,
+        budget: float,
+        daily_budget: bool = True,
+        bid_amount: Optional[float] = None,
+        billing_event: str = "IMPRESSIONS",
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None
+    ) -> dict[str, Any]:
+        """
+        Create ad set within campaign.
+
+        Args:
+            campaign_id: Parent campaign ID
+            name: Ad set name
+            targeting: Targeting spec dict
+            optimization_goal: Optimization goal
+            budget: Daily or lifetime budget
+            daily_budget: True for daily budget
+            bid_amount: Manual bid (optional)
+            billing_event: IMPRESSIONS, LINK_CLICKS, etc.
+            start_time: ISO datetime string
+            end_time: ISO datetime string
+
+        Returns:
+            Ad set creation result
+        """
+        params = {
+            "campaign_id": campaign_id,
+            "name": name,
+            "targeting": targeting,
+            "optimization_goal": optimization_goal.value,
+            "billing_event": billing_event,
+        }
+        if daily_budget:
+            params["daily_budget"] = budget
+        else:
+            params["lifetime_budget"] = budget
+        if bid_amount:
+            params["bid_amount"] = bid_amount
+        if start_time:
+            params["start_time"] = start_time
+        if end_time:
+            params["end_time"] = end_time
+
+        return self._execute(
+            FACEBOOK_TOOLS["create_ad_set"],
+            params,
+            "facebook"
+        )
+
+    def create_ad_creative(
+        self,
+        name: str,
+        image_url: str,
+        headline: str,
+        primary_text: str,
+        link_url: str,
+        call_to_action: str = "SHOP_NOW",
+        description: Optional[str] = None,
+        multi_share_optimized: bool = True
+    ) -> dict[str, Any]:
+        """
+        Create ad creative.
+
+        Args:
+            name: Creative name
+            image_url: Image URL (1200x628 recommended)
+            headline: Ad headline (max 40 chars)
+            primary_text: Primary ad text (max 125 chars)
+            link_url: Destination URL
+            call_to_action: CTA button (SHOP_NOW, LEARN_MORE, SIGN_UP, etc.)
+            description: Optional description
+            multi_share_optimized: Optimize for sharing
+
+        Returns:
+            Creative creation result with creative_id
+        """
+        params = {
+            "name": name,
+            "image_url": image_url,
+            "headline": headline,
+            "primary_text": primary_text,
+            "link_url": link_url,
+            "call_to_action": call_to_action,
+            "multi_share_optimized": multi_share_optimized,
+        }
+        if description:
+            params["description"] = description
+
+        return self._execute(
+            FACEBOOK_TOOLS["create_ad_creative"],
+            params,
+            "facebook"
+        )
+
+    def create_video_creative(
+        self,
+        name: str,
+        video_url: str,
+        headline: str,
+        primary_text: str,
+        link_url: str,
+        call_to_action: str = "SHOP_NOW",
+        thumbnail_url: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Create video ad creative"""
+        params = {
+            "name": name,
+            "video_url": video_url,
+            "headline": headline,
+            "primary_text": primary_text,
+            "link_url": link_url,
+            "call_to_action": call_to_action,
+        }
+        if thumbnail_url:
+            params["thumbnail_url"] = thumbnail_url
+
+        return self._execute(
+            FACEBOOK_TOOLS["create_ad_creative"],
+            params,
+            "facebook"
+        )
+
+    def create_carousel_creative(
+        self,
+        name: str,
+        cards: list[dict],  # [{"image_url": "...", "headline": "...", "link_url": "..."}]
+        primary_text: str,
+        call_to_action: str = "SHOP_NOW"
+    ) -> dict[str, Any]:
+        """Create carousel ad creative"""
+        params = {
+            "name": name,
+            "carousel_cards": cards,
+            "primary_text": primary_text,
+            "call_to_action": call_to_action,
+        }
+
+        return self._execute(
+            FACEBOOK_TOOLS["create_ad_creative"],
+            params,
+            "facebook"
+        )
+
+    def create_ad(
+        self,
+        ad_set_id: str,
+        creative_id: str,
+        name: str,
+        status: str = "PAUSED"
+    ) -> dict[str, Any]:
+        """
+        Create ad in ad set.
+
+        Args:
+            ad_set_id: Parent ad set ID
+            creative_id: Creative ID to use
+            name: Ad name
+            status: PAUSED or ACTIVE
+
+        Returns:
+            Ad creation result with ad_id
+        """
+        return self._execute(
+            FACEBOOK_TOOLS["create_ad"],
+            {
+                "ad_set_id": ad_set_id,
+                "creative_id": creative_id,
+                "name": name,
+                "status": status,
+            },
+            "facebook"
+        )
+
+    def get_campaign_insights(
+        self,
+        campaign_id: str,
+        metrics: Optional[list[str]] = None,
+        date_preset: str = "last_7_days",
+        breakdowns: Optional[list[str]] = None
+    ) -> dict[str, Any]:
+        """
+        Get campaign insights.
+
+        Args:
+            campaign_id: Campaign ID
+            metrics: Metrics to retrieve
+            date_preset: today, yesterday, last_7_days, last_30_days, this_month, etc.
+            breakdowns: age, gender, country, region, device_platform, etc.
+
+        Returns:
+            Insights data
+        """
+        if metrics is None:
+            metrics = [
+                "spend", "impressions", "reach", "clicks", "ctr", "cpc",
+                "conversions", "cost_per_conversion", "conversion_rate",
+                "video_views", "video_p25_watched_actions", "video_p75_watched_actions",
+                "video_p100_watched_actions", "cost_per_video_view"
+            ]
+
+        params = {
+            "campaign_id": campaign_id,
+            "metrics": metrics,
+            "date_preset": date_preset,
+        }
+        if breakdowns:
+            params["breakdowns"] = breakdowns
+
+        return self._execute(
+            FACEBOOK_TOOLS["get_campaign_insights"],
+            params,
+            "facebook"
+        )
+
+    def get_ad_set_insights(
+        self,
+        ad_set_id: str,
+        metrics: Optional[list[str]] = None,
+        date_preset: str = "last_7_days"
+    ) -> dict[str, Any]:
+        """Get ad set insights"""
+        if metrics is None:
+            metrics = ["spend", "impressions", "clicks", "ctr", "cpc", "conversions"]
+
+        return self._execute(
+            FACEBOOK_TOOLS["get_ad_set_insights"],
+            {"ad_set_id": ad_set_id, "metrics": metrics, "date_preset": date_preset},
+            "facebook"
+        )
+
+    def get_ad_insights(
+        self,
+        ad_id: str,
+        metrics: Optional[list[str]] = None,
+        date_preset: str = "last_7_days"
+    ) -> dict[str, Any]:
+        """Get ad insights"""
+        if metrics is None:
+            metrics = ["spend", "impressions", "clicks", "ctr", "cpc", "conversions"]
+
+        return self._execute(
+            FACEBOOK_TOOLS["get_ad_insights"],
+            {"ad_id": ad_id, "metrics": metrics, "date_preset": date_preset},
+            "facebook"
+        )
+
+    def update_campaign_status(self, campaign_id: str, status: str) -> dict[str, Any]:
+        """Update campaign status (ACTIVE, PAUSED, DELETED)"""
+        return self._execute(
+            FACEBOOK_TOOLS["update_campaign"],
+            {"campaign_id": campaign_id, "status": status},
+            "facebook"
+        )
+
+    def update_ad_set_status(self, ad_set_id: str, status: str) -> dict[str, Any]:
+        """Update ad set status"""
+        return self._execute(
+            FACEBOOK_TOOLS["update_ad_set"],
+            {"ad_set_id": ad_set_id, "status": status},
+            "facebook"
+        )
+
+    def update_ad_status(self, ad_id: str, status: str) -> dict[str, Any]:
+        """Update ad status"""
+        return self._execute(
+            FACEBOOK_TOOLS["update_ad"],
+            {"ad_id": ad_id, "status": status},
+            "facebook"
+        )
+
+    # ============================================================
+    # UTILITY METHODS
+    # ============================================================
+
+    def test_connection(self) -> dict[str, ConnectionStatus]:
+        """Test all connections and return status"""
+        return {
+            "instagram": self.auth.get_connection_status("instagram"),
+            "facebook": self.auth.get_connection_status("facebook"),
+        }
+
+    def get_account_info(self) -> dict[str, Any]:
+        """Get connected account information"""
+        ig_status = self.auth.get_connection_status("instagram")
+        fb_status = self.auth.get_connection_status("facebook")
+
+        return {
+            "instagram": {
+                "connected": ig_status.connected,
+                "account_id": ig_status.account_id,
+                "account_name": ig_status.account_name,
+                "business_account_id": self.auth.get_instagram_business_account_id(),
+            },
+            "facebook": {
+                "connected": fb_status.connected,
+                "account_id": fb_status.account_id,
+                "account_name": fb_status.account_name,
+                "page_ids": self.auth.get_facebook_page_ids(),
+            }
+        }
+
+
+def create_composio_client(
+    api_key: Optional[str] = None,
+    entity_id: str = "default"
+) -> ComposioInstagramClient:
+    """
+    Factory function to create Composio client.
+
+    Usage:
+        client = create_composio_client()  # Uses COMPOSIO_API_KEY env var
+        client = create_composio_client(api_key="ak_...")  # Use actual API key from dashboard
+    """
+    return ComposioInstagramClient(api_key=api_key, entity_id=entity_id)
+
+
+def create_composio_auth(
+    api_key: Optional[str] = None,
+    entity_id: str = "default"
+) -> ComposioInstagramAuth:
+    """Factory function to create Composio auth manager"""
+    return ComposioInstagramAuth(api_key=api_key, entity_id=entity_id)

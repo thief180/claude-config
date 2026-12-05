@@ -1,0 +1,77 @@
+import { NavLink, useLocation } from 'react-router-dom';
+import { LayoutDashboard, AlertTriangle, Search, ShieldCheck, Settings, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useState } from 'react';
+import { useSidebarStore } from '../../stores/sidebarStore';
+
+const navigation = [
+  { name: 'Topology', href: '/topology', icon: LayoutDashboard },
+  { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
+  { name: 'Threat Hunt', href: '/threat-hunt', icon: Search },
+  { name: 'Compliance', href: '/compliance', icon: ShieldCheck },
+  { name: 'Settings', href: '/settings', icon: Settings },
+];
+
+export function Sidebar() {
+  const location = useLocation();
+  const { isCollapsed, toggleCollapsed } = useSidebarStore();
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <aside
+      className={`fixed inset-y-0 left-0 z-50 bg-white dark:bg-dark-card border-r border-slate-200 dark:border-dark-border transition-all duration-300 flex flex-col ${isCollapsed ? 'w-16' : 'w-64'}`}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <div className="flex h-16 items-center justify-between px-4 border-b border-slate-200 dark:border-dark-border">
+        {!isCollapsed && (
+          <NavLink to="/topology" className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-primary-600 flex items-center justify-center">
+              <ShieldCheck className="w-5 h-5 text-white" />
+            </div>
+            <span className="font-semibold text-xl text-slate-900 dark:text-white">Netsword</span>
+          </NavLink>
+        )}
+        <button
+          onClick={toggleCollapsed}
+          className={`p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${isCollapsed ? 'ml-auto' : ''}`}
+          aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        >
+          {isCollapsed ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
+        </button>
+      </div>
+
+      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" role="navigation" aria-label="Main navigation">
+        {navigation.map((item) => (
+          <NavLink
+            key={item.name}
+            to={item.href}
+            className={({ isActive }) =>
+              `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                isActive
+                  ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`
+            }
+            title={isCollapsed ? item.name : undefined}
+          >
+            <item.icon className="w-5 h-5 flex-shrink-0" aria-hidden="true" />
+            {!isCollapsed && <span>{item.name}</span>}
+          </NavLink>
+        ))}
+
+        {/* Connection status */}
+        {!isCollapsed && (
+          <div className="pt-4 mt-4 border-t border-slate-200 dark:border-dark-border">
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-500">
+              <span className="w-2 h-2 rounded-full bg-green-500" />
+              <span>Connected to Controller</span>
+            </div>
+            <div className="mt-2 text-xs text-slate-400 dark:text-slate-500">
+              v0.1.0 • API v1
+            </div>
+          </div>
+        )}
+      </nav>
+    </aside>
+  );
+}

@@ -1,0 +1,207 @@
+# Makefile for Perfume Marketing Automation
+# Usage: make <target>
+
+.PHONY: help install dev test lint type-check format clean build up down logs shell db-migrate db-seed
+
+# Default target
+help:
+	@echo "Perfume Marketing Automation - Available targets:"
+	@echo ""
+	@echo "  install       Install dependencies"
+	@echo "  dev           Start development environment"
+	@echo "  test          Run all tests"
+	@echo "  test-unit     Run unit tests only"
+	@echo "  test-int      Run integration tests only"
+	@echo "  lint          Run ruff linter"
+	@echo "  type-check    Run mypy type checker"
+	@echo "  format        Format code with ruff"
+	@echo "  clean         Clean build artifacts"
+	@echo "  build         Build Docker images"
+	@echo "  up            Start Docker Compose services"
+	@echo "  down          Stop Docker Compose services"
+	@echo "  logs          View Docker Compose logs"
+	@echo "  shell         Open Python shell in container"
+	@echo "  db-migrate    Run database migrations"
+	@echo "  db-seed       Seed database with initial data"
+	@echo "  generate      Generate sample content"
+	@echo "  validate      Validate project structure"
+	@echo "  hooks         Install git hooks"
+	@echo "  ci            Run full CI pipeline locally"
+
+# Variables
+PYTHON = python
+PIP = pip
+RUFF = ruff
+MYPY = mypy
+PYTEST = pytest
+DOCKER_COMPOSE = docker-compose
+PROJECT_NAME = instagram
+
+# Install dependencies
+install:
+	$(PIP) install -e ".[dev]"
+
+# Development environment
+dev: install
+	$(DOCKER_COMPOSE) up -d redis postgres
+	@echo "Development services started. Run 'make shell' to enter container."
+
+# Testing
+test: test-unit test-int
+
+test-unit:
+	$(PYTEST) tests/unit -v --cov=content --cov=instagram --cov=analytics --cov-report=term-missing
+
+test-int:
+	$(PYTEST) tests/integration -v
+
+test-coverage:
+	$(PYTEST) tests/ --cov=content --cov=instagram --cov=analytics --cov-report=html --cov-report=term
+
+# Linting & Formatting
+lint:
+	$(RUFF) check content/ instagram/ analytics/ scripts/ tests/
+
+lint-fix:
+	$(RUFF) check content/ instagram/ analytics/ scripts/ tests/ --fix
+
+format:
+	$(RUFF) format content/ instagram/ analytics/ scripts/ tests/
+
+type-check:
+	$(MYPY) --strict content/ instagram/ analytics/
+
+# Clean
+clean:
+	rm -rf __pycache__ .pytest_cache .mypy_cache .ruff_cache
+	rm -rf build/ dist/ *.egg-info
+	rm -rf htmlcov/ .coverage
+	find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	find . -type f -name "*.pyc" -delete 2>/dev/null || true
+
+# Docker
+build:
+	$(DOCKER_COMPOSE) build
+
+build-prod:
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.prod.yml build
+
+up:
+	$(DOCKER_COMPOSE) up -d
+
+up-prod:
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.prod.yml up -d
+
+down:
+	$(DOCKER_COMPOSE) down
+
+down-prod:
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.prod.yml down
+
+logs:
+	$(DOCKER_COMPOSE) logs -f
+
+logs-prod:
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.prod.yml logs -f
+
+# Shell access
+shell:
+	$(DOCKER_COMPOSE) exec app bash
+
+shell-prod:
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.prod.yml exec app bash
+
+# Database
+db-migrate:
+	$(DOCKER_COMPOSE) exec app alembic upgrade head
+
+db-migrate-prod:
+	$(DOCKER_COMPOSE) -f docker-compose.yml -f docker-compose.prod.yml exec app alembic upgrade head
+
+db-revision:
+	$(DOCKER_COMPOSE) exec app alembic revision --autogenerate -m "$(msg)"
+
+db-seed:
+	$(PYTHON) scripts/seed_database.py
+
+# Content Generation Examples
+generate:
+	@echo "=== Generating sample content ==="
+	$(PYTHON) -m content.generators.hook_generator
+	$(PYTHON) -m content.generators.caption_writer
+	$(PYTHON) -m content.generators.hashtag_clusters
+	$(PYTHON) -m content.generators.visual_prompts
+	$(PYTHON) -m content.generators.fragrance_profiler
+
+generate-hooks:
+	$(PYTHON) -m content.generators.hook_generator
+
+generate-captions:
+	$(PYTHON) -m content.generators.caption_writer
+
+generate-hashtags:
+	$(PYTHON) -m content.generators.hashtag_clusters
+
+generate-visuals:
+	$(PYTHON) -m content.generators.visual_prompts
+
+# Validation
+validate:
+	$(PYTHON) scripts/validate_structure.py
+
+validate-hooks:
+	$(PYTHON) -m .claude.hooks.validate_brand_safety
+	$(PYTHON) -m .claude.hooks.validate_rate_limits
+	$(PYTHON) -m .claude.hooks.validate_content_compliance
+	$(PYTHON) -m .claude.hooks.log_content_evidence
+	$(PYTHON) -m .claude.hooks.validate_compliance_output
+
+# Git Hooks
+hooks:
+	pre-commit install
+	pre-commit install --hook-type commit-msg
+
+# CI Pipeline
+ci: lint type-check test-unit
+	@echo "CI pipeline passed!"
+
+# Release
+version-patch:
+	bump2version patch
+
+version-minor:
+	bump2version minor
+
+version-major:
+	bump2version major
+
+# Documentation
+docs-serve:
+	cd docs && python -m http.server 8000
+
+docs-build:
+	cd docs && make html
+
+# Monitoring
+metrics:
+	curl -s localhost:9090/metrics | head -50
+
+health:
+	curl -s localhost:8000/health | jq .
+
+# Backup
+backup-db:
+	$(DOCKER_COMPOSE) exec postgres pg_dump -U postgres perfume_marketing > backup_$(shell date +%Y%m%d_%H%M%S).sql
+
+restore-db:
+	$(DOCKER_COMPOSE) exec -T postgres psql -U postgres perfume_marketing < $(file)
+
+# Security
+security-scan:
+	bandit -r content/ instagram/ analytics/ -f json -o security_report.json
+	safety check --json --output safety_report.json
+
+# Performance
+profile:
+	$(PYTHON) -m cProfile -o profile.stats scripts/profile_content_generation.py
+	$(PYTHON) -c "import pstats; p = pstats.Stats('profile.stats'); p.sort_stats('cumulative').print_stats(20)"

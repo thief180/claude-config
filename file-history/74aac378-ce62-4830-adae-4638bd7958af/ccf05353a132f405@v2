@@ -1,0 +1,187 @@
+<#
+.SYNOPSIS
+    Harden Windows Firewall by blocking unnecessary open ports
+.NOTES
+    Run as Administrator
+    Test on Public profile first, then apply to Domain/Private if desired
+#>
+
+#Requires -RunAsAdministrator
+
+Write-Host "=== Windows Firewall Hardening Script ===" -ForegroundColor Cyan
+Write-Host "Run as Administrator. Press Ctrl+C to cancel." -ForegroundColor Yellow
+Start-Sleep 3
+
+# ---------------------------------------------------------
+# CONFIGURATION - Review before running
+# ---------------------------------------------------------
+
+# Ports to BLOCK entirely (all profiles, all interfaces)
+# Intel AMT / LMS - remote hardware management (block if not using vPro)
+$BlockPortsAllProfiles = @(
+    @{Port=623;   Protocol='TCP'; Name='IPMI-LMS';   Desc='Intel AMT remote management'}
+    @{Port=623;   Protocol='UDP'; Name='IPMI-LMS';   Desc='Intel AMT remote management'}
+    @{Port=16992; Protocol='TCP'; Name='Intel-AMT';  Desc='Intel AMT web console (HTTP)'}
+    @{Port=16993; Protocol='TCP'; Name='Intel-AMT';  Desc='Intel AMT web console (HTTPS)'}
+)
+
+# Ports to RESTRICT to localhost (127.0.0.1 / ::1) only
+# These apps don't need network exposure
+$RestrictToLocalhost = @(
+    @{Port=11434; Protocol='TCP'; Name='Ollama';        Desc='Local LLM API'}
+    @{Port=53460; Protocol='TCP'; Name='Ollama-App';    Desc='Ollama desktop app'}
+    @{Port=53657; Protocol='TCP'; Name='Python-Local';  Desc='Local Python service'}
+    @{Port=53658; Protocol='TCP'; Name='Python-Local';  Desc='Local Python service'}
+    @{Port=42050; Protocol='TCP'; Name='OneDrive-Sync'; Desc='OneDrive local sync'}
+)
+
+# Network discovery ports to BLOCK on Public profile only
+# (keep on Private/Domain for file sharing, printer discovery)
+$BlockOnPublicOnly = @(
+    @{Port=1900; Protocol='UDP'; Name='SSDP-UPnP';     Desc='Device discovery'}
+    @{Port=3702; Protocol='UDP'; Name='WS-Discovery';  Desc='Web services discovery'}
+    @{Port=5353; Protocol='UDP'; Name='mDNS-Bonjour';  Desc='Multicast DNS'}
+    @{Port=5355; Protocol='UDP'; Name='LLMNR';         Desc='Link-local multicast name resolution'}
+)
+
+# ---------------------------------------------------------
+# HELPER FUNCTIONS
+# ---------------------------------------------------------
+
+function New-FirewallRule {
+    param(
+        [string]$Name,
+        [string]$DisplayName,
+        [string]$Description,
+        [string]$Action = 'Block',
+        [string]$Direction = 'Inbound',
+        [string]$Protocol = 'TCP',
+        [int]$LocalPort,
+        [string]$RemoteAddress = 'Any',
+        [string[]]$Profile = @('Domain','Private','Public'),
+        [string]$Program = 'Any'
+    )
+
+    # Check if rule already exists
+    $existing = Get-NetFirewallRule -DisplayName $DisplayName -ErrorAction SilentlyContinue
+    if ($existing) {
+        Write-Host "  Rule exists: $DisplayName" -ForegroundColor Yellow
+        return
+    }
+
+    try {
+        New-NetFirewallRule `
+            -Name $Name `
+            -DisplayName $DisplayName `
+            -Description $Description `
+            -Action $Action `
+            -Direction $Direction `
+            -Protocol $Protocol `
+            -LocalPort $LocalPort `
+            -RemoteAddress $RemoteAddress `
+            -Profile $Profile `
+            -Program $Program `
+            -ErrorAction Stop
+        Write-Host "  Created: $DisplayName" -ForegroundColor Green
+    }
+    catch {
+        Write-Host "  Failed: $DisplayName - $_" -ForegroundColor Red
+    }
+}
+
+function Set-DefaultInboundBlock {
+    param([string[]]$Profiles = @('Public'))
+
+    foreach ($profile in $Profiles) {
+        try {
+            Set-NetFirewallProfile -Name $profile -DefaultInboundAction Block -ErrorAction Stop
+            Write-Host "  Set $profile profile DefaultInboundAction = Block" -ForegroundColor Green
+        }
+        catch {
+            Write-Host "  Failed to set $profile profile: $_" -ForegroundColor Red
+        }
+    }
+}
+
+# ---------------------------------------------------------
+# MAIN EXECUTION
+# ---------------------------------------------------------
+
+Write-Host "`n=== 1. Blocking Intel AMT / LMS ports (all profiles) ===" -ForegroundColor Cyan
+foreach ($p in $BlockPortsAllProfiles) {
+    New-FirewallRule `
+        -Name "Block-$($p.Name)-$($p.Protocol)-$($p.Port)" `
+        -DisplayName "BLOCK $($p.Name) $($p.Protocol)/$($p.Port)" `
+        -Description "Block $($p.Desc) - $($p.Protocol) port $($p.Port)" `
+        -Action 'Block' `
+        -Protocol $p.Protocol `
+        -LocalPort $p.Port `
+        -Profile @('Domain','Private','Public')
+}
+
+Write-Host "`n=== 2. Restricting localhost-only apps to 127.0.0.1 ===" -ForegroundColor Cyan
+foreach ($p in $RestrictToLocalhost) {
+    # Block all non-localhost traffic
+    New-FirewallRule `
+        -Name "Restrict-$($p.Name)-$($p.Protocol)-$($p.Port)-NonLocal" `
+        -DisplayName "RESTRICT $($p.Name) $($p.Protocol)/$($p.Port) to localhost" `
+        -Description "Allow only localhost for $($p.Desc) - $($p.Protocol) port $($p.Port)" `
+        -Action 'Block' `
+        -Protocol $p.Protocol `
+        -LocalPort $p.Port `
+        -RemoteAddress 'Any' `
+        -Profile @('Domain','Private','Public')
+
+    # Allow localhost (IPv4)
+    New-FirewallRule `
+        -Name "Allow-$($p.Name)-$($p.Protocol)-$($p.Port)-Localhost4" `
+        -DisplayName "ALLOW $($p.Name) $($p.Protocol)/$($p.Port) from 127.0.0.1" `
+        -Description "Allow localhost IPv4 for $($p.Desc)" `
+        -Action 'Allow' `
+        -Protocol $p.Protocol `
+        -LocalPort $p.Port `
+        -RemoteAddress '127.0.0.1' `
+        -Profile @('Domain','Private','Public')
+
+    # Allow localhost (IPv6)
+    New-FirewallRule `
+        -Name "Allow-$($p.Name)-$($p.Protocol)-$($p.Port)-Localhost6" `
+        -DisplayName "ALLOW $($p.Name) $($p.Protocol)/$($p.Port) from ::1" `
+        -Description "Allow localhost IPv6 for $($p.Desc)" `
+        -Action 'Allow' `
+        -Protocol $p.Protocol `
+        -LocalPort $p.Port `
+        -RemoteAddress '::1' `
+        -Profile @('Domain','Private','Public')
+}
+
+Write-Host "`n=== 3. Blocking network discovery on Public profile ===" -ForegroundColor Cyan
+foreach ($p in $BlockOnPublicOnly) {
+    New-FirewallRule `
+        -Name "Block-Public-$($p.Name)-$($p.Protocol)-$($p.Port)" `
+        -DisplayName "BLOCK Public $($p.Name) $($p.Protocol)/$($p.Port)" `
+        -Description "Block $($p.Desc) on Public networks - $($p.Protocol) port $($p.Port)" `
+        -Action 'Block' `
+        -Protocol $p.Protocol `
+        -LocalPort $p.Port `
+        -Profile 'Public'
+}
+
+Write-Host "`n=== 4. Setting default inbound to Block on Public profile ===" -ForegroundColor Cyan
+Set-DefaultInboundBlock -Profiles @('Public')
+
+Write-Host "`n=== 5. Verification ===" -ForegroundColor Cyan
+Write-Host "`nCreated rules:" -ForegroundColor White
+Get-NetFirewallRule -DisplayName "BLOCK*", "RESTRICT*", "ALLOW*" | Where-Object {$_.Enabled -eq 'True'} |
+    Select-Object DisplayName, Action, Direction, Protocol, LocalPort, Profile, Enabled |
+    Format-Table -AutoSize
+
+Write-Host "`nProfile settings:" -ForegroundColor White
+Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultInboundAction, DefaultOutboundAction | Format-Table -AutoSize
+
+Write-Host "`n=== Done! ===" -ForegroundColor Cyan
+Write-Host "Test your applications. If something breaks, disable the specific rule:" -ForegroundColor Yellow
+Write-Host "  Get-NetFirewallRule -DisplayName 'BLOCK Intel*' | Disable-NetFirewallRule" -ForegroundColor Gray
+Write-Host "`nTo revert ALL changes from this script:" -ForegroundColor Yellow
+Write-Host "  Get-NetFirewallRule -DisplayName 'BLOCK*', 'RESTRICT*', 'ALLOW*' | Where-Object {$_.DisplayName -like '*Intel*' -or $_.DisplayName -like '*Ollama*' -or $_.DisplayName -like '*Python*' -or $_.DisplayName -like '*OneDrive*' -or $_.DisplayName -like '*Public SSDP*' -or $_.DisplayName -like '*Public WS-Discovery*' -or $_.DisplayName -like '*Public mDNS*' -or $_.DisplayName -like '*Public LLMNR*'} | Remove-NetFirewallRule" -ForegroundColor Gray
+Write-Host "  Set-NetFirewallProfile -Name Public -DefaultInboundAction NotConfigured" -ForegroundColor Gray

@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>netsword Architecture — Lesson 1</title>
+<style>
+:root {
+  --bg: #0b0d10;
+  --fg: #e8e8e8;
+  --muted: #7a7a7a;
+  --accent: #00d4aa;
+  --accent-dim: #00d4aa80;
+  --card: #111418;
+  --border: #2a2f36;
+  --lit: #00ffcc;
+  --hi: #ffffff;
+  --mid: #b8b8b8;
+  --lo: #6a6a6a;
+  --faint: #3a3a3a;
+  --shadow: rgba(0,0,0,0.6);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f5f5f3;
+    --fg: #1a1a1a;
+    --muted: #666;
+    --accent: #008866;
+    --accent-dim: #00886640;
+    --card: #ffffff;
+    --border: #d0d0cc;
+    --lit: #006644;
+    --hi: #000000;
+    --mid: #444;
+    --lo: #888;
+    --faint: #ccc;
+    --shadow: rgba(0,0,0,0.15);
+  }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  min-height: 100vh;
+  padding: 2rem;
+  line-height: 1.6;
+}
+.container { max-width: 1200px; margin: 0 auto; }
+h1 { font-size: clamp(1.5rem, 4vw, 2.5rem); font-weight: 600; margin-bottom: 0.5rem; }
+.subtitle { color: var(--muted); margin-bottom: 2rem; font-size: 1.1rem; }
+.lesson-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 2rem;
+  margin-bottom: 2rem;
+  box-shadow: 0 4px 24px var(--shadow);
+}
+.figure-wrapper {
+  position: relative;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 1.5rem 0;
+}
+.figure-card {
+  position: relative;
+  aspect-ratio: 4/3;
+}
+.figure-card svg { width: 100%; height: 100%; display: block; }
+.caption {
+  padding: 1rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+}
+.caption strong { color: var(--fg); }
+.section { margin: 2rem 0; }
+.section h2 { font-size: 1.3rem; margin-bottom: 1rem; color: var(--accent); display: flex; align-items: center; gap: 0.5rem; }
+.section h2::before { content: ""; width: 4px; height: 1.2em; background: var(--accent); border-radius: 2px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1.25rem;
+  transition: border-color 0.2s, transform 0.2s;
+}
+.card:hover { border-color: var(--accent); transform: translateY(-2px); }
+.card h3 { font-size: 1rem; margin-bottom: 0.5rem; color: var(--hi); }
+.card p { font-size: 0.9rem; color: var(--muted); }
+.card .badge { display: inline-block; font-size: 0.7rem; padding: 0.15rem 0.5rem; background: var(--accent-dim); color: var(--accent); border-radius: 4px; margin-right: 0.3rem; margin-bottom: 0.3rem; }
+.flow-step { display: flex; align-items: center; gap: 1rem; padding: 1rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 0.75rem; }
+.flow-step .num { width: 2.5rem; height: 2.5rem; border-radius: 50%; background: var(--accent); color: var(--bg); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.1rem; flex-shrink: 0; }
+.flow-step .info h4 { color: var(--hi); margin-bottom: 0.25rem; }
+.flow-step .info p { color: var(--muted); font-size: 0.9rem; }
+.flow-arrow { text-align: center; color: var(--accent); font-size: 1.5rem; margin: 0.5rem 0; }
+.key-insight {
+  background: linear-gradient(135deg, var(--accent-dim), transparent);
+  border-left: 4px solid var(--accent);
+  padding: 1rem 1.5rem;
+  border-radius: 0 8px 8px 0;
+  margin: 1.5rem 0;
+}
+.key-insight strong { color: var(--accent); }
+.nav { display: flex; justify-content: space-between; margin-top: 3rem; padding-top: 2rem; border-top: 1px solid var(--border); }
+.nav a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.nav a:hover { text-decoration: underline; }
+.code-ref { font-family: monospace; font-size: 0.85rem; background: var(--bg); padding: 0.15rem 0.4rem; border-radius: 4px; color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="container">
+<header>
+<h1>netsword Architecture Overview</h1>
+<p class="subtitle">Lesson 1 — The big picture: from packet capture to automated response</p>
+</header>
+
+<div class="lesson-card">
+<h2>🎯 Learning Objective</h2>
+<p>By the end of this lesson, you will be able to:</p>
+<ul style="margin-top: 1rem; padding-left: 1.5rem; color: var(--mid);">
+<li>Explain the end-to-end data flow: <strong>Capture → Parse → Detect → Respond → Observe</strong></li>
+<li>Name all 12 Rust crates and the 4 dashboard modules</li>
+<li>Identify the three deployment planes: <strong>Data Plane</strong>, <strong>Control Plane</strong>, <strong>Dashboard Plane</strong></li>
+<li>Point to the key integration files in the codebase</li>
+</ul>
+</div>
+
+<div class="lesson-card">
+<h2>🏭 The Mental Model: A Network Security Factory</h2>
+<p>Think of netsword as a <strong>multi-stage industrial facility</strong> where raw network packets enter one end and actionable security outcomes exit the other.</p>
+
+<div class="figure-wrapper">
+<div class="figure-card" id="architecture-svg"></div>
+<div class="caption"><strong>Figure 1.</strong> netsword architecture — three planes, twelve crates, four dashboard modules. Hover parts for details.</div>
+</div>
+
+<div class="key-insight">
+<strong>Key Insight:</strong> The <code class="code-ref">Data Plane</code> (capture, parsers, detection, response, telemetry) runs on sensor nodes at line rate. The <code class="code-ref">Control Plane</code> (config, identity, RBAC, audit, DR) runs as a separate clustered service. The <code class="code-ref">Dashboard Plane</code> is a React SPA that talks to the Control Plane via REST/WebSocket.
+</div>
+</div>
+
+<div class="section">
+<h2>📦 The 12 Crates (Data Plane + Control Plane)</h2>
+<div class="grid">
+<div class="card">
+<h3>capture</h3>
+<p>Packet ingestion: AF_PACKET, eBPF/XDP, PF_RING, DPDK, nl80211. Ring buffers, zero-copy, stats.</p>
+<span class="badge">AF_PACKET</span><span class="badge">eBPF/XDP</span><span class="badge">DPDK</span><span class="badge">Zero-copy</span>
+</div>
+<div class="card">
+<h3>parsers</h3>
+<p>30+ protocol parsers: Ethernet → IPv4/6 → TCP/UDP → HTTP/DNS/TLS/DHCP/SMB/NDP/NetBIOS + flow reassembly.</p>
+<span class="badge">30+ protocols</span><span class="badge">Reassembly</span><span class="badge">Flow tracking</span>
+</div>
+<div class="card">
+<h3>detection</h3>
+<p>DSL engine, Hyperscan regex, Sigma rules, WASM plugins, behavioral baselines, threat intel matching, hot reload.</p>
+<span class="badge">DSL</span><span class="badge">Hyperscan</span><span class="badge">Sigma</span><span class="badge">WASM</span>
+</div>
+<div class="card">
+<h3>response</h3>
+<p>Actions: block/quarantine/kill/isolate. Approvals, executors, playbook engine, dry-run mode.</p>
+<span class="badge">Playbooks</span><span class="badge">Approvals</span><span class="badge">Dry-run</span>
+</div>
+<div class="card">
+<h3>telemetry</h3>
+<p>Prometheus metrics, OpenTelemetry traces, structured logs, audit logging, redaction engine.</p>
+<span class="badge">Prometheus</span><span class="badge">OTel</span><span class="badge">Redaction</span>
+</div>
+<div class="card">
+<h3>config</h3>
+<p>Versioned config, drift detection, templates, deployment, rollback, validation.</p>
+<span class="badge">Versioned</span><span class="badge">Drift detect</span><span class="badge">Rollback</span>
+</div>
+<div class="card">
+<h3>control-plane</h3>
+<p>mTLS/SPIFFE, RBAC (admin/analyst/operator/viewer), MFA (TOTP/backup), audit, DR, simulation engine.</p>
+<span class="badge">SPIFFE</span><span class="badge">RBAC</span><span class="badge">MFA</span><span class="badge">Simulation</span>
+</div>
+<div class="card">
+<h3>wifi</h3>
+<p>Monitor mode, channel hopping, rogue AP (evil twin/KRACK/flood), PMKID/SAE, client fingerprinting.</p>
+<span class="badge">Monitor</span><span class="badge">Rogue AP</span><span class="badge">PMKID</span><span class="badge">Fingerprint</span>
+</div>
+<div class="card">
+<h3>local-hardening</h3>
+<p>ARP/NDP spoofing, DHCP snooping, canaries (honey services/tokens), lateral movement, Win/Linux/macOS agents.</p>
+<span class="badge">ARP/NDP</span><span class="badge">DHCP</span><span class="badge">Canaries</span><span class="badge">Cross-platform</span>
+</div>
+<div class="card">
+<h3>agents</h3>
+<p>Registry, discovery (mDNS/Consul/K8s), fleet mgmt, enrichment (VT/OTX/GreyNoise), FP tuner, baseliner, playbooks.</p>
+<span class="badge">Fleet</span><span class="badge">Enrichment</span><span class="badge">FP Tuner</span><span class="badge">Baseliner</span>
+</div>
+<div class="card">
+<h3>validation</h3>
+<p>Red team (MITRE emulation), FP rate (Wilson score), regression (baselines), chaos engineering, explainability (SHAP/LIME/RuleLogic).</p>
+<span class="badge">Red team</span><span class="badge">FP rate</span><span class="badge">Chaos</span><span class="badge">SHAP/LIME</span>
+</div>
+<div class="card">
+<h3>certification</h3>
+<p>Certification manager framework for PenTest, Code Audit, FIPS 140-3, Common Criteria, SOC 2, Supply Chain.</p>
+<span class="badge">Framework</span>
+</div>
+</div>
+</div>
+
+<div class="section">
+<h2>🖥️ Dashboard: 4 Modules, 1 Unified Store</h2>
+<div class="grid">
+<div class="card">
+<h3>Topology</h3>
+<p>Live network graph (React Flow), node panels, filters, legend, color-blind safe palettes.</p>
+<span class="badge">React Flow</span><span class="badge">WebSocket</span>
+</div>
+<div class="card">
+<h3>Alerts</h3>
+<p>Table, timeline, heatmap, statistics, explainability panel, filters (MITRE, severity, time).</p>
+<span class="badge">Heatmap</span><span class="badge">Timeline</span><span class="badge">Explainability</span>
+</div>
+<div class="card">
+<h3>Threat Hunt</h3>
+<p>Query builder, saved hunts, history, export, scheduler, results with correlation.</p>
+<span class="badge">Query DSL</span><span class="badge">Scheduler</span><span class="badge">Export</span>
+</div>
+<div class="card">
+<h3>Compliance</h3>
+<p>Multi-framework (ISO 27001, SOC 2, PCI DSS, GDPR, NIST), DPIA, evidence mgmt, gaps, reports.</p>
+<span class="badge">Frameworks</span><span class="badge">DPIA</span><span class="badge">Evidence</span><span class="badge">Reports</span>
+</div>
+</div>
+
+<div class="key-insight">
+<strong>Unified Store:</strong> <code class="code-ref">dashboard/src/stores/dashboardStore.ts</code> (Zustand) connects all modules — cross-module refs, global search, WebSocket, notifications, alert correlation, layout persistence.
+</div>
+</div>
+
+<div class="section">
+<h2>🔄 End-to-End Data Flow</h2>
+
+<div class="flow-step">
+<div class="num">1</div>
+<div class="info">
+<h4>Capture</h4>
+<p><code class="code-ref">capture::CaptureEngine</code> pulls packets via AF_PACKET/XDP/DPDK → pushes to ring buffer (<code class="code-ref">capture::ring::PacketRing</code>)</p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">2</div>
+<div class="info">
+<h4>Parse</h4>
+<p><code class="code-ref">parsers::Parsers::parse()</code> runs protocol stack (Ethernet → IP → TCP/UDP → App) → emits <code class="code-ref">ParsedPacket</code> with flow key</p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">3</div>
+<div class="info">
+<h4>Detect</h4>
+<p><code class="code-ref">detection::DetectionEngine::process()</code> evaluates DSL/Sigma/WASM rules against packet + flow state → emits <code class="code-ref">DetectionEvent</code></p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">4</div>
+<div class="info">
+<h4>Respond</h4>
+<p><code class="code-ref">response::ResponseEngine::handle()</code> matches event to playbook → executes actions (block, quarantine, notify) with approval workflow</p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">5</div>
+<div class="info">
+<h4>Observe</h4>
+<p><code class="code-ref">telemetry::TelemetryModule</code> records metrics (Prometheus), traces (OTel), logs (audit), exports to Control Plane</p>
+</div>
+</div>
+
+<div class="key-insight">
+<strong>Zero-copy path:</strong> XDP → ring buffer → parsers → detection all operate on shared <code class="code-ref">Umem</code> / <code class="code-ref">PacketDesc</code> without memcpy. See <code class="code-ref">capture/src/ring.rs</code> and <code class="code-ref">capture/ebpf/src/xdp.bpf.c</code>.
+</div>
+</div>
+
+<div class="section">
+<h2>🔐 Control Plane Integration</h2>
+<div class="grid">
+<div class="card">
+<h3>Identity (SPIFFE)</h3>
+<p>CA issues X.509-SVIDs to agents/sensors. 24h TTL, 2h renewal threshold. <code class="code-ref">control-plane/src/identity.rs</code></p>
+</div>
+<div class="card">
+<h3>Config Management</h3>
+<p>Versioned configs, drift detection, templates, staged deployment (rolling/blue-green/canary). <code class="code-ref">control-plane/src/config.rs</code></p>
+</div>
+<div class="card">
+<h3>Simulation Engine</h3>
+<p>Dry-run / shadow mode for policy changes. Impact estimation before execution. <code class="code-ref">control-plane/src/simulation.rs</code></p>
+</div>
+<div class="card">
+<h3>Disaster Recovery</h3>
+<p>Backup (full/incremental), restore (full/point-in-time), RTO/RPO validation, procedures. <code class="code-ref">control-plane/src/recovery.rs</code></p>
+</div>
+</div>
+</div>
+
+<div class="section">
+<h2>📍 Key Files to Explore Next</h2>
+<div class="grid">
+<div class="card">
+<h3>Workspace Root</h3>
+<p><code class="code-ref">engine/Cargo.toml</code> — all crates, features, dependencies</p>
+</div>
+<div class="card">
+<h3>Capture Entry</h3>
+<p><code class="code-ref">engine/crates/capture/src/lib.rs</code> — <code class="code-ref">CaptureEngine::new()</code>, backends</p>
+</div>
+<div class="card">
+<h3>Detection Core</h3>
+<p><code class="code-ref">engine/crates/detection/src/engine.rs</code> — <code class="code-ref">DetectionEngine::process()</code></p>
+</div>
+<div class="card">
+<h3>Control Plane API</h3>
+<p><code class="code-ref">engine/crates/control-plane/src/server.rs</code> — REST endpoints</p>
+</div>
+<div class="card">
+<h3>Dashboard Store</h3>
+<p><code class="code-ref">dashboard/src/stores/dashboardStore.ts</code> — unified state</p>
+</div>
+<div class="card">
+<h3>Agent Runtime</h3>
+<p><code class="code-ref">engine/crates/agents/src/framework.rs</code> — registry, fleet</p>
+</div>
+</div>
+</div>
+
+<div class="nav">
+<a href="#" onclick="alert('Next lesson: eBPF/XDP Deep Dive')">← Previous</a>
+<a href="#" onclick="alert('Next lesson: eBPF/XDP Deep Dive')">Next: eBPF/XDP Deep Dive →</a>
+</div>
+</div>
+
+<script>
+// Generate the architecture SVG diagram
+const svgNS = "http://www.w3.org/2000/svg";
+const svg = document.createElementNS(svgNS, "svg");
+svg.setAttribute("viewBox", "0 0 800 600");
+svg.style.width = "100%";
+svg.style.height = "100%";
+
+// Color palette
+const colors = {
+  bg: "#0b0d10",
+  cardBg: "#111418",
+  border: "#2a2f36",
+  accent: "#00d4aa",
+  accentDim: "#00d4aa40",
+  hi: "#ffffff",
+  mid: "#b8b8b8",
+  lo: "#6a6a6a",
+  faint: "#3a3a3a",
+  dataPlane: "#00d4aa",
+  controlPlane: "#ffaa00",
+  dashboardPlane: "#aa66ff",
+  wifi: "#ff66aa",
+  hardening: "#66aaff",
+  agents: "#ffaa66"
+};
+
+// Helper functions
+function rect(x, y, w, h, r, fill, stroke, strokeWidth = 1) {
+  const el = document.createElementNS(svgNS, "rect");
+  el.setAttribute("x", x); el.setAttribute("y", y);
+  el.setAttribute("width", w); el.setAttribute("height", h);
+  el.setAttribute("rx", r); el.setAttribute("ry", r);
+  el.setAttribute("fill", fill); el.setAttribute("stroke", stroke);
+  el.setAttribute("stroke-width", strokeWidth);
+  return el;
+}
+function text(x, y, content, attrs = {}) {
+  const el = document.createElementNS(svgNS, "text");
+  el.setAttribute("x", x); el.setAttribute("y", y);
+  el.textContent = content;
+  Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k, v));
+  return el;
+}
+function line(x1, y1, x2, y2, stroke, strokeWidth = 1, dash = null) {
+  const el = document.createElementNS(svgNS, "line");
+  el.setAttribute("x1", x1); el.setAttribute("y1", y1);
+  el.setAttribute("x2", x2); el.setAttribute("y2", y2);
+  el.setAttribute("stroke", stroke); el.setAttribute("stroke-width", strokeWidth);
+  if (dash) el.setAttribute("stroke-dasharray", dash);
+  return el;
+}
+function path(d, fill, stroke, strokeWidth = 1) {
+  const el = document.createElementNS(svgNS, "path");
+  el.setAttribute("d", d);
+  el.setAttribute("fill", fill); el.setAttribute("stroke", stroke);
+  el.setAttribute("stroke-width", strokeWidth);
+  return el;
+}
+function group(children, attrs = {}) {
+  const el = document.createElementNS(svgNS, "g");
+  children.forEach(c => el.appendChild(c));
+  Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k, v));
+  return el;
+}
+
+// Draw background
+svg.appendChild(rect(0, 0, 800, 600, 0, colors.bg, "none"));
+
+// Title bar
+svg.appendChild(rect(20, 10, 760, 36, 4, colors.cardBg, colors.border));
+svg.appendChild(text(40, 34, "netsword Architecture — Three Planes, Twelve Crates, Four Dashboard Modules", {
+  fill: colors.hi, "font-size": "14", "font-weight": "600", "font-family": "system-ui"
+}));
+
+// ===== DATA PLANE (left) =====
+const dataPlaneX = 20, dataPlaneY = 60, dataPlaneW = 360, dataPlaneH = 320;
+svg.appendChild(rect(dataPlaneX, dataPlaneY, dataPlaneW, dataPlaneH, 8, colors.cardBg, colors.dataPlane, 2));
+svg.appendChild(text(dataPlaneX + 16, dataPlaneY + 28, "DATA PLANE", {
+  fill: colors.dataPlane, "font-size": "12", "font-weight": "700", "font-family": "system-ui", "letter-spacing": "1"
+}));
+
+const dataCrates = [
+  {name: "capture", desc: "AF_PACKET, XDP, DPDK", y: 100},
+  {name: "parsers", desc: "30+ protocols", y: 140},
+  {name: "detection", desc: "DSL, Hyperscan, Sigma, WASM", y: 180},
+  {name: "response", desc: "Actions, playbooks, approvals", y: 220},
+  {name: "telemetry", desc: "Prometheus, OTel, audit", y: 260},
+  {name: "config", desc: "Versioned, drift, rollback", y: 300}
+];
+
+dataCrates.forEach((c, i) => {
+  const y = dataPlaneY + c.y;
+  // Crate box
+  svg.appendChild(rect(dataPlaneX + 16, y, dataPlaneW - 32, 32, 4, colors.bg, colors.border));
+  // Name
+  svg.appendChild(text(dataPlaneX + 24, y + 20, c.name, {
+    fill: colors.hi, "font-size": "11", "font-weight": "600", "font-family": "monospace"
+  }));
+  // Description
+  svg.appendChild(text(dataPlaneX + 140, y + 20, c.desc, {
+    fill: colors.lo, "font-size": "9", "font-family": "system-ui"
+  }));
+  // Flow arrow between crates
+  if (i < dataCrates.length - 1) {
+    const arrowY = y + 32;
+    svg.appendChild(path(`M ${dataPlaneX + dataPlaneW/2} ${arrowY} L ${dataPlaneX + dataPlaneW/2} ${arrowY + 8}`, "none", colors.dataPlane, 1.5));
+    svg.appendChild(path(`M ${dataPlaneX + dataPlaneW/2 - 4} ${arrowY + 4} L ${dataPlaneX + dataPlaneW/2} ${arrowY + 8} L ${dataPlaneX + dataPlaneW/2 + 4} ${arrowY + 4}`, "none", colors.dataPlane, 1.5));
+  }
+});
+
+// ===== CONTROL PLANE (middle) =====
+const ctrlPlaneX = 400, ctrlPlaneY = 60, ctrlPlaneW = 380, ctrlPlaneH = 320;
+svg.appendChild(rect(ctrlPlaneX, ctrlPlaneY, ctrlPlaneW, ctrlPlaneH, 8, colors.cardBg, colors.controlPlane, 2));
+svg.appendChild(text(ctrlPlaneX + 16, ctrlPlaneY + 28, "CONTROL PLANE", {
+  fill: colors.controlPlane, "font-size": "12", "font-weight": "700", "font-family": "system-ui", "letter-spacing": "1"
+}));
+
+const ctrlCrates = [
+  {name: "control-plane", desc: "mTLS/SPIFFE, RBAC, MFA, Audit, DR, Simulation", y: 100, h: 100},
+  {name: "wifi", desc: "Monitor, Rogue AP, PMKID/SAE, Fingerprinting", y: 210, h: 70},
+  {name: "local-hardening", desc: "ARP/NDP, DHCP, Canaries, Lateral, Win/Linux/macOS", y: 290, h: 70}
+];
+
+ctrlCrates.forEach(c => {
+  const y = ctrlPlaneY + c.y;
+  svg.appendChild(rect(ctrlPlaneX + 16, y, ctrlPlaneW - 32, c.h, 4, colors.bg, colors.border));
+  svg.appendChild(text(ctrlPlaneX + 24, y + 20, c.name, {
+    fill: colors.hi, "font-size": "11", "font-weight": "600", "font-family": "monospace"
+  }));
+  svg.appendChild(text(ctrlPlaneX + 160, y + 20, c.desc, {
+    fill: colors.lo, "font-size": "9", "font-family": "system-ui"
+  }));
+  if (c.h > 50) {
+    svg.appendChild(text(ctrlPlaneX + 24, y + 40, "  ├── identity.rs  ├── rbac.rs  ├── mfa.rs", {fill: colors.faint, "font-size": "8", "font-family": "monospace"}));
+    svg.appendChild(text(ctrlPlaneX + 24, y + 52, "  ├── audit.rs  ├── config.rs  ├── simulation.rs  ├── recovery.rs", {fill: colors.faint, "font-size": "8", "font-family": "monospace"}));
+  }
+});
+
+// Connection: Data Plane → Control Plane
+svg.appendChild(path(`M ${dataPlaneX + dataPlaneW} ${dataPlaneY + 160} L ${ctrlPlaneX} ${ctrlPlaneY + 160}`, "none", colors.accentDim, 1.5));
+svg.appendChild(path(`M ${ctrlPlaneX - 8} ${ctrlPlaneY + 156} L ${ctrlPlaneX} ${ctrlPlaneY + 160} L ${ctrlPlaneX - 8} ${ctrlPlaneY + 164}`, "none", colors.accentDim, 1.5));
+svg.appendChild(text(dataPlaneX + dataPlaneW + 10, ctrlPlaneY + 155, "config\npush", {fill: colors.accent, "font-size": "8", "text-anchor": "start"}));
+
+// ===== DASHBOARD PLANE (right) =====
+const dashPlaneX = 20, dashPlaneY = 400, dashPlaneW = 760, dashPlaneH = 180;
+svg.appendChild(rect(dashPlaneX, dashPlaneY, dashPlaneW, dashPlaneH, 8, colors.cardBg, colors.dashboardPlane, 2));
+svg.appendChild(text(dashPlaneX + 16, dashPlaneY + 28, "DASHBOARD PLANE (React/TypeScript/Zustand)", {
+  fill: colors.dashboardPlane, "font-size": "12", "font-weight": "700", "font-family": "system-ui", "letter-spacing": "1"
+}));
+
+const dashModules = [
+  {name: "Topology", desc: "Live graph, React Flow, WebSocket", x: 40},
+  {name: "Alerts", desc: "Table, timeline, heatmap, explainability", x: 220},
+  {name: "Threat Hunt", desc: "Query builder, scheduler, export", x: 400},
+  {name: "Compliance", desc: "Frameworks, DPIA, evidence, gaps, reports", x: 580}
+];
+
+dashModules.forEach(m => {
+  const x = dashPlaneX + m.x;
+  svg.appendChild(rect(x, dashPlaneY + 50, 160, 110, 6, colors.bg, colors.border));
+  svg.appendChild(text(x + 80, dashPlaneY + 75, m.name, {
+    fill: colors.hi, "font-size": "11", "font-weight": "600", "font-family": "system-ui", "text-anchor": "middle"
+  }));
+  svg.appendChild(text(x + 80, dashPlaneY + 95, m.desc, {
+    fill: colors.lo, "font-size": "8", "font-family": "system-ui", "text-anchor": "middle"
+  }));
+});
+
+// Unified store box
+svg.appendChild(rect(dashPlaneX + 16, dashPlaneY + 165, dashPlaneW - 32, 30, 4, colors.dashboardPlane + "20", colors.dashboardPlane, 1));
+svg.appendChild(text(dashPlaneX + dashPlaneW/2, dashPlaneY + 185, "dashboardStore.ts (Zustand) — Cross-module refs • Global search • WebSocket • Alert correlation • Notifications • Layout persistence", {
+  fill: colors.dashboardPlane, "font-size": "9", "font-weight": "500", "font-family": "system-ui", "text-anchor": "middle"
+}));
+
+// ===== AGENTS (bottom left, spanning) =====
+const agentsX = 20, agentsY = 390, agentsW = 360, agentsH = 0; // placeholder
+
+// Connection: Control Plane → Dashboard
+svg.appendChild(path(`M ${ctrlPlaneX + ctrlPlaneW/2} ${ctrlPlaneY + ctrlPlaneH} L ${ctrlPlaneX + ctrlPlaneW/2} ${dashPlaneY}`, "none", colors.accentDim, 1.5));
+svg.appendChild(path(`M ${ctrlPlaneX + ctrlPlaneW/2 - 4} ${dashPlaneY - 8} L ${ctrlPlaneX + ctrlPlaneW/2} ${dashPlaneY} L ${ctrlPlaneX + ctrlPlaneW/2 + 4} ${dashPlaneY - 8}`, "none", colors.accentDim, 1.5));
+
+// Legend
+const legendY = 590;
+svg.appendChild(text(20, legendY, "Legend:", {fill: colors.mid, "font-size": "9", "font-weight": "600"}));
+const legendItems = [
+  {color: colors.dataPlane, label: "Data Plane"},
+  {color: colors.controlPlane, label: "Control Plane"},
+  {color: colors.dashboardPlane, label: "Dashboard Plane"},
+];
+legendItems.forEach((item, i) => {
+  const x = 80 + i * 180;
+  svg.appendChild(rect(x, legendY - 10, 12, 12, 2, item.color, "none"));
+  svg.appendChild(text(x + 18, legendY, item.label, {fill: colors.mid, "font-size": "9"}));
+});
+
+// Mount
+document.getElementById("architecture-svg").appendChild(svg);
+</script>
+</body>
+</html>

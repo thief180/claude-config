@@ -1,0 +1,137 @@
+# ADR-001: Stack Selection
+
+**Status:** Accepted  
+**Date:** 2026-11-25  
+**Deciders:** Architecture Team  
+**Tags:** technology, rust, go, wasm, ebpf, xdp
+
+## Context
+
+NetShield requiere un stack tecnológico que cumpla con requisitos contradictorios: rendimiento extremo (10+ Gbps line rate), seguridad de memoria (network-facing code), portabilidad (Linux/Windows/macOS/OpenWrt), extensibilidad (plugins), y operación en kernel space (eBPF/XDP).
+
+## Decision
+
+### Por Módulo
+
+| Módulo | Lenguage/Runtime | Justificación |
+|--------|------------------|---------------|
+| **Core Engine** | **Rust** (AF_XDP/eBPF userspace) | Memory safety sin GC, zero-cost abstractions, AF_XDP zero-copy, ecosystem (pnet, xdp, aya), deterministic latency, no runtime |
+| **Agent (Endpoint)** | **Go** (userspace) + **eBPF** (kernel) | Go: cross-compilation trivial, goroutines para telemetría concurrente, excelente tooling, deployment single binary. eBPF: kernel visibility (syscalls, network, FS) via Aya (Rust) o cilium/ebpf (Go) |
+| **Controller** | **Go** (gRPC/REST) | Mismo runtime que agent (shared libs), gRPC-first, k8s ecosystem, SPIRE/SPIFFE SDK maduro, OPA/Rego integration |
+| **Plugins** | **WASM** (wasmtime/wasm3) | Sandboxed, multi-language (Rust, Go, TS, Python), resource limits (fuel/memory/time), hot-reload, signature verification, OCI distribution |
+| **Kernel Programs** | **eBPF** (XDP, TC, kprobe, uprobe, tracepoint) | XDP: early drop (DDoS, ARP/NDP). TC: L7 classification, DHCP. kprobe/uprobe: syscall tracing. CO-RE (BTF) para portabilidad kernel 5.10+ |
+| **WiFi Module** | **Rust** (userspace) + **nl80211** | rust-nl80211 para monitor mode, channel hopping, frame injection. Sin C FFI inseguro. Regulatory database (crda/wireless-regdb) |
+| **Dashboard Backend** | **Go** (GraphQL/REST + WebSocket) | Shared types con controller, TanStack Query compatibility, real-time subscriptions |
+| **Dashboard Frontend** | **React 18 + TypeScript + Vite** | Ecosystem maduro, WCAG 2.1 AA accessible components (Radix UI), Cytoscape.js para topología, Web Workers para heavy compute |
+
+### Librerías Críticas
+
+| Área | Librería | Versión Mínima | Propósito |
+|------|----------|----------------|-----------|
+| **eBPF (Rust)** | `aya` | 0.12+ | eBPF development framework, CO-RE, maps, programs |
+| **eBPF (Go)** | `cilium/ebpf` | 0.12+ | eBPF Go bindings, CO-RE, BTF |
+| **AF_XDP** | `xdp` / `afxdp` | 0.5+ | Zero-copy packet processing |
+| **Network Parsing** | `pnet` | 0.35+ | Packet parsing/construction (Ethernet, IP, TCP, UDP, DNS, HTTP) |
+| **TLS Parsing** | `tls-parser` / `rustls` | 0.5+ / 0.23+ | JA3, SNI, cert parsing sin terminación TLS |
+| **Serialization** | `serde` + `bincode` / `prost` | 1.0+ / 1.3+ / 0.12+ | High-performance binary (bincode) + protobuf (prost) |
+| **Telemetry** | `opentelemetry` | 0.25+ | Metrics, traces, logs - OTLP export |
+| **Policy** | `opa` / `rego` | 0.60+ | Policy as code, WASM compilation |
+| **Identity** | `spiffe` / `spire` | 1.5+ / 1.8+ | SPIFFE IDs, SVID rotation, workload attestation |
+| **Crypto** | `aws-lc-rs` / `ring` | 0.1+ / 0.17+ | FIPS-validated (aws-lc-rs), TLS, signatures |
+| **WASM Runtime** | `wasmtime` | 20+ | Component model, fuel metering, async |
+| **Config** | `figment` / `serde` | 0.10+ | Layered config (file, env, CLI) |
+| **Logging** | `tracing` + `tracing-subscriber` | 0.1+ | Structured logging, OpenTelemetry bridge |
+
+### Versiones y Compatibilidad
+
+| Componente | Versión Mínima | Política |
+|------------|----------------|----------|
+| **Rust** | 1.78+ (MSRV) | MSRV bump cada 6 meses, testado en CI |
+| **Go** | 1.22+ | Toolchain version pinned en `go.mod` |
+| **Kernel Linux** | 5.10+ (BTF/CO-RE) | 5.10 LTS mínimo, 6.1+ recomendado |
+| **Windows** | 10 19044+ / 11 | eBPF for Windows (preview), EndpointSecurity alternative |
+| **macOS** | 13+ (Ventura) | EndpointSecurity framework, Network Extension |
+| **OpenWrt** | 23.05+ | Kernel 5.15+, musl libc, opkg packaging |
+
+## Alternatives Considered
+
+| Opción | Rechazada Por |
+|--------|---------------|
+| **C/C++ Engine** | Memory safety risks en network-facing code, manual memory management, no modern tooling |
+| **C++ eBPF (libbpf)** | Sin memory safety, FFI complejo, CO-RE tooling menos maduro que aya/cilium-ebpf |
+| **Java/Kotlin (JVM)** | GC pauses inaceptables en data plane, startup latency, memory overhead, no eBPF nativo |
+| **Python** | GIL, performance, no kernel access, solo para tooling/scripts |
+| **LuaJIT (OpenResty style)** | Solo para scripting embebido, no para core engine |
+| **V8/Node.js (WASM host)** | Overhead alto, sandbox escapes históricos, wasmtime más ligero y seguro |
+| **Custom Plugin SDK (dylib/so)** | No sandboxing, ABI instability, security risk, deployment complexity |
+
+## Consequences
+
+### Positive
+- ✅ **Memory safety** en todo código network-facing (Rust) y control plane (Go)
+- ✅ **Performance**: AF_XDP zero-copy, eBPF kernel-level, sin GC en data plane
+- ✅ **Portabilidad**: Cross-compilation Go/Rust, CO-RE eBPF, single binaries
+- ✅ **Extensibilidad**: WASM sandboxed, multi-language, resource limits, OCI distribution
+- ✅ **Ecosystem**: Maduro en Rust (network, crypto, async) y Go (cloud, k8s, gRPC)
+
+### Negative / Trade-offs
+- ⚠️ **Two languages** (Rust + Go) en core — mitigado: boundaries claros (gRPC/protobuf), shared types via `prost`
+- ⚠️ **eBPF complexity** — verifier, CO-RE, kernel version matrix — mitigado: integration tests en kernel matrix CI
+- ⚠️ **WASM runtime overhead** — ~10-20% vs native — mitigado: solo para plugins, no data plane crítico
+- ⚠️ **Windows/macOS eBPF gaps** — mitigado: abstraction layer, alternative implementations (ETW, EndpointSecurity)
+
+### Risks
+- 🔴 **Kernel version fragmentation** → CI matrix testing obligatorio (5.10, 5.15, 6.1, 6.6, 6.12 LTS)
+- 🔴 **eBPF verifier changes** → Pin kernel headers, test en each release candidate
+- 🔴 **WASM component model maturity** → wasmtime 20+ estable, pero component model evolving
+
+## Implementation Notes
+
+### Build System
+```toml
+# Cargo workspace (Rust)
+[workspace]
+members = ["engine", "wifi-module", "ebpf-programs", "plugins-sdk"]
+resolver = "2"
+
+# Go modules
+# controller/go.mod, agent/go.mod, dashboard/backend/go.mod
+```
+
+### Cross-Compilation Targets
+```bash
+# Rust
+x86_64-unknown-linux-gnu        # Linux glibc
+x86_64-unknown-linux-musl       # Linux musl (OpenWrt, static)
+aarch64-unknown-linux-gnu       # ARM64 Linux
+x86_64-pc-windows-msvc          # Windows
+aarch64-apple-darwin            # macOS Apple Silicon
+x86_64-apple-darwin             # macOS Intel
+
+# Go
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+GOOS=darwin GOARCH=amd64 CGO_ENABLED=0
+GOOS=linux GOARCH=mipsle CGO_ENABLED=0  # OpenWrt MIPS
+```
+
+### eBPF CO-RE Build
+```bash
+# Compile once, run everywhere via BTF
+cargo build --target=bpfel-unknown-none --release
+# Output: target/bpfel-unknown-none/release/*.elf
+# Embed in Go/Rust binary via include_bytes! or aya::Bpf::load
+```
+
+## References
+
+- [aya-rs](https://github.com/aya-rs/aya) — eBPF framework for Rust
+- [cilium/ebpf](https://github.com/cilium/ebpf) — eBPF Go library
+- [AF_XDP](https://www.kernel.org/doc/html/latest/networking/af_xdp.html) — Zero-copy XDP sockets
+- [WASM Component Model](https://github.com/WebAssembly/component-model) — Plugin interface standard
+- [SPIFFE/SPIRE](https://spiffe.io/) — Workload identity
+- ADR-002: Deployment Model
+- ADR-003: Zero Trust Architecture
+- ADR-004: Control Plane Security

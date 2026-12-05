@@ -1,0 +1,67 @@
+//! Response engine with approval-gated disruptive actions
+
+pub mod actions;
+pub mod approval;
+pub mod engine;
+pub mod firewall;
+pub mod quarantine;
+pub mod types;
+pub mod telemetry;
+
+use anyhow::Result;
+use std::sync::Arc;
+use tracing::info;
+
+use crate::engine::ResponseEngine;
+use crate::telemetry::ResponseTelemetry;
+use crate::types::{ResponseConfig, ResponseEvent};
+
+/// Main response module entry point
+pub struct ResponseModule {
+    engine: Arc<ResponseEngine>,
+}
+
+impl ResponseModule {
+    /// Create a new response module
+    pub async fn new(config: ResponseConfig, telemetry: ResponseTelemetry) -> Result<Self> {
+        info!("Initializing response module");
+        let engine = Arc::new(ResponseEngine::new(config, telemetry).await?);
+        Ok(Self { engine })
+    }
+
+    /// Execute a response action
+    pub async fn execute(&self, event: &ResponseEvent) -> Result<Vec<ResponseAction>> {
+        self.engine.execute(event).await
+    }
+
+    /// Get pending approval requests
+    pub fn pending_approvals(&self) -> Vec<ApprovalRequest> {
+        self.engine.pending_approvals()
+    }
+
+    /// Approve or deny a pending action
+    pub async fn respond_to_approval(&self, request_id: &str, approved: bool, reason: Option<String>) -> Result<()> {
+        self.engine.respond_to_approval(request_id, approved, reason).await
+    }
+
+    /// Shutdown the response module
+    pub async fn shutdown(self) -> Result<()> {
+        self.engine.shutdown().await
+    }
+}
+
+use crate::types::{ResponseAction, ApprovalRequest};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry::ResponseTelemetry;
+
+    #[tokio::test]
+    async fn test_response_module_creation() {
+        let config = ResponseConfig::default();
+        let telemetry = ResponseTelemetry::disabled();
+        let module = ResponseModule::new(config, telemetry).await;
+        assert!(module.is_ok());
+    }
+}

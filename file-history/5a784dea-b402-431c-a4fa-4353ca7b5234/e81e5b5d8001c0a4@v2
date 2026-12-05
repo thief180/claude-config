@@ -1,0 +1,16 @@
+#!/bin/bash
+# Simple watchdog loop - runs every 5 minutes
+# Run this in a separate terminal or tmux session
+
+cd /c/projects/netshield
+
+echo "Starting egregore watchdog loop (every 5 minutes)..."
+echo "Press Ctrl+C to stop"
+echo ""
+
+while true; do
+    echo "[$(date '+%H:%M:%S')] Running watchdog..."
+    .egregore/watchdog.sh
+    echo "[$(date '+%H:%M:%S')] Watchdog done. Sleeping 5 minutes..."
+    sleep 300
+done

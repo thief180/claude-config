@@ -1,0 +1,81 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/validate_brand_safety.py" },
+          { "type": "command", "command": "python3 .claude/hooks/validate_rate_limits.py" }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/validate_brand_safety.py" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/log_content_evidence.py" },
+          { "type": "command", "command": "python3 .claude/hooks/validate_compliance_output.py" }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          { "type": "command", "command": "ruff check --force-exclude" },
+          { "type": "command", "command": "mypy --strict --namespace-packages" }
+        ]
+      }
+    ]
+  },
+  "mcpServers": {
+    "instagram-graph": {
+      "command": "python3",
+      "args": ["-m", "mcp_instagram_graph"],
+      "env": {
+        "IG_APP_ID": "${IG_APP_ID}",
+        "IG_APP_SECRET": "${IG_APP_SECRET}",
+        "IG_ACCESS_TOKEN": "${IG_ACCESS_TOKEN}",
+        "IG_BUSINESS_ACCOUNT_ID": "${IG_BUSINESS_ACCOUNT_ID}"
+      }
+    },
+    "facebook-marketing": {
+      "command": "python3",
+      "args": ["-m", "mcp_facebook_marketing"],
+      "env": {
+        "FB_APP_ID": "${FB_APP_ID}",
+        "FB_APP_SECRET": "${FB_APP_SECRET}",
+        "FB_ACCESS_TOKEN": "${FB_ACCESS_TOKEN}",
+        "FB_AD_ACCOUNT_ID": "${FB_AD_ACCOUNT_ID}"
+      }
+    },
+    "postgres-content": {
+      "command": "python3",
+      "args": ["-m", "mcp_postgres", "postgresql://user:pass@localhost:5432/perfume_content"]
+    },
+    "redis-queue": {
+      "command": "python3",
+      "args": ["-m", "mcp_redis", "redis://localhost:6379/0"]
+    },
+    "claude-api": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-claude"],
+      "env": {
+        "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"
+      }
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-playwright"]
+    },
+    "virustotal": {
+      "command": "python3",
+      "args": ["-m", "mcp_virustotal"],
+      "env": { "VT_API_KEY": "${VT_API_KEY}" }
+    }
+  }
+}

@@ -1,0 +1,180 @@
+/**
+ * Simple HTTPS Forward Proxy for Hugging Face API
+ * Supports HTTP CONNECT tunneling for HTTPS targets
+ * Can be used as sidecar proxy for Docker containers
+ * Uses DNS-over-HTTPS (DoH) for reliable DNS resolution in Docker
+ */
+
+const http = require('http');
+const https = require('https');
+const net = require('net');
+const dns = require('dns');
+
+const PORT = process.env.PROXY_PORT || 8080;
+const TARGET_HOST = process.env.PROXY_TARGET_HOST || 'api-inference.huggingface.co';
+const TARGET_PORT = process.env.PROXY_TARGET_PORT || 443;
+const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
+const DOH_URL = 'https://cloudflare-dns.com/dns-query'; // Cloudflare DoH endpoint
+
+function log(level, message, ...args) {
+  const levels = { debug: 0, info: 1, warn: 2, error: 3 };
+  if (levels[level] >= levels[LOG_LEVEL]) {
+    console.log(`[${new Date().toISOString()}] [${level.toUpperCase()}] ${message}`, ...args);
+  }
+}
+
+// DNS resolution via DNS-over-HTTPS (bypasses Docker internal DNS)
+async function resolveViaDoH(hostname) {
+  const url = `${DOH_URL}?name=${encodeURIComponent(hostname)}&type=A`;
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, {
+      headers: { 'Accept': 'application/dns-json' },
+      timeout: 5000
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        try {
+          const result = JSON.parse(data);
+          if (result.Answer && result.Answer.length > 0) {
+            const ips = result.Answer
+              .filter(r => r.type === 1) // A record
+              .map(r => r.data);
+            if (ips.length > 0) {
+              log('debug', `DoH resolved ${hostname} to ${ips[0]}`);
+              resolve(ips[0]);
+              return;
+            }
+          }
+          reject(new Error(`No A record found for ${hostname}`));
+        } catch (e) {
+          reject(new Error(`DoH parse error: ${e.message}`));
+        }
+      });
+    });
+    req.on('error', (err) => reject(new Error(`DoH request failed: ${err.message}`)));
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('DoH timeout'));
+    });
+  });
+}
+
+// Create HTTP server
+const server = http.createServer((req, res) => {
+  log('debug', `HTTP Request: ${req.method} ${req.url}`);
+
+  // Health check endpoint
+  if (req.method === 'GET' && req.url === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'ok', target: `${TARGET_HOST}:${TARGET_PORT}` }));
+    return;
+  }
+
+  // Handle regular HTTP requests (not CONNECT)
+  if (req.method !== 'CONNECT') {
+    // Forward to target (assuming target supports HTTP)
+    const targetUrl = `https://${TARGET_HOST}${req.url}`;
+    log('info', `Forwarding HTTP to: ${targetUrl}`);
+
+    const proxyReq = https.request(targetUrl, {
+      method: req.method,
+      headers: req.headers,
+      agent: new https.Agent({ keepAlive: true })
+    }, (proxyRes) => {
+      res.writeHead(proxyRes.statusCode, proxyRes.headers);
+      proxyRes.pipe(res);
+    });
+
+    proxyReq.on('error', (err) => {
+      log('error', `Proxy request error: ${err.message}`);
+      res.writeHead(502);
+      res.end('Bad Gateway');
+    });
+
+    req.pipe(proxyReq);
+    return;
+  }
+
+  // CONNECT requests are handled by server.on('connect') below
+  res.writeHead(400);
+  res.end('CONNECT must be handled by server connect event');
+});
+
+// Handle HTTPS CONNECT tunneling - this is the correct way in Node.js
+server.on('connect', async (req, clientSocket, head) => {
+  const targetUrl = req.url;
+  log('info', `CONNECT request to: ${targetUrl}`);
+
+  // Parse target host:port
+  const [host, portStr] = targetUrl.split(':');
+  const port = parseInt(portStr) || 443;
+
+  // Resolve DNS via DoH (bypasses Docker internal DNS)
+  let resolvedIp;
+  try {
+    resolvedIp = await resolveViaDoH(host);
+    log('debug', `DoH resolved ${host} to ${resolvedIp}`);
+  } catch (err) {
+    log('error', `DoH resolution failed for ${host}: ${err.message}`);
+    // Fallback to system resolver
+    try {
+      const addresses = await new Promise((resolve, reject) => {
+        dns.resolve4(host, (err, addresses) => {
+          if (err) reject(err);
+          else resolve(addresses);
+        });
+      });
+      if (addresses && addresses.length > 0) {
+        resolvedIp = addresses[0];
+        log('debug', `Fallback resolved ${host} to ${resolvedIp}`);
+      } else {
+        throw new Error('No addresses found');
+      }
+    } catch (fallbackErr) {
+      log('error', `Fallback DNS also failed: ${fallbackErr.message}`);
+      clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+      clientSocket.end();
+      return;
+    }
+  }
+
+  // Connect to target using resolved IP
+  const targetSocket = net.connect(port, resolvedIp, () => {
+    log('debug', `Connected to ${host}:${port}`);
+    // Send 200 Connection Established
+    clientSocket.write('HTTP/1.1 200 Connection Established\r\n' +
+                       'Proxy-agent: Node.js-Proxy\r\n' +
+                       '\r\n');
+    // Pipe data between client and target
+    targetSocket.write(head);
+    targetSocket.pipe(clientSocket);
+    clientSocket.pipe(targetSocket);
+  });
+
+  targetSocket.on('error', (err) => {
+    log('error', `Target connection error: ${err.message}`);
+    clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    clientSocket.end();
+  });
+
+  clientSocket.on('error', (err) => {
+    log('debug', `Client socket error: ${err.message}`);
+    targetSocket.destroy();
+  });
+});
+
+server.on('clientError', (err, socket) => {
+  log('error', `Client error: ${err.message}`);
+  socket.destroy();
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  log('info', `HTTPS Proxy listening on port ${PORT}`);
+  log('info', `Target: ${TARGET_HOST}:${TARGET_PORT}`);
+});
+
+process.on('SIGTERM', () => {
+  log('info', 'SIGTERM received, shutting down...');
+  server.close(() => process.exit(0));
+});

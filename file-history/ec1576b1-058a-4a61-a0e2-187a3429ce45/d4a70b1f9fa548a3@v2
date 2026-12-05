@@ -1,0 +1,225 @@
+# Promtail configuration for Perfume Marketing Automation
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  # Application logs
+  - job_name: perfume-app
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: perfume-app
+          environment: production
+          __path__: /app/logs/*.log
+
+  # Nginx access logs
+  - job_name: nginx-access
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: nginx-access
+          environment: production
+          __path__: /var/log/nginx/access.log
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            remote_addr: remote_addr
+            request: request
+            status: status
+            body_bytes_sent: body_bytes_sent
+            request_time: request_time
+            upstream_response_time: upstream_response_time
+            http_referrer: http_referrer
+            http_user_agent: http_user_agent
+            http_x_forwarded_for: http_x_forwarded_for
+      - labels:
+          timestamp:
+          remote_addr:
+          status:
+          request:
+      - timestamp:
+          source: timestamp
+          format: RFC3339
+
+  # Nginx error logs
+  - job_name: nginx-error
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: nginx-error
+          environment: production
+          __path__: /var/log/nginx/error.log
+    pipeline_stages:
+      - regex:
+          expression: '^(?P<timestamp>\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}) \[(?P<level>\w+)\] (?P<message>.*)$'
+      - labels:
+          level:
+      - timestamp:
+          source: timestamp
+          format: '2006/01/02 15:04:05'
+
+  # Content operations audit log
+  - job_name: content-operations
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: content-operations
+          environment: production
+          __path__: /app/logs/content_operations.log
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            action: action
+            content_id: content_id
+            user: user
+            output_hash: output_hash
+            status: status
+            details: details
+      - labels:
+          action:
+          content_id:
+          status:
+      - timestamp:
+          source: timestamp
+          format: RFC3339
+
+  # Compliance validation logs
+  - job_name: compliance-validation
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: compliance-validation
+          environment: production
+          __path__: /app/logs/compliance_validation.log
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            content_id: content_id
+            passed: passed
+            violations: violations
+            warnings: warnings
+      - labels:
+          content_id:
+          passed:
+      - timestamp:
+          source: timestamp
+          format: RFC3339
+
+  # API request logs (structured)
+  - job_name: api-requests
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: api-requests
+          environment: production
+          __path__: /app/logs/api_requests.log
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            method: method
+            path: path
+            status_code: status_code
+            response_time_ms: response_time_ms
+            user_id: user_id
+            ip: ip
+      - labels:
+          method:
+          path:
+          status_code:
+      - timestamp:
+          source: timestamp
+          format: RFC3339
+
+  # Scheduler logs
+  - job_name: scheduler
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: scheduler
+          environment: production
+          __path__: /app/logs/scheduler.log
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            event: event
+            content_id: content_id
+            scheduled_at: scheduled_at
+            platform: platform
+            status: status
+      - labels:
+          event:
+          content_id:
+          platform:
+          status:
+      - timestamp:
+          source: timestamp
+          format: RFC3339
+
+  # Webhook processing logs
+  - job_name: webhooks
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: webhooks
+          environment: production
+          __path__: /app/logs/webhooks.log
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            event_type: event_type
+            payload_hash: payload_hash
+            status: status
+            processing_time_ms: processing_time_ms
+      - labels:
+          event_type:
+          status:
+      - timestamp:
+          source: timestamp
+          format: RFC3339
+
+  # Rate limiter logs
+  - job_name: rate-limiter
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: rate-limiter
+          environment: production
+          __path__: /app/logs/rate_limiter.log
+    pipeline_stages:
+      - json:
+          expressions:
+            timestamp: timestamp
+            platform: platform
+            limit_type: limit_type
+            current_usage: current_usage
+            limit: limit
+            allowed: allowed
+      - labels:
+          platform:
+          limit_type:
+          allowed:
+      - timestamp:
+          source: timestamp
+          format: RFC3339

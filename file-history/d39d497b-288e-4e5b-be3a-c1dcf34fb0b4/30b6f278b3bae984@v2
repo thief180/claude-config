@@ -1,0 +1,170 @@
+//! Telemetry integration for capture engine
+
+use anyhow::Result;
+use netsword_telemetry::{TelemetryModule, types::TelemetryConfig};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Capture telemetry wrapper
+pub struct CaptureTelemetry {
+    module: Option<Arc<TelemetryModule>>,
+    interface_name: String,
+    last_export: Instant,
+    export_interval: Duration,
+}
+
+impl CaptureTelemetry {
+    /// Create new capture telemetry (returns None if telemetry not configured)
+    pub async fn new(config: &TelemetryConfig, interface_name: &str) -> Result<Option<Self>> {
+        if !config.metrics.enabled {
+            return Ok(None);
+        }
+
+        let module = Arc::new(TelemetryModule::new(config.clone()).await?);
+        Ok(Some(Self {
+            module: Some(module),
+            interface_name: interface_name.to_string(),
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(config.metrics.interval_seconds),
+        }))
+    }
+
+    /// Create disabled telemetry (no-op)
+    pub fn disabled() -> Self {
+        Self {
+            module: None,
+            interface_name: String::new(),
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(60),
+        }
+    }
+
+    /// Record received packet
+    pub fn record_packet(&self, len: usize) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "capture.packets.received",
+                1.0,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                    ("direction".into(), "ingress".into()),
+                ],
+            );
+            module.record_metric(
+                "capture.bytes.received",
+                len as f64,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                    ("direction".into(), "ingress".into()),
+                ],
+            );
+        }
+    }
+
+    /// Record dropped packet
+    pub fn record_drop(&self, len: usize) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "capture.packets.dropped",
+                1.0,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                    ("reason".into(), "buffer_full".into()),
+                ],
+            );
+            module.record_metric(
+                "capture.bytes.dropped",
+                len as f64,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                ],
+            );
+        }
+    }
+
+    /// Record error
+    pub fn record_error(&self, error_type: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "capture.errors",
+                1.0,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                    ("error_type".into(), error_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record batch processing latency
+    pub fn record_batch_latency(&self, latency_ns: u64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "capture.batch.latency_ns",
+                latency_ns as f64,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                ],
+            );
+        }
+    }
+
+    /// Record PPS/BPS (calculated periodically)
+    pub fn record_throughput(&self, pps: f64, bps: f64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "capture.throughput.pps",
+                pps,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                ],
+            );
+            module.record_metric(
+                "capture.throughput.bps",
+                bps,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                ],
+            );
+        }
+    }
+
+    /// Record queue depth
+    pub fn record_queue_depth(&self, depth: usize, capacity: usize) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "capture.queue.depth",
+                depth as f64,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                ],
+            );
+            module.record_metric(
+                "capture.queue.capacity",
+                capacity as f64,
+                vec![
+                    ("interface".into(), self.interface_name.clone()),
+                ],
+            );
+            if capacity > 0 {
+                module.record_metric(
+                    "capture.queue.utilization",
+                    depth as f64 / capacity as f64,
+                    vec![
+                        ("interface".into(), self.interface_name.clone()),
+                    ],
+                );
+            }
+        }
+    }
+
+    /// Check if telemetry is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.module.is_some()
+    }
+
+    /// Get Prometheus metrics endpoint
+    pub fn prometheus_registry(&self) -> Option<&prometheus::Registry> {
+        self.module.as_ref().and_then(|m| m.metrics().prometheus_registry())
+    }
+}

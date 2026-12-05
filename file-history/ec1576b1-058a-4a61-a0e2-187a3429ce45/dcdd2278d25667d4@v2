@@ -1,0 +1,253 @@
+version: '3.8'
+
+services:
+  # =============================================================================
+  # Redis - Rate limiting, caching, queues
+  # =============================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: perfume-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - perfume-network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  # =============================================================================
+  # PostgreSQL - Primary database
+  # =============================================================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: perfume-postgres
+    environment:
+      POSTGRES_DB: perfume_marketing
+      POSTGRES_USER: ${POSTGRES_USER:-perfume_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-perfume_pass}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-perfume_user} -d perfume_marketing"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - perfume-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+
+  # =============================================================================
+  # Main Application - Webhook handler, API
+  # =============================================================================
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    container_name: perfume-app
+    environment:
+      - ENVIRONMENT=development
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-perfume_user}:${POSTGRES_PASSWORD:-perfume_pass}@postgres:5432/perfume_marketing
+      - REDIS_URL=redis://redis:6379/0
+      - META_APP_ID=${META_APP_ID}
+      - META_APP_SECRET=${META_APP_SECRET}
+      - INSTAGRAM_BUSINESS_ACCOUNT_ID=${INSTAGRAM_BUSINESS_ACCOUNT_ID}
+      - FACEBOOK_PAGE_ID=${FACEBOOK_PAGE_ID}
+      - META_REDIRECT_URI=${META_REDIRECT_URI}
+      - SECRET_KEY=${SECRET_KEY}
+      - WEBHOOK_VERIFY_TOKEN=${WEBHOOK_VERIFY_TOKEN}
+      - LOG_LEVEL=DEBUG
+      - PYTHONPATH=/app
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+      - /app/.venv
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - perfume-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+    command: >
+      sh -c "python -m instagram.webhooks"
+
+  # =============================================================================
+  # Content Worker - Background content generation & publishing
+  # =============================================================================
+  content-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+    container_name: perfume-content-worker
+    environment:
+      - ENVIRONMENT=development
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-perfume_user}:${POSTGRES_PASSWORD:-perfume_pass}@postgres:5432/perfume_marketing
+      - REDIS_URL=redis://redis:6379/0
+      - META_APP_ID=${META_APP_ID}
+      - META_APP_SECRET=${META_APP_SECRET}
+      - INSTAGRAM_BUSINESS_ACCOUNT_ID=${INSTAGRAM_BUSINESS_ACCOUNT_ID}
+      - FACEBOOK_PAGE_ID=${FACEBOOK_PAGE_ID}
+      - META_REDIRECT_URI=${META_REDIRECT_URI}
+      - SECRET_KEY=${SECRET_KEY}
+      - LOG_LEVEL=INFO
+      - PYTHONPATH=/app
+    volumes:
+      - .:/app
+      - /app/.venv
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - perfume-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+    command: >
+      sh -c "python -m content.scheduler.auto_poster"
+
+  # =============================================================================
+  # Analytics Worker - Performance tracking & reporting
+  # =============================================================================
+  analytics-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: scheduler
+    container_name: perfume-analytics-worker
+    environment:
+      - ENVIRONMENT=development
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-perfume_user}:${POSTGRES_PASSWORD:-perfume_pass}@postgres:5432/perfume_marketing
+      - REDIS_URL=redis://redis:6379/0
+      - META_APP_ID=${META_APP_ID}
+      - META_APP_SECRET=${META_APP_SECRET}
+      - INSTAGRAM_BUSINESS_ACCOUNT_ID=${INSTAGRAM_BUSINESS_ACCOUNT_ID}
+      - FACEBOOK_PAGE_ID=${FACEBOOK_PAGE_ID}
+      - LOG_LEVEL=INFO
+      - PYTHONPATH=/app
+    volumes:
+      - .:/app
+      - /app/.venv
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      - perfume-network
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+    command: >
+      sh -c "python -m analytics.performance_tracker"
+
+  # =============================================================================
+  # Prometheus - Metrics collection
+  # =============================================================================
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: perfume-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-lifecycle'
+    networks:
+      - perfume-network
+    profiles:
+      - monitoring
+
+  # =============================================================================
+  # Grafana - Visualization
+  # =============================================================================
+  grafana:
+    image: grafana/grafana:10.1.0
+    container_name: perfume-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - perfume-network
+    profiles:
+      - monitoring
+
+  # =============================================================================
+  # Ngrok - Webhook tunneling for local development
+  # =============================================================================
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: perfume-ngrok
+    environment:
+      - NGROK_AUTHTOKEN=${NGROK_AUTHTOKEN}
+    command: http app:8000
+    ports:
+      - "4040:4040"
+    depends_on:
+      - app
+    networks:
+      - perfume-network
+    profiles:
+      - tunneling
+
+volumes:
+  redis_data:
+  postgres_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  perfume-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

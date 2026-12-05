@@ -1,0 +1,48 @@
+{{candidate_name}}
+{{location}} | {{phone}} | {{email}} | [LinkedIn]({{linkedin}})
+
+{{date}}
+
+**{{recruiter_name}}**
+{{company}}
+{{company_location}}
+
+**Re: Application for {{job_title}} ({{job_id}}) — {{match_score}}% Match**
+
+Dear {{recruiter_name}},
+
+I'm writing to express my strong interest in the **{{job_title}}** position at **{{company}}**. With {{cv_experience_years}}+ years of experience in {{top_skills_joined}} and a proven track record of {{key_achievement}}, I'm confident I can make an immediate impact on your team.
+
+### Why I'm a Strong Match
+
+{{#each match_evidence}}
+- **{{skill}}**: {{evidence}}
+{{/each}}
+
+### What I Bring
+
+**Technical Excellence:** {{technical_summary}}
+
+**Impact-Driven Delivery:** {{impact_summary}}
+
+**Collaboration & Growth:** {{collaboration_summary}}
+
+### Why {{company}}
+
+I've been following {{company}}'s work in {{company_focus}} and am particularly drawn to {{specific_reason}}. Your commitment to {{company_value}} aligns perfectly with my professional values, and I'd welcome the opportunity to contribute to {{specific_initiative_or_goal}}.
+
+I'd love to discuss how my background in {{primary_expertise}} can help {{company}} achieve its goals. I'm available for a conversation at your convenience.
+
+Thank you for your time and consideration.
+
+Best regards,
+
+{{candidate_name}}
+{{phone}} | {{email}} | [LinkedIn]({{linkedin}})
+
+---
+
+**Attachments:**
+- Tailored CV ({{cv_version}})
+- Portfolio: {{portfolio_url}}
+- GitHub: {{github_url}}

@@ -1,0 +1,681 @@
+"""
+Caption Writer - Perfume caption templates and generation engine.
+
+Supports four content pillars:
+- Educational: Ingredient deep-dives, how-to guides, fragrance science
+- Lifestyle: Atmospheric, occasion-based, emotional storytelling
+- UGC: Community features, reviews, layering combos, Q&A
+- Promotional: Launches, sales, limited editions, brand partnerships
+
+All captions include FTC-compliant disclosures (#ad #sponsored #gifted).
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any
+from typing_extensions import Self
+
+from pydantic import BaseModel, Field
+
+from content.generators.fragrance_profiler import (
+    FragranceProfile,
+    Occasion,
+    OlfactoryFamily,
+    PriceTier,
+    Season,
+)
+from content.generators.hook_generator import HookGenerator, HookFormat, HookType
+
+
+class ContentPillar(str, Enum):
+    """Content strategy pillars."""
+    EDUCATIONAL = "educational"
+    LIFESTYLE = "lifestyle"
+    UGC = "ugc"
+    PROMOTIONAL = "promotional"
+
+
+class DisclosureType(str, Enum):
+    """FTC disclosure types."""
+    AD = "ad"                    # Paid partnership
+    SPONSORED = "sponsored"      # Sponsored content
+    GIFTED = "gifted"            # Gifted/PR product
+    AFFILIATE = "affiliate"      # Affiliate link
+    OWN_BRAND = "own_brand"      # Own product
+    NONE = "none"                # Organic, no material connection
+
+
+class CaptionLength(str, Enum):
+    """Caption length presets."""
+    SHORT = "short"       # 50-150 chars
+    MEDIUM = "medium"     # 150-500 chars
+    LONG = "long"         # 500-2200 chars (Instagram max)
+    MICRO = "micro"       # <50 chars (Reels overlay)
+
+
+@dataclass(frozen=True)
+class CaptionTemplate:
+    """Immutable caption template."""
+    pillar: ContentPillar
+    name: str
+    structure: list[str]  # Ordered sections: hook, body, cta, hashtags, disclosure
+    required_fields: list[str]
+    optional_fields: list[str]
+    best_for: list[str]
+    avg_engagement_rate: float = 0.0
+
+
+class CaptionWriter:
+    """Generates compliant, engaging captions for perfume content."""
+
+    # Caption templates by pillar
+    TEMPLATES: list[CaptionTemplate] = [
+        # EDUCATIONAL TEMPLATES
+        CaptionTemplate(
+            pillar=ContentPillar.EDUCATIONAL,
+            name="ingredient_deep_dive",
+            structure=[
+                "hook",
+                "ingredient_story",
+                "science_fact",
+                "practical_tip",
+                "cta_educational",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["fragrance_name", "key_ingredient", "ingredient_origin", "science_fact", "practical_tip"],
+            optional_fields=["perfumer_quote", "history", "pairing_suggestion"],
+            best_for=["ingredient_spotlight", "note_education", "raw_material_stories"],
+            avg_engagement_rate=0.067,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.EDUCATIONAL,
+            name="fragrance_science",
+            structure=[
+                "hook",
+                "myth_bust",
+                "explanation",
+                "evidence",
+                "application_tip",
+                "cta_save",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["myth", "explanation", "application_tip"],
+            optional_fields=["study_reference", "expert_name", "fragrance_name"],
+            best_for=["myth_busting", "application_guides", "longevity_tips"],
+            avg_engagement_rate=0.072,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.EDUCATIONAL,
+            name="selection_guide",
+            structure=[
+                "hook",
+                "problem_statement",
+                "framework_intro",
+                "criteria_1",
+                "criteria_2",
+                "criteria_3",
+                "recommendation",
+                "cta_guide",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["problem", "criteria_1", "criteria_2", "criteria_3", "recommendation"],
+            optional_fields=["fragrance_name", "budget_range", "occasion"],
+            best_for=["how_to_choose", "occasion_guides", "seasonal_guides"],
+            avg_engagement_rate=0.058,
+        ),
+
+        # LIFESTYLE TEMPLATES
+        CaptionTemplate(
+            pillar=ContentPillar.LIFESTYLE,
+            name="atmospheric_moment",
+            structure=[
+                "hook",
+                "scene_setting",
+                "fragrance_experience",
+                "emotional_connection",
+                "cta_feeling",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["scene", "fragrance_name", "feeling", "emotional_connection"],
+            optional_fields=["time_of_day", "weather", "memory", "music_pairing"],
+            best_for=["mood_content", "seasonal_vibes", "travel_diaries"],
+            avg_engagement_rate=0.054,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.LIFESTYLE,
+            name="occasion_wear_test",
+            structure=[
+                "hook",
+                "occasion_context",
+                "fragrance_choice_reason",
+                "real_time_experience",
+                "compliment_count",
+                "verdict",
+                "cta_occasion",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["occasion", "fragrance_name", "reason", "experience", "compliment_count", "verdict"],
+            optional_fields=["outfit", "location", "duration", "layering"],
+            best_for=["date_night", "office_appropriate", "wedding_guest", "formal_events"],
+            avg_engagement_rate=0.061,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.LIFESTYLE,
+            name="daily_signature",
+            structure=[
+                "hook",
+                "morning_ritual",
+                "fragrance_moment",
+                "throughout_day",
+                "evening_reflection",
+                "cta_signature",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["fragrance_name", "morning_note", "day_evolution", "evening_thought"],
+            optional_fields=["season", "mood", "productivity", "compliments"],
+            best_for=["signature_scent", "daily_wear", "collection_favorites"],
+            avg_engagement_rate=0.049,
+        ),
+
+        # UGC TEMPLATES
+        CaptionTemplate(
+            pillar=ContentPillar.UGC,
+            name="community_qa",
+            structure=[
+                "hook",
+                "question",
+                "my_answer",
+                "community_answers",
+                "cta_answer",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["question", "my_answer"],
+            optional_fields=["fragrance_name", "top_responses", "expert_input"],
+            best_for=["q_and_a", "fragrance_advice", "comparison_help"],
+            avg_engagement_rate=0.083,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.UGC,
+            name="layering_combo",
+            structure=[
+                "hook",
+                "combo_intro",
+                "fragrance_a",
+                "fragrance_b",
+                "ratio_tested",
+                "result_description",
+                "occasion_fit",
+                "cta_layering",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["fragrance_a", "fragrance_b", "ratio", "result", "occasion"],
+            optional_fields=["season", "longevity_boost", "sillage_change", "compliment_story"],
+            best_for=["layering_guides", "combo_reviews", "budget_hacks"],
+            avg_engagement_rate=0.078,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.UGC,
+            name="blind_comparison",
+            structure=[
+                "hook",
+                "setup",
+                "fragrance_a_reveal",
+                "fragrance_b_reveal",
+                "similarities",
+                "differences",
+                "winner_verdict",
+                "cta_vote",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["fragrance_a", "fragrance_b", "similarities", "differences", "winner"],
+            optional_fields=["price_comparison", "longevity_comparison", "projection_comparison"],
+            best_for=["dupe_comparison", "designer_vs_niche", "reformulation_check"],
+            avg_engagement_rate=0.089,
+        ),
+
+        # PROMOTIONAL TEMPLATES
+        CaptionTemplate(
+            pillar=ContentPillar.PROMOTIONAL,
+            name="launch_announcement",
+            structure=[
+                "hook",
+                "launch_details",
+                "key_features",
+                "availability",
+                "early_access",
+                "cta_shop",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["fragrance_name", "brand", "launch_date", "key_features", "availability"],
+            optional_fields=["perfumer", "inspiration", "notes_highlight", "packaging", "price"],
+            best_for=["new_launch", "limited_edition", "reformulation"],
+            avg_engagement_rate=0.042,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.PROMOTIONAL,
+            name="sale_promotion",
+            structure=[
+                "hook",
+                "offer_summary",
+                "top_picks",
+                "discount_details",
+                "urgency",
+                "cta_shop_now",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["offer", "discount", "top_picks", "deadline"],
+            optional_fields=["code", "min_spend", "exclusions", "fragrance_names"],
+            best_for=["seasonal_sale", "flash_sale", "clearance", "bundle_deals"],
+            avg_engagement_rate=0.038,
+        ),
+        CaptionTemplate(
+            pillar=ContentPillar.PROMOTIONAL,
+            name="brand_partnership",
+            structure=[
+                "hook",
+                "partnership_context",
+                "brand_story",
+                "personal_experience",
+                "why_this_brand",
+                "offer_for_followers",
+                "cta_partnership",
+                "hashtags",
+                "disclosure",
+            ],
+            required_fields=["brand", "partnership_type", "personal_experience", "offer"],
+            optional_fields=["fragrance_name", "brand_values", "sustainability", "heritage"],
+            best_for=["ambassadorship", "affiliate", "collab_launch"],
+            avg_engagement_rate=0.035,
+        ),
+    ]
+
+    def __init__(
+        self,
+        hook_generator: HookGenerator | None = None,
+        rng: random.Random | None = None,
+        templates_dir: Path | None = None,
+    ):
+        self._hook_generator = hook_generator or HookGenerator()
+        self._rng = rng or random.Random()
+        self._templates_by_pillar: dict[ContentPillar, list[CaptionTemplate]] = {}
+        self._build_indices()
+        self._templates_dir = templates_dir
+
+    def _build_indices(self) -> None:
+        for template in self.TEMPLATES:
+            self._templates_by_pillar.setdefault(template.pillar, []).append(template)
+
+    def get_templates(
+        self,
+        pillar: ContentPillar | None = None,
+        min_engagement: float = 0.0,
+    ) -> list[CaptionTemplate]:
+        """Get templates filtered by criteria."""
+        if pillar:
+            candidates = self._templates_by_pillar.get(pillar, [])
+        else:
+            candidates = self.TEMPLATES
+        return [t for t in candidates if t.avg_engagement_rate >= min_engagement]
+
+    def write_caption(
+        self,
+        fragrance: FragranceProfile,
+        pillar: ContentPillar,
+        template_name: str | None = None,
+        custom_fields: dict[str, Any] | None = None,
+        disclosure: DisclosureType = DisclosureType.NONE,
+        brand_partner: str | None = None,
+        length: CaptionLength = CaptionLength.MEDIUM,
+    ) -> str:
+        """Generate a complete caption for a fragrance."""
+        # Select template
+        templates = self.get_templates(pillar)
+        if not templates:
+            raise ValueError(f"No templates for pillar: {pillar}")
+
+        if template_name:
+            template = next((t for t in templates if t.name == template_name), None)
+            if not template:
+                raise ValueError(f"Template not found: {template_name}")
+        else:
+            # Weight by engagement rate
+            weights = [t.avg_engagement_rate + 0.01 for t in templates]
+            template = self._rng.choices(templates, weights=weights, k=1)[0]
+
+        # Build context
+        context = self._build_context(fragrance, pillar, custom_fields or {}, disclosure, brand_partner)
+
+        # Generate hook
+        hook_format = HookFormat.CAPTION_OPENING
+        hook = self._hook_generator.generate_hook(
+            fragrance,
+            format=hook_format,
+            content_pillar=pillar.value,
+        )
+        context["hook"] = hook
+
+        # Render sections
+        sections = []
+        for section_name in template.structure:
+            section_content = self._render_section(section_name, context, template, fragrance)
+            if section_content:
+                sections.append(section_content)
+
+        # Join with appropriate spacing
+        caption = "\n\n".join(sections)
+
+        # Apply length constraint
+        caption = self._apply_length_constraint(caption, length)
+
+        return caption.strip()
+
+    def write_caption_set(
+        self,
+        fragrance: FragranceProfile,
+        pillar: ContentPillar,
+        count: int = 3,
+        disclosure: DisclosureType = DisclosureType.NONE,
+        brand_partner: str | None = None,
+        vary_templates: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Generate multiple caption variations."""
+        templates = self.get_templates(pillar)
+        if not templates:
+            raise ValueError(f"No templates for pillar: {pillar}")
+
+        results = []
+        used_templates = set()
+
+        for i in range(count):
+            available = [t for t in templates if t.name not in used_templates] if vary_templates else templates
+            if not available:
+                available = templates
+
+            template = self._rng.choice(available)
+            used_templates.add(template.name)
+
+            caption = self.write_caption(
+                fragrance,
+                pillar,
+                template_name=template.name,
+                disclosure=disclosure,
+                brand_partner=brand_partner,
+            )
+
+            results.append({
+                "caption": caption,
+                "template": template.name,
+                "pillar": pillar.value,
+                "fragrance_id": fragrance.id,
+                "estimated_engagement": template.avg_engagement_rate,
+                "character_count": len(caption),
+            })
+
+        return results
+
+    def _build_context(
+        self,
+        fragrance: FragranceProfile,
+        pillar: ContentPillar,
+        custom_fields: dict[str, Any],
+        disclosure: DisclosureType,
+        brand_partner: str | None,
+    ) -> dict[str, Any]:
+        """Build rendering context from fragrance and inputs."""
+        ctx = fragrance.to_content_context()
+        ctx.update({
+            "pillar": pillar.value,
+            "disclosure": self._render_disclosure(disclosure, brand_partner),
+            "disclosure_type": disclosure.value,
+            "brand_partner": brand_partner,
+            "current_date": datetime.now().strftime("%B %d, %Y"),
+            "current_season": self._get_current_season(),
+        })
+        ctx.update(custom_fields)
+        return ctx
+
+    def _render_section(
+        self,
+        section_name: str,
+        context: dict[str, Any],
+        template: CaptionTemplate,
+        fragrance: FragranceProfile,
+    ) -> str | None:
+        """Render a single caption section."""
+        renderers = {
+            "hook": lambda: context.get("hook", ""),
+            "ingredient_story": lambda: self._render_ingredient_story(context),
+            "science_fact": lambda: context.get("science_fact", ""),
+            "practical_tip": lambda: f"💡 Pro tip: {context.get('practical_tip', '')}",
+            "myth_bust": lambda: f"🛑 Myth: {context.get('myth', '')}",
+            "explanation": lambda: context.get("explanation", ""),
+            "evidence": lambda: f"📊 {context.get('evidence', '')}" if context.get("evidence") else "",
+            "application_tip": lambda: f"✨ Try this: {context.get('application_tip', '')}",
+            "problem_statement": lambda: context.get("problem", ""),
+            "framework_intro": lambda: "Here's my 3-step framework:",
+            "criteria_1": lambda: f"1️⃣ {context.get('criteria_1', '')}",
+            "criteria_2": lambda: f"2️⃣ {context.get('criteria_2', '')}",
+            "criteria_3": lambda: f"3️⃣ {context.get('criteria_3', '')}",
+            "recommendation": lambda: f"🎯 My pick: {context.get('recommendation', '')}",
+            "scene_setting": lambda: self._render_scene_setting(context),
+            "fragrance_experience": lambda: self._render_fragrance_experience(context, fragrance),
+            "emotional_connection": lambda: context.get("emotional_connection", ""),
+            "occasion_context": lambda: f"Occasion: {context.get('occasion', '').replace('_', ' ').title()}",
+            "fragrance_choice_reason": lambda: f"I chose {context.get('fragrance_name', '')} because {context.get('reason', '')}",
+            "real_time_experience": lambda: context.get("experience", ""),
+            "compliment_count": lambda: f"💬 Compliments received: {context.get('compliment_count', 'several')}",
+            "verdict": lambda: f"✅ Verdict: {context.get('verdict', '')}",
+            "morning_ritual": lambda: f"☀️ Morning: {context.get('morning_note', '')}",
+            "fragrance_moment": lambda: f"First spray: {context.get('first_spray', context.get('fragrance_name', ''))}",
+            "throughout_day": lambda: f"By afternoon: {context.get('day_evolution', '')}",
+            "evening_reflection": lambda: f"🌙 Evening thought: {context.get('evening_thought', '')}",
+            "question": lambda: f"❓ {context.get('question', '')}",
+            "my_answer": lambda: f"My take: {context.get('my_answer', '')}",
+            "community_answers": lambda: self._render_community_answers(context),
+            "combo_intro": lambda: "Today's layering experiment:",
+            "fragrance_a": lambda: f"🌿 Base: {context.get('fragrance_a', '')}",
+            "fragrance_b": lambda: f"✨ Top: {context.get('fragrance_b', '')}",
+            "ratio_tested": lambda: f"Ratio: {context.get('ratio', '1:1')}",
+            "result_description": lambda: context.get("result", ""),
+            "occasion_fit": lambda: f"Perfect for: {context.get('occasion', '')}",
+            "setup": lambda: f"Blind test: {context.get('fragrance_a', '')} vs {context.get('fragrance_b', '')}",
+            "fragrance_a_reveal": lambda: f"A was: {context.get('fragrance_a', '')}",
+            "fragrance_b_reveal": lambda: f"B was: {context.get('fragrance_b', '')}",
+            "similarities": lambda: f"Similar: {context.get('similarities', '')}",
+            "differences": lambda: f"Different: {context.get('differences', '')}",
+            "winner_verdict": lambda: f"🏆 Winner: {context.get('winner', '')}",
+            "launch_details": lambda: f"🚀 {context.get('fragrance_name', '')} by {context.get('brand', '')} launches {context.get('launch_date', '')}",
+            "key_features": lambda: self._render_key_features(context),
+            "availability": lambda: f"Available at: {context.get('availability', '')}",
+            "early_access": lambda: f"🔗 Early access: {context.get('early_access', '')}" if context.get("early_access") else "",
+            "offer_summary": lambda: f"🎁 {context.get('offer', '')}",
+            "top_picks": lambda: self._render_top_picks(context),
+            "discount_details": lambda: f"Use code {context.get('code', 'FRAGRANCE20')} for {context.get('discount', '')} off",
+            "urgency": lambda: f"⏰ Ends {context.get('deadline', 'soon')}",
+            "partnership_context": lambda: f"Partnering with {context.get('brand_partner', context.get('brand', ''))} for {context.get('partnership_type', 'a collaboration')}",
+            "brand_story": lambda: context.get("brand_story", ""),
+            "personal_experience": lambda: context.get("personal_experience", ""),
+            "why_this_brand": lambda: context.get("why_this_brand", ""),
+            "offer_for_followers": lambda: f"💝 For you: {context.get('offer', '')}",
+            "cta_educational": lambda: "💾 Save this for your next fragrance shop!",
+            "cta_save": lambda: "💾 Save to try later!",
+            "cta_guide": lambda: "👇 Which criteria matters most to you?",
+            "cta_feeling": lambda: "What memory does this scent unlock for you?",
+            "cta_occasion": lambda: f"What's your go-to for {context.get('occasion', 'this occasion')}?",
+            "cta_signature": lambda: "What's your current signature scent?",
+            "cta_answer": lambda: "Drop your answer below! 👇",
+            "cta_layering": lambda: "What's your favorite combo? Tell me! 👇",
+            "cta_vote": lambda: "Vote A or B in comments! 🗳️",
+            "cta_shop": lambda: "🛍️ Link in bio to shop",
+            "cta_shop_now": lambda: "🛍️ Shop now - link in bio!",
+            "cta_partnership": lambda: "✨ Check them out via my link in bio",
+            "hashtags": lambda: self._render_hashtags(context, fragrance),
+            "disclosure": lambda: context.get("disclosure", ""),
+        }
+
+        renderer = renderers.get(section_name)
+        if renderer:
+            content = renderer()
+            return content if content else None
+        return None
+
+    def _render_ingredient_story(self, context: dict[str, Any]) -> str:
+        ingredient = context.get("key_ingredient", "this note")
+        origin = context.get("ingredient_origin", "sourced globally")
+        return f"🌿 **{ingredient}** — {origin}"
+
+    def _render_scene_setting(self, context: dict[str, Any]) -> str:
+        scene = context.get("scene", "")
+        time = context.get("time_of_day", "")
+        weather = context.get("weather", "")
+        parts = [p for p in [scene, time, weather] if p]
+        return " 📍 ".join(parts) if parts else ""
+
+    def _render_fragrance_experience(self, context: dict[str, Any], fragrance: FragranceProfile) -> str:
+        name = context.get("fragrance_name", fragrance.name)
+        feeling = context.get("feeling", "elevated")
+        return f"Wearing {name} makes me feel {feeling}."
+
+    def _render_community_answers(self, context: dict[str, Any]) -> str:
+        responses = context.get("top_responses", [])
+        if not responses:
+            return ""
+        lines = [f"💬 \"{r}\"" for r in responses[:3]]
+        return "Community says:\n" + "\n".join(lines)
+
+    def _render_key_features(self, context: dict[str, Any]) -> str:
+        features = context.get("key_features", [])
+        if isinstance(features, str):
+            features = [features]
+        if not features:
+            return ""
+        return "Key features:\n" + "\n".join(f"✨ {f}" for f in features[:5])
+
+    def _render_top_picks(self, context: dict[str, Any]) -> str:
+        picks = context.get("top_picks", [])
+        if isinstance(picks, str):
+            picks = [picks]
+        if not picks:
+            return ""
+        return "Top picks:\n" + "\n".join(f"🌟 {p}" for p in picks[:5])
+
+    def _render_hashtags(self, context: dict[str, Any], fragrance: FragranceProfile) -> str:
+        """Generate relevant hashtag block."""
+        tags = set()
+
+        # Brand & fragrance
+        tags.add(f"#{fragrance.brand.lower().replace(' ', '')}")
+        tags.add(f"#{fragrance.name.lower().replace(' ', '')}")
+
+        # Family & category
+        tags.add(f"#{fragrance.olfactory_family.value}fragance")
+        tags.add(f"#{fragrance.olfactory_family.value}perfume")
+
+        # Concentration
+        tags.add(f"#{fragrance.concentration.value}")
+
+        # Season
+        for s in fragrance.seasons:
+            tags.add(f"#{s.value}favorites")
+            tags.add(f"#{s.value}scents")
+
+        # Occasion
+        for o in fragrance.occasions:
+            tags.add(f"#{o.value}")
+
+        # Price tier
+        tags.add(f"#{fragrance.price_tier.value}perfume")
+
+        # Pillars
+        tags.add(f"#{context.get('pillar', 'perfume')}content")
+
+        # Generic high-performers
+        tags.update([
+            "#perfumelover", "#fragrancecommunity", "#scentaddict",
+            "#perfumecollection", "#fragrancereview", "#smellgood",
+        ])
+
+        # Limit to 30 (Instagram max) and format
+        selected = list(tags)[:30]
+        return " ".join(selected)
+
+    def _render_disclosure(self, disclosure: DisclosureType, brand_partner: str | None) -> str:
+        """Render FTC-compliant disclosure."""
+        if disclosure == DisclosureType.NONE:
+            return ""
+
+        disclosures = {
+            DisclosureType.AD: f"#ad @{brand_partner}" if brand_partner else "#ad",
+            DisclosureType.SPONSORED: f"#sponsored @{brand_partner}" if brand_partner else "#sponsored",
+            DisclosureType.GIFTED: f"#gifted @{brand_partner}" if brand_partner else "#gifted",
+            DisclosureType.AFFILIATE: "#affiliate #ad",
+            DisclosureType.OWN_BRAND: "#ownbrand",
+        }
+        return disclosures.get(disclosure, "")
+
+    def _apply_length_constraint(self, caption: str, length: CaptionLength) -> str:
+        """Trim caption to length preset."""
+        limits = {
+            CaptionLength.MICRO: 50,
+            CaptionLength.SHORT: 150,
+            CaptionLength.MEDIUM: 500,
+            CaptionLength.LONG: 2200,
+        }
+        max_len = limits[length]
+        if len(caption) <= max_len:
+            return caption
+
+        # Truncate at last complete sentence before limit
+        truncated = caption[:max_len]
+        last_period = truncated.rfind(".")
+        last_newline = truncated.rfind("\n")
+        cut_point = max(last_period, last_newline)
+        if cut_point > max_len * 0.5:
+            return caption[:cut_point + 1]
+        return truncated + "..."
+
+    def _get_current_season(self) -> str:
+        month = datetime.now().month
+        if month in [3, 4, 5]:
+            return Season.SPRING.value
+        elif month in [6, 7, 8]:
+            return Season.SUMMER.value
+        elif month in [9, 10, 11]:
+            return Season.AUTUMN.value
+        return Season.WINTER.value
+
+
+def create_educational_writer() -> CaptionWriter:
+    """Pre-configured writer for educational content."""
+    return CaptionWriter()
+
+
+def create_lifestyle_writer() -> CaptionWriter:
+    """Pre-configured writer for lifestyle content."""
+    return CaptionWriter()
+
+
+def create_ugc_writer() -> CaptionWriter:
+    """Pre-configured writer for UGC content."""
+    return CaptionWriter()
+
+
+def create_promotional_writer() -> CaptionWriter:
+    """Pre-configured writer for promotional content."""
+    return CaptionWriter()

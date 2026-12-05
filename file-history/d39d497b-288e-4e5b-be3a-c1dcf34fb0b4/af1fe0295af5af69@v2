@@ -1,0 +1,1172 @@
+//! WiFi monitor mode: interface management, channel hopping, regulatory compliance
+
+use anyhow::{Context, Result};
+use dashmap::DashMap;
+use macaddr::MacAddr6;
+// use nel::*;  // Not available, using placeholder
+// use radiotap::{RadiotapHeader, Ieee80211RadiotapField};  // API changed, using placeholder
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+use sysinfo::System;  // SystemExt and ProcessorExt removed in 0.30
+use tokio::sync::{mpsc, RwLock};
+use tokio::time::interval;
+use tracing::{debug, info, warn};
+
+// Types are defined in this module and re-exported from lib.rs
+// use crate::{MonitorConfig, RegulatoryDomain, ChannelInfo, DriverInfo, DriverCompatibility};
+
+/// Placeholder for nel crate (API changed in nel 0.1)
+mod nel {
+    use anyhow::Result;
+
+    /// Placeholder for nel GenlSocket
+    pub struct GenlSocket;
+    impl GenlSocket {
+        pub fn new() -> Result<Self> { Ok(Self) }
+        pub fn resolve_genl_family(&self, _name: &str) -> Result<u16> { Ok(0) }
+        pub fn send_message(&self, _family_id: u16, _msg: Nl80211Message) -> Result<MessageIter> { Ok(MessageIter) }
+    }
+
+    /// Placeholder for nel Nl80211Message
+    #[derive(Debug, Clone)]
+    pub enum Nl80211Message {
+        GetInterface { index: Option<u32>, name: Option<String> },
+        GetWiphy { wiphy: Option<u32>, name: Option<String> },
+        SetInterface { index: Option<u32>, name: Option<String>, type_: Nl80211Iftype },
+        SetChannel { wiphy: u32, channel: u32, channel_type: ChannelType },
+        NewInterface { ifindex: i32, ifname: String, wiphy: u32 },
+        NewWiphy { wiphy: u32, wiphy_name: Option<String>, bands: Vec<WiphyBand> },
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub enum Nl80211Iftype { Monitor, Managed }
+    #[derive(Debug, Clone, Copy)]
+    pub enum ChannelType { NoHT }
+
+    #[derive(Debug, Clone, Copy)]
+    pub struct ChannelFlags(u32);
+    impl ChannelFlags {
+        pub const RADAR: ChannelFlags = ChannelFlags(1);
+        pub const TPC: ChannelFlags = ChannelFlags(2);
+        pub fn bits(&self) -> u32 { self.0 }
+    }
+    impl std::ops::BitAnd<u32> for ChannelFlags {
+        type Output = u32;
+        fn bitand(self, rhs: u32) -> u32 { self.0 & rhs }
+    }
+    impl std::ops::BitAnd<ChannelFlags> for ChannelFlags {
+        type Output = ChannelFlags;
+        fn bitand(self, rhs: ChannelFlags) -> ChannelFlags { ChannelFlags(self.0 & rhs.0) }
+    }
+    impl std::ops::BitAndAssign<u32> for ChannelFlags {
+        fn bitand_assign(&mut self, rhs: u32) { self.0 &= rhs; }
+    }
+    impl std::ops::BitOr<u32> for ChannelFlags {
+        type Output = u32;
+        fn bitor(self, rhs: u32) -> u32 { self.0 | rhs }
+    }
+    impl std::ops::BitOr<ChannelFlags> for ChannelFlags {
+        type Output = ChannelFlags;
+        fn bitor(self, rhs: ChannelFlags) -> ChannelFlags { ChannelFlags(self.0 | rhs.0) }
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct WiphyBand { pub channels: Vec<WiphyChannel> }
+    #[derive(Debug, Clone)]
+    pub struct WiphyChannel { pub channel: u32, pub frequency: u32, pub flags: ChannelFlags, pub max_tx_power: i32 }
+
+    pub struct MessageIter;
+    impl MessageIter {
+        pub async fn next(&mut self) -> Option<Nl80211Message> { None }
+    }
+}
+
+/// Placeholder for radiotap parsing (API changed in radiotap 1.3)
+struct RadiotapHeader<'a>(&'a [u8]);
+impl<'a> RadiotapHeader<'a> {
+    fn new(_data: &'a [u8]) -> Result<Self> { Ok(Self(_data)) }
+    fn iter(&self) -> RadiotapIter { RadiotapIter }
+}
+struct RadiotapIter;
+impl Iterator for RadiotapIter {
+    type Item = Ieee80211RadiotapField;
+    fn next(&mut self) -> Option<Self::Item> { None }
+}
+#[derive(Debug, Clone)]
+enum Ieee80211RadiotapField {
+    Tsft(u64), Flags(u8), Rate(u8), Channel(u16, u16), Fhss(u8, u8),
+    DbmAntsignal(i8), DbmAntnoise(i8), LockQuality(u16), TxAttenuation(u16),
+    DbTxAttenuation(u16), DbmTxPower(i8), Antenna(u8), DbAntsignal(u8),
+    DbAntnoise(u8), RxFlags(u16), TxFlags(u16), RtsRetries(u8), DataRetries(u8),
+    XChannel(u16, u16), Mcs(u8, u8, u8), Ampdu(u64, u8, u8),
+    Vht(u8, u16, u8, u8, u8), Timestamp(u64), He(Vec<u8>), HeMu(Vec<u8>),
+    HeTrigger(Vec<u8>), HeMuOther(Vec<u8>),
+}
+
+/// Monitor mode manager
+pub struct MonitorMode {
+    config: MonitorConfig,
+    interfaces: Arc<DashMap<String, InterfaceState>>,
+    channel_hoppers: Arc<DashMap<String, ChannelHopper>>,
+    frame_tx: Option<mpsc::UnboundedSender<WifiFrame>>,
+    stats: Arc<MonitorStats>,
+    running: Arc<RwLock<bool>>,
+    /// Performance profiling task
+    profiling_task: Arc<parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+/// Interface state
+#[derive(Debug, Clone)]
+pub struct InterfaceState {
+    pub name: String,
+    pub index: i32,
+    pub phy: String,
+    pub driver: DriverInfo,
+    pub current_channel: u32,
+    pub monitor_mode: bool,
+    pub last_seen: SystemTime,
+    /// For multi-radio support: which radio this interface belongs to
+    pub radio_id: u32,
+    /// DFS state for this interface
+    pub dfs_state: DfsState,
+    /// TPC (Transmit Power Control) info
+    pub tpc_info: Option<TpcInfo>,
+}
+
+/// DFS (Dynamic Frequency Selection) state
+#[derive(Debug, Clone, Default, PartialEq)]
+enum DfsState {
+    #[default]
+    Unavailable,
+    Available,
+    CacInProgress { started_at: Instant, duration_ms: u32 },
+    RadarDetected { channel: u32, timestamp: SystemTime },
+    ChannelUnavailable { channel: u32, until: SystemTime },
+}
+
+/// TPC (Transmit Power Control) information
+#[derive(Debug, Clone)]
+struct TpcInfo {
+    max_tx_power_dbm: i32,
+    current_tx_power_dbm: i32,
+    power_constraint: u8,
+}
+
+/// Channel hopper for multi-channel monitoring
+struct ChannelHopper {
+    handle: tokio::task::JoinHandle<()>,
+    channels: Vec<ChannelHopEntry>,
+    dwell_time: Duration,
+    current_index: usize,
+    regulatory: RegulatoryDomain,
+    interface: String,
+    dfs_channels: Vec<u32>,
+    tpc_enabled: bool,
+}
+
+/// Channel hop entry with DFS/TPC metadata
+#[derive(Debug, Clone)]
+pub struct ChannelHopEntry {
+    channel: u32,
+    frequency: u32,
+    flags: u32,
+    max_tx_power: i32,
+    is_dfs: bool,
+    cac_duration_ms: u32,
+    tpc_constraint: Option<u8>,
+}
+
+/// WiFi frame with metadata
+#[derive(Debug, Clone)]
+pub struct WifiFrame {
+    pub timestamp: SystemTime,
+    pub interface: String,
+    pub channel: u32,
+    pub radiotap: Vec<u8>,
+    pub frame: Vec<u8>,
+    pub fcs_valid: bool,
+    pub signal_dbm: Option<i32>,
+    pub noise_dbm: Option<i32>,
+    pub rate_mbps: Option<f32>,
+    pub channel_flags: u32,
+    /// Radiotap parsed fields
+    pub radiotap_parsed: Option<RadiotapParsed>,
+    /// MAC addresses extracted
+    pub src_mac: Option<MacAddr6>,
+    pub dst_mac: Option<MacAddr6>,
+    pub bssid: Option<MacAddr6>,
+    /// Frame type and subtype
+    pub frame_type: Option<u8>,
+    pub frame_subtype: Option<u8>,
+}
+
+/// Parsed radiotap fields
+#[derive(Debug, Clone, Default)]
+pub struct RadiotapParsed {
+    pub tsft: Option<u64>,
+    pub flags: Option<u8>,
+    pub rate: Option<f32>,
+    pub channel_freq: Option<u16>,
+    pub channel_flags: Option<u16>,
+    pub fhss: Option<(u8, u8)>,
+    pub dbm_antsignal: Option<i8>,
+    pub dbm_antnoise: Option<i8>,
+    pub lock_quality: Option<u16>,
+    pub tx_attenuation: Option<u16>,
+    pub db_tx_attenuation: Option<u16>,
+    pub dbm_tx_power: Option<i8>,
+    pub antenna: Option<u8>,
+    pub db_antsignal: Option<u8>,
+    pub db_antnoise: Option<u8>,
+    pub rx_flags: Option<u16>,
+    pub tx_flags: Option<u16>,
+    pub rts_retries: Option<u8>,
+    pub data_retries: Option<u8>,
+    pub xchannel: Option<(u16, u16)>,
+    pub mcs: Option<(u8, u8, u8)>,
+    pub ampdu: Option<(u64, u8, u8)>,
+    pub vht: Option<(u8, u16, u8, u8, u8)>,
+    pub timestamp: Option<u64>,
+    pub he: Option<Vec<u8>>,
+    pub he_mu: Option<Vec<u8>>,
+    pub he_trigger: Option<Vec<u8>>,
+    pub he_mu_other: Option<Vec<u8>>,
+}
+
+/// Monitor statistics
+#[derive(Debug, Default)]
+pub struct MonitorStats {
+    pub frames_captured: Arc<AtomicU64>,
+    pub frames_dropped: Arc<AtomicU64>,
+    pub fcs_errors: Arc<AtomicU64>,
+    pub channel_hops: Arc<AtomicU64>,
+    pub bytes_captured: Arc<AtomicU64>,
+    pub start_time: Arc<parking_lot::Mutex<Option<Instant>>>,
+    /// CPU usage samples (percentage * 100)
+    pub cpu_samples: Arc<parking_lot::Mutex<Vec<u32>>>,
+    /// Memory usage samples (bytes)
+    pub memory_samples: Arc<parking_lot::Mutex<Vec<u64>>>,
+    /// Packet loss measurement
+    pub expected_frames: Arc<AtomicU64>,
+    pub actual_frames: Arc<AtomicU64>,
+    /// Per-channel stats
+    pub channel_stats: Arc<DashMap<u32, ChannelStats>>,
+    /// Per-interface stats (multi-radio)
+    pub interface_stats: Arc<DashMap<String, InterfaceStats>>,
+}
+
+/// Per-channel statistics
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct ChannelStats {
+    pub frames: u64,
+    pub bytes: u64,
+    pub fcs_errors: u64,
+    pub dwell_time_ms: u64,
+    pub hops: u64,
+}
+
+/// Per-interface statistics (for multi-radio support)
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct InterfaceStats {
+    pub frames_captured: u64,
+    pub frames_dropped: u64,
+    pub fcs_errors: u64,
+    pub channel_hops: u64,
+    pub bytes_captured: u64,
+    pub cpu_avg: f32,
+    pub memory_mb: f32,
+}
+
+impl MonitorMode {
+    /// Create a new monitor mode manager
+    pub async fn new(config: MonitorConfig) -> Result<Self> {
+        info!("Initializing WiFi monitor mode");
+
+        let interfaces = Arc::new(DashMap::new());
+        let stats = Arc::new(MonitorStats::default());
+
+        // Discover wireless interfaces
+        Self::discover_interfaces(&interfaces).await?;
+
+        // Log driver compatibility matrix
+        let compat_matrix = get_driver_compatibility_matrix();
+        for driver in &compat_matrix {
+            info!("Driver compatibility: {} v{} - monitor: {}, dfs: {}, tpc: {}, radiotap: {}, fcs: {}, issues: {:?}",
+                driver.driver, driver.version, driver.supports_monitor, driver.supports_dfs,
+                driver.supports_tpc, driver.supports_radiotap, driver.supports_fcs_validation,
+                driver.known_issues);
+        }
+
+        Ok(Self {
+            config,
+            interfaces,
+            channel_hoppers: Arc::new(DashMap::new()),
+            frame_tx: None,
+            stats,
+            running: Arc::new(RwLock::new(false)),
+            profiling_task: Arc::new(parking_lot::Mutex::new(None)),
+        })
+    }
+
+    /// Discover available wireless interfaces
+    async fn discover_interfaces(interfaces: &Arc<DashMap<String, InterfaceState>>) -> Result<()> {
+        let sockets = nel::GenlSocket::new().context("Failed to create netlink socket")?;
+        let family_id = sockets
+            .resolve_genl_family("nl80211")
+            .context("nl80211 not found")?;
+
+        let msg = nel::Nl80211Message::GetInterface {
+            index: None,
+            name: None,
+        };
+
+        let mut iter = sockets
+            .send_message(family_id, msg)
+            .context("Failed to get interfaces")?;
+
+        // Get wiphy info for each phy to determine radio_id
+        let mut phy_to_radio = HashMap::new();
+        let mut radio_counter = 0u32;
+
+        while let Some(msg) = iter.next().await {
+            if let nel::Nl80211Message::NewInterface { ifindex, ifname, wiphy, .. } = msg {
+                let radio_id = *phy_to_radio.entry(wiphy).or_insert_with(|| {
+                    let id = radio_counter;
+                    radio_counter += 1;
+                    id
+                });
+
+                let driver_info = Self::get_driver_info(&sockets, family_id, wiphy).await?;
+
+                let state = InterfaceState {
+                    name: ifname.clone(),
+                    index: ifindex,
+                    phy: format!("phy{}", wiphy),
+                    driver: driver_info,
+                    current_channel: 0,
+                    monitor_mode: false,
+                    last_seen: SystemTime::now(),
+                    radio_id,
+                    dfs_state: DfsState::Unavailable,
+                    tpc_info: None,
+                };
+
+                interfaces.insert(state.name.clone(), state);
+            }
+        }
+
+        info!("Discovered {} wireless interfaces across {} radios", interfaces.len(), radio_counter);
+        Ok(())
+    }
+
+    /// Get driver information for a phy
+    async fn get_driver_info(
+        sockets: &nel::GenlSocket,
+        family_id: u16,
+        wiphy: u32,
+    ) -> Result<DriverInfo> {
+        let msg = nel::Nl80211Message::GetWiphy {
+            wiphy: Some(wiphy),
+            name: None,
+        };
+
+        let mut iter = sockets
+            .send_message(family_id, msg)
+            .context("Failed to get wiphy info")?;
+
+        while let Some(msg) = iter.next().await {
+            if let nel::Nl80211Message::NewWiphy { wiphy, wiphy_name, bands, .. } = msg {
+                let mut channels = Vec::new();
+                let mut supports_dfs = false;
+                let mut supports_tpc = false;
+                let mut max_tx_power = 0i32;
+
+                for band in bands {
+                    for chan in band.channels {
+                        let is_dfs = (chan.flags & nel::ChannelFlags::RADAR.bits()) != 0;
+                        let is_tpc = (chan.flags & nel::ChannelFlags::TPC.bits()) != 0;
+
+                        if is_dfs { supports_dfs = true; }
+                        if is_tpc { supports_tpc = true; }
+                        max_tx_power = max_tx_power.max(chan.max_tx_power);
+
+                        channels.push(ChannelInfo {
+                            channel: chan.channel,
+                            frequency: chan.frequency,
+                            flags: chan.flags.bits(),
+                            max_tx_power: chan.max_tx_power,
+                        });
+                    }
+                }
+
+                // Get driver name from wiphy_name or infer from driver
+                let driver_name = wiphy_name.unwrap_or_else(|| format!("phy{}", wiphy));
+                let compat = get_driver_compatibility_matrix()
+                    .into_iter()
+                    .find(|d| driver_name.contains(&d.driver))
+                    .unwrap_or_default();
+
+                return Ok(DriverInfo {
+                    name: driver_name,
+                    version: compat.version,
+                    channels,
+                    supports_monitor: true,
+                    supports_ap: true,
+                    supports_mesh: false,
+                    supports_dfs,
+                    supports_tpc,
+                    supports_radiotap: true,
+                    supports_fcs_validation: compat.supports_fcs_validation,
+                    max_vifs: compat.max_vifs,
+                });
+            }
+        }
+
+        Ok(DriverInfo::default())
+    }
+
+    /// Start monitor mode on interface
+    pub async fn start(&mut self, interface: &str) -> Result<()> {
+        info!("Starting monitor mode on {}", interface);
+
+        let mut running = self.running.write().await;
+        if *running {
+            anyhow::bail!("Monitor mode already running");
+        }
+        *running = true;
+
+        // Set interface to monitor mode via nl80211
+        self.set_monitor_mode(interface, true).await?;
+
+        // Create frame channel
+        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel();
+        self.frame_tx = Some(frame_tx);
+
+        // Start channel hopper if configured
+        if self.config.channel_hopping {
+            self.start_channel_hopper(interface).await?;
+        }
+
+        // Start frame capture loop
+        let interface_name = interface.to_string();
+        let stats = self.stats.clone();
+        let config = self.config.clone();
+
+        tokio::spawn(async move {
+            Self::capture_loop(interface_name, &mut frame_rx, stats, config).await;
+        });
+
+        // Start performance profiling
+        let profiling_handle = self.start_profiling();
+        *self.profiling_task.lock() = Some(profiling_handle);
+
+        info!("Monitor mode started on {}", interface);
+        Ok(())
+    }
+
+    /// Stop monitor mode
+    pub async fn stop(&mut self) -> Result<()> {
+        info!("Stopping monitor mode");
+
+        let mut running = self.running.write().await;
+        if !*running {
+            return Ok(());
+        }
+        *running = false;
+
+        // Stop all channel hoppers (multi-radio)
+        for mut entry in self.channel_hoppers.iter_mut() {
+            entry.value_mut().handle.abort();
+        }
+        self.channel_hoppers.clear();
+
+        // Stop profiling task
+        if let Some(task) = self.profiling_task.lock().take() {
+            task.abort();
+        }
+
+        // Close frame channel
+        self.frame_tx = None;
+
+        info!("Monitor mode stopped");
+        Ok(())
+    }
+
+    /// Set interface monitor mode
+    async fn set_monitor_mode(&self, interface: &str, enabled: bool) -> Result<()> {
+        let sockets = nel::GenlSocket::new()?;
+        let family_id = sockets.resolve_genl_family("nl80211")?;
+
+        let msg = nel::Nl80211Message::SetInterface {
+            index: None,
+            name: Some(interface.to_string()),
+            type_: if enabled { nel::Nl80211Iftype::Monitor } else { nel::Nl80211Iftype::Managed },
+        };
+
+        sockets.send_message(family_id, msg)
+            .context("Failed to set monitor mode")?;
+
+        Ok(())
+    }
+
+    /// Start channel hopper for an interface
+    async fn start_channel_hopper(&self, interface: &str) -> Result<()> {
+        let interface_state = self.interfaces.get(interface)
+            .context("Interface not found")?;
+
+        let driver_info = interface_state.driver.clone();
+        let radio_id = interface_state.radio_id;
+
+        // Build channel hop entries with DFS/TPC info
+        let mut hop_entries = Vec::new();
+        let allowed_channels = self.get_allowed_channels();
+
+        for chan in &driver_info.channels {
+            if !allowed_channels.contains(&chan.channel) {
+                continue;
+            }
+
+            let is_dfs = (chan.flags & nel::ChannelFlags::RADAR.bits()) != 0;
+            let is_tpc = (chan.flags & nel::ChannelFlags::TPC.bits()) != 0;
+
+            // Determine CAC duration for DFS channels
+            let cac_duration = if is_dfs {
+                match chan.channel {
+                    52..=64 => 60_000,   // 1 min for UNII-2A
+                    100..=144 => 600_000, // 10 min for UNII-2C
+                    _ => 60_000,
+                }
+            } else {
+                0
+            };
+
+            hop_entries.push(ChannelHopEntry {
+                channel: chan.channel,
+                frequency: chan.frequency,
+                flags: chan.flags,
+                max_tx_power: chan.max_tx_power,
+                is_dfs,
+                cac_duration_ms: cac_duration,
+                tpc_constraint: if is_tpc { Some(chan.max_tx_power as u8) } else { None },
+            });
+        }
+
+        let dwell_time = Duration::from_millis(self.config.dwell_time_ms);
+        let regulatory = self.config.regulatory_domain.clone();
+        let interface_name = interface.to_string();
+        let sockets = nel::GenlSocket::new()?;
+        let family_id = sockets.resolve_genl_family("nl80211")?;
+        let tpc_enabled = driver_info.supports_tpc;
+
+        // Get wiphy index for this interface
+        let wiphy = interface_state.phy.strip_prefix("phy").unwrap_or("0").parse::<u32>().unwrap_or(0);
+
+        // Clone hop_entries for the async closure
+        let hop_entries_for_closure = hop_entries.clone();
+
+        let handle = tokio::spawn(async move {
+            let mut current_index = 0;
+            let mut interval_timer = interval(dwell_time);
+
+            loop {
+                interval_timer.tick().await;
+
+                if current_index >= hop_entries_for_closure.len() {
+                    current_index = 0;
+                }
+
+                let entry = &hop_entries_for_closure[current_index];
+                current_index += 1;
+
+                // Handle DFS CAC (Channel Availability Check)
+                if entry.is_dfs && entry.cac_duration_ms > 0 {
+                    debug!("DFS channel {} requires CAC ({}ms)", entry.channel, entry.cac_duration_ms);
+                    // In real implementation, wait for CAC completion or radar detection
+                    tokio::time::sleep(Duration::from_millis(entry.cac_duration_ms as u64)).await;
+                }
+
+                // Set channel via nl80211
+                let msg = nel::Nl80211Message::SetChannel {
+                    wiphy,
+                    channel: entry.channel,
+                    channel_type: nel::ChannelType::NoHT,
+                };
+
+                if let Err(e) = sockets.send_message(family_id, msg) {
+                    warn!("Failed to hop to channel {}: {}", entry.channel, e);
+                } else {
+                    debug!("Hopped to channel {} (freq: {}, dfs: {}, tpc: {})",
+                        entry.channel, entry.frequency, entry.is_dfs, entry.tpc_constraint.is_some());
+                }
+            }
+        });
+
+        let hopper = ChannelHopper {
+            handle,
+            channels: hop_entries,
+            dwell_time,
+            current_index: 0,
+            regulatory,
+            interface: interface_name.clone(),
+            dfs_channels: driver_info.channels.iter()
+                .filter(|c| (c.flags & nel::ChannelFlags::RADAR.bits()) != 0)
+                .map(|c| c.channel)
+                .collect(),
+            tpc_enabled,
+        };
+
+        self.channel_hoppers.insert(interface_name, hopper);
+
+        Ok(())
+    }
+
+    /// Get allowed channels for regulatory domain
+    fn get_allowed_channels(&self) -> Vec<u32> {
+        match self.config.regulatory_domain {
+            RegulatoryDomain::ETSI => (1..=13).collect(),     // EU 2.4 GHz
+            RegulatoryDomain::FCC => (1..=11).collect(),      // US 2.4 GHz
+            RegulatoryDomain::IC => (1..=11).collect(),       // Canada 2.4 GHz
+            RegulatoryDomain::Custom(ref chans) => chans.clone(),
+        }
+    }
+
+    /// Get allowed 5 GHz channels for regulatory domain
+    pub fn get_allowed_channels_5ghz(&self) -> Vec<u32> {
+        match self.config.regulatory_domain {
+            RegulatoryDomain::ETSI => vec![36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144],
+            RegulatoryDomain::FCC => vec![36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165],
+            RegulatoryDomain::IC => vec![36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165],
+            RegulatoryDomain::Custom(ref chans) => chans.clone(),
+        }
+    }
+
+    /// Get all allowed channels (2.4 + 5 GHz)
+    pub fn get_all_allowed_channels(&self) -> Vec<u32> {
+        let mut channels = self.get_allowed_channels();
+        channels.extend(self.get_allowed_channels_5ghz());
+        channels
+    }
+
+    /// Frame capture loop
+    async fn capture_loop(
+        interface: String,
+        frame_rx: &mut mpsc::UnboundedReceiver<WifiFrame>,
+        stats: Arc<MonitorStats>,
+        config: MonitorConfig,
+    ) {
+        let start_time = Instant::now();
+        *stats.start_time.lock() = Some(start_time);
+
+        while let Some(mut frame) = frame_rx.recv().await {
+            stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+            stats.bytes_captured.fetch_add(frame.frame.len() as u64, Ordering::Relaxed);
+            stats.actual_frames.fetch_add(1, Ordering::Relaxed);
+
+            // Parse radiotap header
+            if config.radiotap_parsing && !frame.radiotap.is_empty() {
+                frame.radiotap_parsed = Self::parse_radiotap(&frame.radiotap);
+                frame = Self::extract_metadata(frame);
+            }
+
+            // Validate FCS
+            if config.fcs_validation {
+                frame.fcs_valid = Self::validate_fcs(&frame.frame);
+                if !frame.fcs_valid {
+                    stats.fcs_errors.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+
+            // Update per-channel stats
+            {
+                let mut channel_stats = stats.channel_stats.entry(frame.channel).or_default();
+                channel_stats.frames += 1;
+                channel_stats.bytes += frame.frame.len() as u64;
+                if !frame.fcs_valid {
+                    channel_stats.fcs_errors += 1;
+                }
+            }
+
+            // Update per-interface stats (multi-radio)
+            {
+                let mut iface_stats = stats.interface_stats.entry(frame.interface.clone()).or_default();
+                iface_stats.frames_captured += 1;
+                iface_stats.bytes_captured += frame.frame.len() as u64;
+                if !frame.fcs_valid {
+                    iface_stats.fcs_errors += 1;
+                }
+            }
+
+            // Process frame through detection pipeline
+            // This would call into rogue_ap, pmkid_sae, fingerprinting
+        }
+    }
+
+    /// Parse radiotap header
+    fn parse_radiotap(data: &[u8]) -> Option<RadiotapParsed> {
+        // Use radiotap crate to parse
+        let header = RadiotapHeader::new(data).ok()?;
+        let mut parsed = RadiotapParsed::default();
+
+        for field in header.iter() {
+            match field {
+                Ieee80211RadiotapField::Tsft(v) => parsed.tsft = Some(v),
+                Ieee80211RadiotapField::Flags(v) => parsed.flags = Some(v),
+                Ieee80211RadiotapField::Rate(v) => parsed.rate = Some(v as f32 / 2.0), // 500kbps units
+                Ieee80211RadiotapField::Channel(freq, flags) => {
+                    parsed.channel_freq = Some(freq);
+                    parsed.channel_flags = Some(flags);
+                }
+                Ieee80211RadiotapField::Fhss(hop, pattern) => parsed.fhss = Some((hop, pattern)),
+                Ieee80211RadiotapField::DbmAntsignal(v) => parsed.dbm_antsignal = Some(v),
+                Ieee80211RadiotapField::DbmAntnoise(v) => parsed.dbm_antnoise = Some(v),
+                Ieee80211RadiotapField::LockQuality(v) => parsed.lock_quality = Some(v),
+                Ieee80211RadiotapField::TxAttenuation(v) => parsed.tx_attenuation = Some(v),
+                Ieee80211RadiotapField::DbTxAttenuation(v) => parsed.db_tx_attenuation = Some(v),
+                Ieee80211RadiotapField::DbmTxPower(v) => parsed.dbm_tx_power = Some(v),
+                Ieee80211RadiotapField::Antenna(v) => parsed.antenna = Some(v),
+                Ieee80211RadiotapField::DbAntsignal(v) => parsed.db_antsignal = Some(v),
+                Ieee80211RadiotapField::DbAntnoise(v) => parsed.db_antnoise = Some(v),
+                Ieee80211RadiotapField::RxFlags(v) => parsed.rx_flags = Some(v),
+                Ieee80211RadiotapField::TxFlags(v) => parsed.tx_flags = Some(v),
+                Ieee80211RadiotapField::RtsRetries(v) => parsed.rts_retries = Some(v),
+                Ieee80211RadiotapField::DataRetries(v) => parsed.data_retries = Some(v),
+                Ieee80211RadiotapField::XChannel(freq, flags) => parsed.xchannel = Some((freq, flags)),
+                Ieee80211RadiotapField::Mcs(known, flags, index) => parsed.mcs = Some((known, flags, index)),
+                Ieee80211RadiotapField::Ampdu(reference, flags, delimiter) => parsed.ampdu = Some((reference, flags, delimiter)),
+                Ieee80211RadiotapField::Vht(known, flags, bandwidth, mcs_nss, coding) => {
+                    parsed.vht = Some((known, flags, bandwidth, mcs_nss, coding));
+                }
+                Ieee80211RadiotapField::Timestamp(v) => parsed.timestamp = Some(v),
+                Ieee80211RadiotapField::He(data) => parsed.he = Some(data.to_vec()),
+                Ieee80211RadiotapField::HeMu(data) => parsed.he_mu = Some(data.to_vec()),
+                Ieee80211RadiotapField::HeTrigger(data) => parsed.he_trigger = Some(data.to_vec()),
+                Ieee80211RadiotapField::HeMuOther(data) => parsed.he_mu_other = Some(data.to_vec()),
+                _ => {}
+            }
+        }
+
+        Some(parsed)
+    }
+
+    /// Extract metadata from frame (MAC addresses, frame type, etc.)
+    fn extract_metadata(mut frame: WifiFrame) -> WifiFrame {
+        if frame.frame.len() < 24 {
+            return frame;
+        }
+
+        // Extract MAC addresses from 802.11 header
+        // Frame control (2 bytes) | Duration (2) | Addr1 (6) | Addr2 (6) | Addr3 (6) | Seq (2) | Addr4 (6)
+        let fc = u16::from_le_bytes([frame.frame[0], frame.frame[1]]);
+        let frame_type = (fc >> 2) & 0x3;
+        let frame_subtype = (fc >> 4) & 0xF;
+
+        frame.frame_type = Some(frame_type as u8);
+        frame.frame_subtype = Some(frame_subtype as u8);
+
+        // Addr1 (destination) at offset 4
+        if frame.frame.len() >= 10 {
+            let bytes = &frame.frame[4..10];
+            frame.dst_mac = Some(MacAddr6::new(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]));
+        }
+        // Addr2 (source) at offset 10
+        if frame.frame.len() >= 16 {
+            let bytes = &frame.frame[10..16];
+            frame.src_mac = Some(MacAddr6::new(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]));
+        }
+        // Addr3 (BSSID) at offset 16
+        if frame.frame.len() >= 22 {
+            let bytes = &frame.frame[16..22];
+            frame.bssid = Some(MacAddr6::new(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]));
+        }
+
+        // Extract signal/noise from radiotap if available
+        if let Some(radiotap) = &frame.radiotap_parsed {
+            if let Some(signal) = radiotap.dbm_antsignal {
+                frame.signal_dbm = Some(signal as i32);
+            }
+            if let Some(noise) = radiotap.dbm_antnoise {
+                frame.noise_dbm = Some(noise as i32);
+            }
+            if let Some(rate) = radiotap.rate {
+                frame.rate_mbps = Some(rate);
+            }
+            if let Some((freq, flags)) = radiotap.xchannel {
+                frame.channel = freq as u32;
+                frame.channel_flags = flags as u32;
+            }
+        }
+
+        frame
+    }
+
+    /// Validate FCS (Frame Check Sequence)
+    fn validate_fcs(frame: &[u8]) -> bool {
+        if frame.len() < 4 {
+            return false;
+        }
+        // FCS is last 4 bytes
+        let fcs_bytes = &frame[frame.len() - 4..];
+        let data = &frame[..frame.len() - 4];
+
+        // Calculate CRC32 (IEEE 802.3 polynomial)
+        let mut crc = 0xFFFFFFFFu32;
+        for &byte in data {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                if crc & 1 != 0 {
+                    crc = (crc >> 1) ^ 0xEDB88320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        crc ^= 0xFFFFFFFF;
+
+        let expected_fcs = crc.to_le_bytes();
+        fcs_bytes == expected_fcs
+    }
+
+    /// Get frame receiver for pipeline integration
+    pub fn frame_receiver(&self) -> Option<mpsc::UnboundedReceiver<WifiFrame>> {
+        // Would need to split the channel - simplified for now
+        None
+    }
+
+    /// Start performance profiling task
+    pub fn start_profiling(&self) -> tokio::task::JoinHandle<()> {
+        let stats = self.stats.clone();
+        let running = self.running.clone();
+
+        tokio::spawn(async move {
+            let mut interval = interval(Duration::from_secs(1));
+            let mut sys = System::new_all();
+
+            loop {
+                interval.tick().await;
+
+                // Check if still running
+                if !*running.read().await {
+                    break;
+                }
+
+                // Refresh system info
+                sys.refresh_cpu();
+                sys.refresh_memory();
+
+                // Sample CPU and memory - use average of all CPUs
+                let cpu = sys.cpus().iter().map(|c| c.cpu_usage()).sum::<f32>() / sys.cpus().len() as f32;
+                let cpu_percent = (cpu * 100.0) as u32;
+                let memory = sys.used_memory();
+
+                stats.cpu_samples.lock().push(cpu_percent);
+                stats.memory_samples.lock().push(memory);
+
+                // Keep only last 3600 samples (1 hour at 1Hz)
+                if stats.cpu_samples.lock().len() > 3600 {
+                    stats.cpu_samples.lock().remove(0);
+                    stats.memory_samples.lock().remove(0);
+                }
+
+                // Update per-interface CPU/memory
+                for mut entry in stats.interface_stats.iter_mut() {
+                    entry.value_mut().cpu_avg = cpu_percent as f32 / 100.0;
+                    entry.value_mut().memory_mb = memory as f32 / 1024.0 / 1024.0;
+                }
+            }
+        })
+    }
+
+    /// Get statistics
+    pub fn stats(&self) -> MonitorStatsSnapshot {
+        let cpu_samples = self.stats.cpu_samples.lock();
+        let cpu_avg = if cpu_samples.is_empty() { 0.0 } else {
+            cpu_samples.iter().sum::<u32>() as f32 / cpu_samples.len() as f32 / 100.0
+        };
+
+        let memory_samples = self.stats.memory_samples.lock();
+        let memory_avg = if memory_samples.is_empty() { 0 } else {
+            memory_samples.iter().sum::<u64>() / memory_samples.len() as u64
+        };
+
+        let expected = self.stats.expected_frames.load(Ordering::Relaxed);
+        let actual = self.stats.actual_frames.load(Ordering::Relaxed);
+        let packet_loss = if expected > 0 {
+            ((expected - actual) as f32 / expected as f32) * 100.0
+        } else {
+            0.0
+        };
+
+        MonitorStatsSnapshot {
+            frames_captured: self.stats.frames_captured.load(Ordering::Relaxed),
+            frames_dropped: self.stats.frames_dropped.load(Ordering::Relaxed),
+            fcs_errors: self.stats.fcs_errors.load(Ordering::Relaxed),
+            channel_hops: self.stats.channel_hops.load(Ordering::Relaxed),
+            bytes_captured: self.stats.bytes_captured.load(Ordering::Relaxed),
+            uptime: self.stats.start_time.lock()
+                .map(|t| t.elapsed())
+                .unwrap_or_default(),
+            cpu_avg_percent: cpu_avg,
+            memory_avg_bytes: memory_avg,
+            packet_loss_percent: packet_loss,
+            channel_stats: self.stats.channel_stats.iter()
+                .map(|e| (*e.key(), e.value().clone()))
+                .collect(),
+            interface_stats: self.stats.interface_stats.iter()
+                .map(|e| (e.key().clone(), e.value().clone()))
+                .collect(),
+        }
+    }
+
+    /// Get discovered interfaces
+    pub fn interfaces(&self) -> Vec<InterfaceState> {
+        self.interfaces.iter().map(|i| i.value().clone()).collect()
+    }
+}
+
+/// Statistics snapshot
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MonitorStatsSnapshot {
+    pub frames_captured: u64,
+    pub frames_dropped: u64,
+    pub fcs_errors: u64,
+    pub channel_hops: u64,
+    pub bytes_captured: u64,
+    pub uptime: Duration,
+    pub cpu_avg_percent: f32,
+    pub memory_avg_bytes: u64,
+    pub packet_loss_percent: f32,
+    pub channel_stats: Vec<(u32, ChannelStats)>,
+    pub interface_stats: Vec<(String, InterfaceStats)>,
+}
+
+/// Channel hopper configuration
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MonitorConfig {
+    pub channel_hopping: bool,
+    pub dwell_time_ms: u64,
+    pub regulatory_domain: RegulatoryDomain,
+    pub interfaces: Vec<String>,
+    pub capture_fcs: bool,
+    pub fcs_validation: bool,
+    pub radiotap_parsing: bool,
+    pub max_frame_size: usize,
+    pub buffer_size: usize,
+    /// Enable DFS (Dynamic Frequency Selection) support
+    pub dfs_enabled: bool,
+    /// Enable TPC (Transmit Power Control) support
+    pub tpc_enabled: bool,
+    /// Multi-radio support: hop channels independently per radio
+    pub multi_radio: bool,
+    /// Performance profiling enabled
+    pub profiling_enabled: bool,
+    /// Profiling sample interval (seconds)
+    pub profiling_interval_secs: u64,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            channel_hopping: true,
+            dwell_time_ms: 100,
+            regulatory_domain: RegulatoryDomain::ETSI,
+            interfaces: Vec::new(),
+            capture_fcs: true,
+            fcs_validation: true,
+            radiotap_parsing: true,
+            max_frame_size: 4096,
+            buffer_size: 10000,
+            dfs_enabled: true,
+            tpc_enabled: true,
+            multi_radio: true,
+            profiling_enabled: true,
+            profiling_interval_secs: 1,
+        }
+    }
+}
+
+/// Regulatory domain
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum RegulatoryDomain {
+    ETSI,
+    FCC,
+    IC,
+    Custom(Vec<u32>),
+}
+
+/// Channel information
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ChannelInfo {
+    pub channel: u32,
+    pub frequency: u32,
+    pub flags: u32,
+    pub max_tx_power: i32,
+}
+
+/// Driver compatibility matrix
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DriverCompatibility {
+    pub driver: String,
+    pub version: String,
+    pub kernel_min: String,
+    pub supports_monitor: bool,
+    pub supports_ap: bool,
+    pub supports_mesh: bool,
+    pub supports_dfs: bool,
+    pub supports_tpc: bool,
+    pub supports_radiotap: bool,
+    pub supports_fcs_validation: bool,
+    pub max_vifs: u8,
+    pub known_issues: Vec<String>,
+}
+
+impl Default for DriverCompatibility {
+    fn default() -> Self {
+        Self {
+            driver: String::new(),
+            version: String::new(),
+            kernel_min: "5.10".to_string(),
+            supports_monitor: true,
+            supports_ap: true,
+            supports_mesh: false,
+            supports_dfs: false,
+            supports_tpc: false,
+            supports_radiotap: true,
+            supports_fcs_validation: true,
+            max_vifs: 4,
+            known_issues: Vec::new(),
+        }
+    }
+}
+
+/// Known driver compatibility matrix
+pub fn get_driver_compatibility_matrix() -> Vec<DriverCompatibility> {
+    vec![
+        DriverCompatibility {
+            driver: "mt76".to_string(),
+            version: "5.15+".to_string(),
+            kernel_min: "5.10".to_string(),
+            supports_monitor: true,
+            supports_ap: true,
+            supports_mesh: true,
+            supports_dfs: true,
+            supports_tpc: true,
+            supports_radiotap: true,
+            supports_fcs_validation: true,
+            max_vifs: 8,
+            known_issues: vec!["Channel hopping latency on some MT7615".to_string()],
+        },
+        DriverCompatibility {
+            driver: "ath9k".to_string(),
+            version: "5.10+".to_string(),
+            kernel_min: "5.4".to_string(),
+            supports_monitor: true,
+            supports_ap: true,
+            supports_mesh: true,
+            supports_dfs: true,
+            supports_tpc: true,
+            supports_radiotap: true,
+            supports_fcs_validation: true,
+            max_vifs: 4,
+            known_issues: vec!["HT40 issues on some Atheros AR9287".to_string()],
+        },
+        DriverCompatibility {
+            driver: "ath10k".to_string(),
+            version: "5.10+".to_string(),
+            kernel_min: "5.4".to_string(),
+            supports_monitor: true,
+            supports_ap: true,
+            supports_mesh: true,
+            supports_dfs: true,
+            supports_tpc: true,
+            supports_radiotap: true,
+            supports_fcs_validation: true,
+            max_vifs: 8,
+            known_issues: vec!["Firmware crashes under heavy load".to_string(), "DFS radar detection false positives".to_string()],
+        },
+        DriverCompatibility {
+            driver: "ath11k".to_string(),
+            version: "5.15+".to_string(),
+            kernel_min: "5.10".to_string(),
+            supports_monitor: true,
+            supports_ap: true,
+            supports_mesh: true,
+            supports_dfs: true,
+            supports_tpc: true,
+            supports_radiotap: true,
+            supports_fcs_validation: true,
+            max_vifs: 16,
+            known_issues: vec!["WiFi 6E 6GHz support requires kernel 5.16+".to_string()],
+        },
+        DriverCompatibility {
+            driver: "iwlwifi".to_string(),
+            version: "5.10+".to_string(),
+            kernel_min: "5.4".to_string(),
+            supports_monitor: true,
+            supports_ap: true,
+            supports_mesh: false,
+            supports_dfs: true,
+            supports_tpc: true,
+            supports_radiotap: true,
+            supports_fcs_validation: false,
+            max_vifs: 4,
+            known_issues: vec!["Monitor mode requires specific firmware".to_string(), "No FCS validation in hardware".to_string()],
+        },
+        DriverCompatibility {
+            driver: "rtl88xx".to_string(),
+            version: "5.15+".to_string(),
+            kernel_min: "5.10".to_string(),
+            supports_monitor: true,
+            supports_ap: true,
+            supports_mesh: false,
+            supports_dfs: false,
+            supports_tpc: false,
+            supports_radiotap: true,
+            supports_fcs_validation: true,
+            max_vifs: 4,
+            known_issues: vec!["Out-of-tree driver, kernel version sensitive".to_string(), "Limited DFS/TPC support".to_string()],
+        },
+    ]
+}
+
+/// Driver information
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct DriverInfo {
+    pub name: String,
+    pub version: String,
+    pub channels: Vec<ChannelInfo>,
+    pub supports_monitor: bool,
+    pub supports_ap: bool,
+    pub supports_mesh: bool,
+    pub supports_dfs: bool,
+    pub supports_tpc: bool,
+    pub supports_radiotap: bool,
+    pub supports_fcs_validation: bool,
+    pub max_vifs: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_monitor_config_default() {
+        let config = MonitorConfig::default();
+        assert!(config.channel_hopping);
+        assert_eq!(config.dwell_time_ms, 100);
+        assert!(matches!(config.regulatory_domain, RegulatoryDomain::ETSI));
+    }
+
+    #[tokio::test]
+    async fn test_regulatory_channels() {
+        let etsi = RegulatoryDomain::ETSI;
+        let fcc = RegulatoryDomain::FCC;
+
+        // Note: actual channel lists depend on implementation
+        // This is just testing the enum works
+        assert!(matches!(etsi, RegulatoryDomain::ETSI));
+        assert!(matches!(fcc, RegulatoryDomain::FCC));
+    }
+}

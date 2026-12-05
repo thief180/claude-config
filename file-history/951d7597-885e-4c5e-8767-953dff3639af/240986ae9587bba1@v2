@@ -1,0 +1,71 @@
+import { Globe, Wifi, Cpu, Database, Shield, Eye, EyeOff, Filter, X } from 'lucide-react';
+
+// Color-blind safe palette
+const COLOR_BLIND_SAFE_LAYER_COLORS: Record<string, string> = {
+  internet: '#d62728',    // Red
+  wifi: '#1f77b4',        // Blue
+  lan: '#2ca02c',         // Green
+  management: '#9467bd',  // Purple
+};
+
+interface TopologyFiltersProps {
+  layers: string[];
+  activeLayers: string[];
+  onToggleLayer: (layer: string) => void;
+}
+
+const layerConfig: Record<string, { icon: React.ReactNode; label: string; color: string }> = {
+  internet: { icon: <Globe className="w-4 h-4" aria-hidden="true" />, label: 'Internet', color: COLOR_BLIND_SAFE_LAYER_COLORS.internet },
+  wifi: { icon: <Wifi className="w-4 h-4" aria-hidden="true" />, label: 'WiFi', color: COLOR_BLIND_SAFE_LAYER_COLORS.wifi },
+  lan: { icon: <Cpu className="w-4 h-4" aria-hidden="true" />, label: 'LAN', color: COLOR_BLIND_SAFE_LAYER_COLORS.lan },
+  management: { icon: <Shield className="w-4 h-4" aria-hidden="true" />, label: 'Management', color: COLOR_BLIND_SAFE_LAYER_COLORS.management },
+};
+
+export function TopologyFilters({ layers, activeLayers, onToggleLayer }: TopologyFiltersProps) {
+  const visibleLayers = layers.filter((l) => activeLayers.includes(l));
+  const hiddenLayers = layers.filter((l) => !activeLayers.includes(l));
+
+  if (visibleLayers.length === layers.length && hiddenLayers.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      className="px-4 py-2 bg-amber-50 dark:bg-amber-900/20 border-b border-amber-200 dark:border-amber-800 flex items-center gap-3 flex-wrap"
+      role="status"
+      aria-live="polite"
+      aria-label="Layer filter status"
+    >
+      <Filter className="w-5 h-5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+      <span className="text-sm font-medium text-amber-800 dark:text-amber-300">
+        Layers filtered: {hiddenLayers.map((l) => layerConfig[l]?.label || l).join(', ')}
+      </span>
+      <div className="flex items-center gap-1 ml-2" role="group" aria-label="Hidden layers">
+        {hiddenLayers.map((layer) => (
+          <button
+            key={layer}
+            onClick={() => onToggleLayer(layer)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-dark-card"
+            style={{
+              backgroundColor: `${layerConfig[layer]?.color}20`,
+              color: layerConfig[layer]?.color,
+            }}
+            aria-label={`Show ${layerConfig[layer]?.label} layer`}
+            aria-pressed={false}
+          >
+            <Eye className="w-3 h-3" aria-hidden="true" />
+            {layerConfig[layer]?.label}
+          </button>
+        ))}
+      </div>
+      <button
+        onClick={() => layers.forEach((l) => !activeLayers.includes(l) && onToggleLayer(l))}
+        className="ml-auto text-sm text-amber-700 dark:text-amber-400 hover:underline flex items-center gap-1 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-dark-card rounded"
+        aria-label="Show all layers"
+      >
+        <X className="w-3 h-3" aria-hidden="true" />
+        Show all
+      </button>
+    </div>
+  );
+}

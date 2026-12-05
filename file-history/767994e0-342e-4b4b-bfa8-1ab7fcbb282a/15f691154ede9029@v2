@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""
+parse_replay.py - League of Legends .rofl Replay Parser
+
+Parses .rofl files and outputs JSONL timeline for VOD review coach.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+# Optional dependency - handle gracefully
+try:
+    from rofl import Rofl  # type: ignore[import-not-found]
+    ROFL_AVAILABLE = True
+except ImportError:
+    ROFL_AVAILABLE = False
+    Rofl = None
+
+
+class ReplayParser:
+    def __init__(self, replay_path: Path, champion: str = "", role: str = ""):
+        self.replay_path = replay_path
+        self.champion = champion
+        self.role = role
+        self.rofl: Any = None
+        self.timeline: list[dict] = []
+        self.metadata: dict = {}
+
+    def parse(self) -> dict:
+        """Parse replay and return structured data."""
+        self.rofl = Rofl(str(self.replay_path))
+        self.metadata = self._extract_metadata()
+        self.timeline = self._extract_timeline()
+
+        return {
+            "metadata": self.metadata,
+            "timeline": self.timeline,
+            "summary": self._generate_summary()
+        }
+
+    def _extract_metadata(self) -> dict:
+        """Extract game metadata."""
+        game = self.rofl.game  # type: ignore[attr-defined]
+        stats = self.rofl.stats  # type: ignore[attr-defined]
+
+        # Find player participant
+        player_participant = None
+        for p in game.participants:
+            if self.champion and p.champion_name.lower() == self.champion.lower():
+                player_participant = p
+                break
+            if self.role and p.role.lower() == self.role.lower():
+                player_participant = p
+                break
+
+        if not player_participant and game.participants:
+            player_participant = game.participants[0]
+
+        return {
+            "game_id": game.game_id,
+            "game_mode": game.game_mode,
+            "game_type": game.game_type,
+            "map_id": game.map_id,
+            "game_duration": game.game_duration,
+            "game_creation": game.game_creation.isoformat() if game.game_creation else None,
+            "patch_version": game.game_version,
+            "player": {
+                "champion": player_participant.champion_name if player_participant else None,
+                "role": player_participant.role if player_participant else None,
+                "team_id": player_participant.team_id if player_participant else None,
+                "summoner_name": "[REDACTED]",  # OPSEC
+                "summoner_level": player_participant.summoner_level if player_participant else None,
+            } if player_participant else {},
+            "teams": [
+                {
+                    "team_id": t.team_id,
+                    "win": t.win,
+                    "bans": [b.champion_id for b in t.bans],
+                    "objectives": {
+                        "baron": t.objectives.baron.kills if t.objectives.baron else 0,
+                        "dragon": t.objectives.dragon.kills if t.objectives.dragon else 0,
+                        "herald": t.objectives.rift_herald.kills if t.objectives.rift_herald else 0,
+                        "tower": t.objectives.tower.kills if t.objectives.tower else 0,
+                    }
+                }
+                for t in game.teams
+            ],
+            "participants": [
+                {
+                    "champion": p.champion_name,
+                    "role": p.role,
+                    "team_id": p.team_id,
+                    "kills": p.stats.kills if p.stats else 0,
+                    "deaths": p.stats.deaths if p.stats else 0,
+                    "assists": p.stats.assists if p.stats else 0,
+                    "cs": (p.stats.total_minions_killed + p.stats.neutral_minions_killed) if p.stats else 0,
+                    "gold": p.stats.gold_earned if p.stats else 0,
+                    "damage": p.stats.total_damage_dealt_to_champions if p.stats else 0,
+                    "vision_score": p.stats.vision_score if p.stats else 0,
+                }
+                for p in game.participants
+            ]
+        }
+
+    def _extract_timeline(self) -> list[dict]:
+        """Extract timeline events as JSONL."""
+        events = []
+
+        for frame in self.rofl.frames:  # type: ignore[attr-defined]
+            timestamp = frame.timestamp  # milliseconds
+            game_time = timestamp / 1000.0
+
+            for event in frame.events:
+                event_data = {
+                    "timestamp": game_time,
+                    "timestamp_iso": self._ms_to_time_str(timestamp),
+                    "type": event.type,
+                }
+
+                # Add event-specific data
+                if event.type == "CHAMPION_KILL":
+                    event_data.update({
+                        "killer_id": event.killer_id,
+                        "victim_id": event.victim_id,
+                        "assisting_ids": event.assisting_participant_ids,
+                        "position": {"x": event.position.x, "y": event.position.y} if event.position else None,
+                    })
+                elif event.type == "ITEM_PURCHASED":
+                    event_data.update({
+                        "participant_id": event.participant_id,
+                        "item_id": event.item_id,
+                        "item_name": self._get_item_name(event.item_id),
+                    })
+                elif event.type == "SKILL_LEVEL_UP":
+                    event_data.update({
+                        "participant_id": event.participant_id,
+                        "skill_slot": event.skill_slot,
+                        "level": event.level_up_type,
+                    })
+                elif event.type == "WARD_PLACED":
+                    event_data.update({
+                        "participant_id": event.creator_id,
+                        "ward_type": event.ward_type,
+                        "position": {"x": event.position.x, "y": event.position.y} if event.position else None,
+                    })
+                elif event.type == "ELITE_MONSTER_KILL":
+                    event_data.update({
+                        "killer_id": event.killer_id,
+                        "monster_type": event.monster_type,
+                        "monster_sub_type": event.monster_sub_type,
+                    })
+                elif event.type == "BUILDING_KILL":
+                    event_data.update({
+                        "killer_id": event.killer_id,
+                        "building_type": event.building_type,
+                        "tower_type": event.tower_type,
+                        "lane_type": event.lane_type,
+                        "team_id": event.team_id,
+                    })
+                elif event.type == "ITEM_DESTROYED":
+                    event_data.update({
+                        "participant_id": event.participant_id,
+                        "item_id": event.item_id,
+                    })
+
+                events.append(event_data)
+
+        return events
+
+    def _generate_summary(self) -> dict:
+        """Generate game summary statistics."""
+        player = self.metadata.get("player", {})
+        participant_id = None
+
+        # Find participant ID for player
+        for p in self.metadata.get("participants", []):
+            if p["champion"] == player.get("champion"):
+                participant_id = p.get("participant_id")
+                break
+
+        # Calculate key metrics
+        cs_per_min = 0
+        vision_per_min = 0
+        kp = 0
+        damage_share = 0
+
+        if participant_id:
+            for p in self.metadata.get("participants", []):
+                if p.get("participant_id") == participant_id:
+                    duration = self.metadata.get("game_duration", 1)
+                    cs_per_min = (p.get("cs", 0) / duration) * 60
+                    vision_per_min = (p.get("vision_score", 0) / duration) * 60
+                    total_kills = sum(p2.get("kills", 0) for p2 in self.metadata.get("participants", []) if p2.get("team_id") == p.get("team_id"))
+                    kp = (p.get("kills", 0) + p.get("assists", 0)) / max(total_kills, 1) * 100
+                    total_damage = sum(p2.get("damage", 0) for p2 in self.metadata.get("participants", []) if p2.get("team_id") == p.get("team_id"))
+                    damage_share = p.get("damage", 0) / max(total_damage, 1) * 100
+                    break
+
+        return {
+            "cs_per_min": round(cs_per_min, 1),
+            "vision_per_min": round(vision_per_min, 1),
+            "kill_participation": round(kp, 1),
+            "damage_share": round(damage_share, 1),
+            "game_duration_min": round(self.metadata.get("game_duration", 0) / 60, 1),
+        }
+
+    def _ms_to_time_str(self, ms: int) -> str:
+        """Convert milliseconds to MM:SS format."""
+        total_seconds = ms // 1000
+        minutes = total_seconds // 60
+        seconds = total_seconds % 60
+        return f"{minutes:02d}:{seconds:02d}"
+
+    def _get_item_name(self, item_id: int) -> str:
+        """Get item name from ID (placeholder - would use Data Dragon)."""
+        # In production, load from items.json
+        return f"Item_{item_id}"
+
+    def write_jsonl(self, output_path: Path) -> None:
+        """Write timeline as JSONL (one event per line)."""
+        with open(output_path, "w") as f:
+            for event in self.timeline:
+                f.write(json.dumps(event) + "\n")
+
+    def write_summary(self, output_path: Path) -> None:
+        """Write summary JSON."""
+        summary = {
+            "metadata": self.metadata,
+            "summary": self._generate_summary(),
+            "key_moments": self._extract_key_moments()
+        }
+        with open(output_path, "w") as f:
+            json.dump(summary, f, indent=2)
+
+    def _extract_key_moments(self) -> list[dict]:
+        """Extract key moments for VOD review."""
+        moments = []
+
+        for event in self.timeline:
+            if event["type"] in ["CHAMPION_KILL", "ELITE_MONSTER_KILL", "BUILDING_KILL"]:
+                moments.append({
+                    "time": event["timestamp_iso"],
+                    "type": event["type"],
+                    "details": event
+                })
+
+        return moments
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Parse League of Legends .rofl replay files")
+    parser.add_argument("--replay", help="Path to .rofl file")
+    parser.add_argument("--champion", help="Player's champion name")
+    parser.add_argument("--role", help="Player's role (Top/Jungle/Mid/ADC/Support)")
+    parser.add_argument("--output", help="Output directory (default: ./output)")
+    parser.add_argument("--jsonl", action="store_true", help="Output JSONL timeline")
+    parser.add_argument("--summary", action="store_true", help="Output summary JSON")
+
+    args = parser.parse_args()
+
+    # Allow --help to work without the dependency
+    if not ROFL_AVAILABLE and (args.replay or args.jsonl or args.summary):
+        print("ERROR: python-rofl not installed. Run: pip install python-rofl", file=sys.stderr)
+        print("       Install optional dependency: pip install -e .[replay]", file=sys.stderr)
+        sys.exit(1)
+
+    if not args.replay:
+        parser.print_help()
+        sys.exit(0)
+
+    replay_path = Path(args.replay)
+    if not replay_path.exists():
+        print(f"ERROR: Replay file not found: {replay_path}", file=sys.stderr)
+        sys.exit(1)
+
+    output_dir = Path(args.output) if args.output else Path("./output")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    parser_obj = ReplayParser(replay_path, args.champion, args.role)
+    result = parser_obj.parse()
+
+    # Write outputs
+    base_name = replay_path.stem
+
+    if args.jsonl:
+        jsonl_path = output_dir / f"{base_name}_timeline.jsonl"
+        parser_obj.write_jsonl(jsonl_path)
+        print(f"Timeline written to: {jsonl_path}")
+
+    if args.summary:
+        summary_path = output_dir / f"{base_name}_summary.json"
+        parser_obj.write_summary(summary_path)
+        print(f"Summary written to: {summary_path}")
+
+    # Always print summary to stdout
+    print(json.dumps(result["summary"], indent=2))
+
+
+if __name__ == "__main__":
+    main()

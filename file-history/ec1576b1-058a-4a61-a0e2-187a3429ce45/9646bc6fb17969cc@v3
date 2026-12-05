@@ -1,0 +1,535 @@
+"""
+Token bucket rate limiter for Instagram/Facebook API quotas.
+Implements per-user and per-app rate limiting with Redis backend.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from abc import ABC, abstractmethod
+from collections import defaultdict
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+import redis.asyncio as redis
+from pydantic import BaseModel
+
+
+class RateLimitScope(str, Enum):
+    """Rate limit scope"""
+    USER = "user"           # Per user (200 calls/hour)
+    APP = "app"             # Per app (4800 calls/day)
+    ENDPOINT = "endpoint"   # Per endpoint
+    GLOBAL = "global"       # Global across all
+
+
+class RateLimitAction(str, Enum):
+    """Action when rate limited"""
+    WAIT = "wait"           # Wait until capacity available
+    REJECT = "reject"       # Reject immediately
+    QUEUE = "queue"         # Queue for later execution
+
+
+@dataclass
+class TokenBucket:
+    """Token bucket algorithm implementation"""
+    capacity: int
+    refill_rate: float  # tokens per second
+    tokens: float = field(init=False)
+    last_refill: float = field(init=False)
+
+    def __post_init__(self):
+        self.tokens = float(self.capacity)
+        self.last_refill = time.monotonic()
+
+    def _refill(self) -> None:
+        now = time.monotonic()
+        elapsed = now - self.last_refill
+        self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_rate)
+        self.last_refill = now
+
+    def consume(self, tokens: int = 1) -> bool:
+        """Try to consume tokens. Returns True if successful."""
+        self._refill()
+        if self.tokens >= tokens:
+            self.tokens -= tokens
+            return True
+        return False
+
+    def time_until_ready(self, tokens: int = 1) -> float:
+        """Seconds until enough tokens available."""
+        self._refill()
+        if self.tokens >= tokens:
+            return 0.0
+        return (tokens - self.tokens) / self.refill_rate
+
+    def get_state(self) -> dict[str, Any]:
+        self._refill()
+        return {
+            "capacity": self.capacity,
+            "available": int(self.tokens),
+            "refill_rate": self.refill_rate,
+            "last_refill": self.last_refill,
+        }
+
+
+class RateLimitConfig(BaseModel):
+    """Rate limit configuration for an endpoint/scope"""
+    scope: RateLimitScope
+    capacity: int  # Max tokens
+    refill_rate: float  # Tokens per second
+    window_seconds: int  # Time window for limit
+    action: RateLimitAction = RateLimitAction.WAIT
+    max_wait_seconds: float = 60.0
+    key_prefix: str = "ratelimit"
+
+
+# Default Instagram Graph API limits
+INSTAGRAM_USER_LIMIT = RateLimitConfig(
+    scope=RateLimitScope.USER,
+    capacity=200,
+    refill_rate=200 / 3600,  # 200 per hour
+    window_seconds=3600,
+    action=RateLimitAction.WAIT,
+    max_wait_seconds=300,  # Max 5 min wait
+)
+
+INSTAGRAM_APP_LIMIT = RateLimitConfig(
+    scope=RateLimitScope.APP,
+    capacity=4800,
+    refill_rate=4800 / 86400,  # 4800 per day
+    window_seconds=86400,
+    action=RateLimitAction.WAIT,
+    max_wait_seconds=3600,  # Max 1 hour wait
+)
+
+FACEBOOK_USER_LIMIT = RateLimitConfig(
+    scope=RateLimitScope.USER,
+    capacity=200,
+    refill_rate=200 / 3600,
+    window_seconds=3600,
+    action=RateLimitAction.WAIT,
+    max_wait_seconds=300,
+)
+
+FACEBOOK_APP_LIMIT = RateLimitConfig(
+    scope=RateLimitScope.APP,
+    capacity=5000,  # Varies by ad spend tier
+    refill_rate=5000 / 86400,
+    window_seconds=86400,
+    action=RateLimitAction.WAIT,
+    max_wait_seconds=3600,
+)
+
+
+class RateLimiterBackend(ABC):
+    """Abstract backend for rate limiting"""
+
+    @abstractmethod
+    async def get_bucket(self, key: str, config: RateLimitConfig) -> TokenBucket:
+        pass
+
+    @abstractmethod
+    async def save_bucket(self, key: str, bucket: TokenBucket) -> None:
+        pass
+
+    @abstractmethod
+    async def acquire(
+        self,
+        key: str,
+        config: RateLimitConfig,
+        tokens: int = 1,
+    ) -> tuple[bool, float]:
+        """Returns (success, wait_time)"""
+        pass
+
+
+class InMemoryBackend(RateLimiterBackend):
+    """In-memory token bucket backend (single process)"""
+
+    def __init__(self):
+        self._buckets: dict[str, TokenBucket] = {}
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    def _get_or_create_bucket(self, key: str, config: RateLimitConfig) -> TokenBucket:
+        if key not in self._buckets:
+            self._buckets[key] = TokenBucket(config.capacity, config.refill_rate)
+        return self._buckets[key]
+
+    async def get_bucket(self, key: str, config: RateLimitConfig) -> TokenBucket:
+        return self._get_or_create_bucket(key, config)
+
+    async def save_bucket(self, key: str, bucket: TokenBucket) -> None:
+        self._buckets[key] = bucket
+
+    async def acquire(
+        self,
+        key: str,
+        config: RateLimitConfig,
+        tokens: int = 1,
+    ) -> tuple[bool, float]:
+        async with self._locks[key]:
+            bucket = self._get_or_create_bucket(key, config)
+
+            if bucket.consume(tokens):
+                return True, 0.0
+
+            wait_time = bucket.time_until_ready(tokens)
+
+            if config.action == RateLimitAction.REJECT:
+                return False, wait_time
+
+            if config.action == RateLimitAction.WAIT:
+                if wait_time <= config.max_wait_seconds:
+                    await asyncio.sleep(wait_time)
+                    bucket.consume(tokens)
+                    return True, wait_time
+                return False, wait_time
+
+            return False, wait_time
+
+
+class RedisBackend(RateLimiterBackend):
+    """Redis-backed token bucket for distributed rate limiting"""
+
+    def __init__(
+        self,
+        redis_url: str = "redis://localhost:6379/0",
+        key_prefix: str = "ratelimit",
+    ):
+        self.redis_url = redis_url
+        self.key_prefix = key_prefix
+        self._client: redis.Redis | None = None
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+    async def _get_client(self) -> redis.Redis:
+        if self._client is None:
+            self._client = redis.from_url(
+                self.redis_url,
+                encoding="utf-8",
+                decode_responses=True,
+            )
+        return self._client
+
+    async def close(self) -> None:
+        if self._client:
+            await self._client.close()
+            self._client = None
+
+    def _bucket_key(self, key: str) -> str:
+        return f"{self.key_prefix}:{key}"
+
+    async def get_bucket(self, key: str, config: RateLimitConfig) -> TokenBucket:
+        client = await self._get_client()
+        bucket_key = self._bucket_key(key)
+
+        data = await client.hmget(
+            bucket_key,
+            "tokens",
+            "last_refill",
+            "capacity",
+            "refill_rate",
+        )
+
+        if data[0] is None:
+            return TokenBucket(config.capacity, config.refill_rate)
+
+        bucket = TokenBucket(
+            capacity=int(data[2]) if data[2] else config.capacity,
+            refill_rate=float(data[3]) if data[3] else config.refill_rate,
+        )
+        bucket.tokens = float(data[0])
+        bucket.last_refill = float(data[1])
+        return bucket
+
+    async def save_bucket(self, key: str, bucket: TokenBucket) -> None:
+        client = await self._get_client()
+        bucket_key = self._bucket_key(key)
+
+        await client.hset(
+            bucket_key,
+            mapping={
+                "tokens": bucket.tokens,
+                "last_refill": bucket.last_refill,
+                "capacity": bucket.capacity,
+                "refill_rate": bucket.refill_rate,
+            },
+        )
+        # Expire after 2x window
+        await client.expire(bucket_key, int(bucket.capacity / bucket.refill_rate * 2) if bucket.refill_rate > 0 else 86400)
+
+    async def acquire(
+        self,
+        key: str,
+        config: RateLimitConfig,
+        tokens: int = 1,
+    ) -> tuple[bool, float]:
+        # Use Lua script for atomic check-and-consume
+        client = await self._get_client()
+        bucket_key = self._bucket_key(key)
+
+        lua_script = """
+        local key = KEYS[1]
+        local capacity = tonumber(ARGV[1])
+        local refill_rate = tonumber(ARGV[2])
+        local tokens_needed = tonumber(ARGV[3])
+        local now = tonumber(ARGV[4])
+        local max_wait = tonumber(ARGV[5])
+
+        local bucket = redis.call('HMGET', key, 'tokens', 'last_refill', 'capacity', 'refill_rate')
+        local current_tokens, last_refill
+
+        if bucket[1] == false then
+            current_tokens = capacity
+            last_refill = now
+        else
+            current_tokens = tonumber(bucket[1])
+            last_refill = tonumber(bucket[2])
+            capacity = tonumber(bucket[3])
+            refill_rate = tonumber(bucket[4])
+        end
+
+        local elapsed = now - last_refill
+        current_tokens = math.min(capacity, current_tokens + elapsed * refill_rate)
+
+        if current_tokens >= tokens_needed then
+            current_tokens = current_tokens - tokens_needed
+            redis.call('HSET', key, 'tokens', current_tokens, 'last_refill', now, 'capacity', capacity, 'refill_rate', refill_rate)
+            redis.call('EXPIRE', key, math.ceil(capacity / refill_rate * 2))
+            return {1, 0}
+        else
+            local wait_time = (tokens_needed - current_tokens) / refill_rate
+            if wait_time <= max_wait then
+                return {0, wait_time}
+            else
+                return {0, -1}
+            end
+        end
+        """
+
+        script = client.script(lua_script)
+        result = await script(
+            keys=[bucket_key],
+            args=[
+                config.capacity,
+                config.refill_rate,
+                tokens,
+                time.time(),
+                config.max_wait_seconds,
+            ],
+        )
+
+        success = bool(result[0])
+        wait_time = float(result[1])
+
+        if success:
+            return True, 0.0
+
+        if wait_time < 0:
+            return False, config.max_wait_seconds
+
+        if config.action == RateLimitAction.WAIT:
+            await asyncio.sleep(wait_time)
+            # Retry after wait
+            return await self.acquire(key, config, tokens)
+
+        return False, wait_time
+
+
+class MultiTierRateLimiter:
+    """
+    Multi-tier rate limiter enforcing multiple limits simultaneously.
+    E.g., per-user + per-app + per-endpoint limits.
+    """
+
+    def __init__(
+        self,
+        backend: RateLimiterBackend,
+        default_configs: list[RateLimitConfig] | None = None,
+    ):
+        self.backend = backend
+        self.default_configs = default_configs or [
+            INSTAGRAM_USER_LIMIT,
+            INSTAGRAM_APP_LIMIT,
+        ]
+        self._endpoint_configs: dict[str, list[RateLimitConfig]] = {}
+
+    def set_endpoint_config(self, endpoint: str, configs: list[RateLimitConfig]) -> None:
+        """Set custom rate limits for specific endpoint"""
+        self._endpoint_configs[endpoint] = configs
+
+    def _get_configs(self, endpoint: str | None) -> list[RateLimitConfig]:
+        if endpoint and endpoint in self._endpoint_configs:
+            return self._endpoint_configs[endpoint]
+        return self.default_configs
+
+    def _make_key(self, config: RateLimitConfig, identifier: str, endpoint: str | None) -> str:
+        parts = [config.key_prefix, config.scope.value, identifier]
+        if endpoint:
+            parts.append(endpoint.replace("/", "_"))
+        return ":".join(parts)
+
+    async def acquire(
+        self,
+        identifier: str,
+        endpoint: str | None = None,
+        tokens: int = 1,
+        configs: list[RateLimitConfig] | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """
+        Acquire tokens across all configured limits.
+        Returns (success, info_dict) where info_dict has wait_times per tier.
+        """
+        configs = configs or self._get_configs(endpoint)
+        results = {}
+        max_wait = 0.0
+
+        for config in configs:
+            key = self._make_key(config, identifier, endpoint)
+            success, wait_time = await self.backend.acquire(key, config, tokens)
+            results[config.scope.value] = {
+                "success": success,
+                "wait_time": wait_time,
+                "config": config.model_dump(),
+            }
+            max_wait = max(max_wait, wait_time)
+
+            if not success and config.action == RateLimitAction.REJECT:
+                return False, results
+
+        # If any wait required, wait for the longest
+        if max_wait > 0:
+            await asyncio.sleep(max_wait)
+            # Re-check all after wait
+            for config in configs:
+                key = self._make_key(config, identifier, endpoint)
+                success, _ = await self.backend.acquire(key, config, tokens)
+                results[config.scope.value]["success"] = success
+
+        all_success = all(r["success"] for r in results.values())
+        return all_success, results
+
+    async def get_status(self, identifier: str, endpoint: str | None = None) -> dict[str, Any]:
+        """Get current rate limit status for all tiers"""
+        configs = self._get_configs(endpoint)
+        status = {}
+
+        for config in configs:
+            key = self._make_key(config, identifier, endpoint)
+            bucket = await self.backend.get_bucket(key, config)
+            status[config.scope.value] = bucket.get_state()
+
+        return status
+
+    async def reset(self, identifier: str, endpoint: str | None = None) -> None:
+        """Reset rate limits for identifier (admin use)"""
+        configs = self._get_configs(endpoint)
+        for config in configs:
+            key = self._make_key(config, identifier, endpoint)
+            # Create fresh bucket
+            bucket = TokenBucket(config.capacity, config.refill_rate)
+            await self.backend.save_bucket(key, bucket)
+
+
+class RateLimitContext:
+    """Context manager for rate-limited operations"""
+
+    def __init__(
+        self,
+        limiter: MultiTierRateLimiter,
+        identifier: str,
+        endpoint: str | None = None,
+        tokens: int = 1,
+    ):
+        self.limiter = limiter
+        self.identifier = identifier
+        self.endpoint = endpoint
+        self.tokens = tokens
+        self.acquired = False
+        self.result: dict[str, Any] = {}
+
+    async def __aenter__(self) -> RateLimitContext:
+        success, result = await self.limiter.acquire(
+            self.identifier,
+            self.endpoint,
+            self.tokens,
+        )
+        self.acquired = success
+        self.result = result
+        if not success:
+            raise RateLimitExceededError(
+                f"Rate limit exceeded for {self.identifier} on {self.endpoint}",
+                result,
+            )
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        pass
+
+
+class RateLimitExceededError(Exception):
+    """Raised when rate limit is exceeded and action=REJECT"""
+
+    def __init__(self, message: str, details: dict[str, Any]):
+        super().__init__(message)
+        self.details = details
+
+
+# Factory functions
+def create_rate_limiter(
+    redis_url: str | None = None,
+    use_redis: bool = False,
+    default_configs: list[RateLimitConfig] | None = None,
+) -> MultiTierRateLimiter:
+    """Create rate limiter with appropriate backend"""
+    if use_redis and redis_url:
+        backend = RedisBackend(redis_url)
+    else:
+        backend = InMemoryBackend()
+
+    return MultiTierRateLimiter(backend, default_configs)
+
+
+def create_instagram_limiter(
+    redis_url: str | None = None,
+    use_redis: bool = False,
+) -> MultiTierRateLimiter:
+    """Create rate limiter with Instagram defaults"""
+    return create_rate_limiter(
+        redis_url=redis_url,
+        use_redis=use_redis,
+        default_configs=[INSTAGRAM_USER_LIMIT, INSTAGRAM_APP_LIMIT],
+    )
+
+
+def create_facebook_limiter(
+    redis_url: str | None = None,
+    use_redis: bool = False,
+) -> MultiTierRateLimiter:
+    """Create rate limiter with Facebook defaults"""
+    return create_rate_limiter(
+        redis_url=redis_url,
+        use_redis=use_redis,
+        default_configs=[FACEBOOK_USER_LIMIT, FACEBOOK_APP_LIMIT],
+    )
+
+
+# Decorator for easy rate limiting
+def rate_limited(
+    limiter: MultiTierRateLimiter,
+    identifier_func,
+    endpoint: str | None = None,
+    tokens: int = 1,
+):
+    """
+    Decorator to rate limit async functions.
+    identifier_func: callable that returns identifier string from function args.
+    """
+    def decorator(func):
+        async def wrapper(*args, **kwargs):
+            identifier = identifier_func(*args, **kwargs)
+            async with RateLimitContext(limiter, identifier, endpoint, tokens):
+                return await func(*args, **kwargs)
+        return wrapper
+    return decorator

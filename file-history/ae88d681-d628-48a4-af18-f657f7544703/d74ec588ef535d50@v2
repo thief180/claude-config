@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Tests para validate_opsec_write.py hook
+Valida que el hook detecte skills inventados y claims falsos.
+"""
+import json, tempfile, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+HOOK = ROOT / ".claude" / "hooks" / "validate_opsec_write.py"
+CV_STRUCTURED = ROOT / "cv" / "structured_cv.json"
+
+def run_hook(file_path: str, content: str) -> tuple[int, str, str]:
+    """Ejecuta el hook con input simulado."""
+    input_data = {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": file_path,
+            "content": content
+        }
+    }
+    proc = subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=json.dumps(input_data).encode(),
+        capture_output=True,
+        cwd=ROOT
+    )
+    return proc.returncode, proc.stdout.decode(), proc.stderr.decode()
+
+def test_known_skill_allowed():
+    """Skills del CV original deben permitirse."""
+    # Asegurar que CV existe
+    if not CV_STRUCTURED.exists():
+        print("⚠ CV structured no existe, saltando test")
+        return True
+
+    cv = json.loads(CV_STRUCTURED.read_text())
+    known_skills = set()
+    for cat in ["languages", "frameworks", "tools", "cloud", "databases", "soft_skills", "other"]:
+        known_skills.update(cv.get("skills", {}).get(cat, []))
+    for exp in cv.get("experience", []):
+        known_skills.update(exp.get("technologies", []))
+    for proj in cv.get("projects", []):
+        known_skills.update(proj.get("tech_stack", []))
+
+    if not known_skills:
+        print("⚠ No hay skills en CV, saltando test")
+        return True
+
+    # Test con skill conocida
+    skill = list(known_skills)[0]
+    content = f"Experiencia en {skill} por 3 años."
+    code, out, err = run_hook("tailored/cv_test.md", content)
+    assert code == 0, f"Skill conocida '{skill}' bloqueada: {err}"
+    print(f"✅ Skill conocida '{skill}' permitida")
+    return True
+
+def test_invented_skill_blocked():
+    """Skills NO en CV deben bloquearse."""
+    content = "Experto en quantum-computing y blockchain-solana development."
+    code, out, err = run_hook("tailored/cv_test.md", content)
+    assert code == 2, f"Skill inventada NO bloqueada: exit={code}, stderr={err}"
+    assert "Invented skills" in err
+    print(f"✅ Skill inventada bloqueada correctamente")
+    return True
+
+def test_fuzzy_match_allowed():
+    """Variaciones menores (typos) de skills conocidas deben permitirse."""
+    if not CV_STRUCTURED.exists():
+        return True
+    cv = json.loads(CV_STRUCTURED.read_text())
+    known = []
+    for cat in ["languages", "frameworks", "tools", "cloud", "databases"]:
+        known.extend(cv.get("skills", {}).get(cat, []))
+    if not known:
+        return True
+
+    # Test typo: "javscript" vs "javascript"
+    if "javascript" in known:
+        content = "Experto en javscript y reactjs."
+        code, out, err = run_hook("tailored/cv_test.md", content)
+        assert code == 0, f"Fuzzy match falló para typo: {err}"
+        print(f"✅ Fuzzy match (typos) permitido")
+    return True
+
+def test_inflated_years_blocked():
+    """Años de experiencia inflados deben bloquearse."""
+    if not CV_STRUCTURED.exists():
+        return True
+    cv = json.loads(CV_STRUCTURED.read_text())
+    total_years = cv.get("personal", {}).get("years_experience", 0)
+
+    # Claim más de total_years + 2
+    claimed = total_years + 5
+    content = f"Tengo {claimed} años de experiencia en Python."
+    code, out, err = run_hook("tailored/cv_test.md", content)
+    assert code == 2, f"Experiencia inflada NO bloqueada: exit={code}, stderr={err}"
+    assert "False experience claims" in err or "Claimed" in err
+    print(f"✅ Experiencia inflada ({claimed} vs {total_years} reales) bloqueada")
+    return True
+
+def test_inflated_team_size_blocked():
+    """Team size inflado debe bloquearse."""
+    if not CV_STRUCTURED.exists():
+        return True
+    cv = json.loads(CV_STRUCTURED.read_text())
+    max_team = max([e.get("team_size", 0) for e in cv.get("experience", []) if e.get("team_size")], default=0)
+
+    claimed = max_team + 5
+    content = f"Lideré un equipo de {claimed} ingenieros."
+    code, out, err = run_hook("tailored/cv_test.md", content)
+    assert code == 2, f"Team size inflado NO bloqueado: exit={code}, stderr={err}"
+    print(f"✅ Team size inflado ({claimed} vs max {max_team} real) bloqueado")
+    return True
+
+def test_non_tailored_files_skipped():
+    """Archivos fuera de tailored/ deben saltarse (exit 0)."""
+    content = "Cualquier contenido con skills inventadas como quantum-computing."
+    code, out, err = run_hook("docs/random.md", content)
+    assert code == 0, f"Archivo no-tailored bloqueado incorrectamente: {err}"
+    print(f"✅ Archivos fuera de tailored/ saltados correctamente")
+    return True
+
+def run_all_tests():
+    """Ejecuta todos los tests."""
+    tests = [
+        ("Known skill allowed", test_known_skill_allowed),
+        ("Invented skill blocked", test_invented_skill_blocked),
+        ("Fuzzy match allowed", test_fuzzy_match_allowed),
+        ("Inflated years blocked", test_inflated_years_blocked),
+        ("Inflated team size blocked", test_inflated_team_size_blocked),
+        ("Non-tailored skipped", test_non_tailored_files_skipped),
+    ]
+
+    passed = 0
+    failed = 0
+    for name, test_fn in tests:
+        try:
+            result = test_fn()
+            if result:
+                passed += 1
+            else:
+                failed += 1
+                print(f"❌ {name}: FAILED (returned False)")
+        except AssertionError as e:
+            failed += 1
+            print(f"❌ {name}: ASSERTION FAILED - {e}")
+        except Exception as e:
+            failed += 1
+            print(f"❌ {name}: ERROR - {e}")
+
+    print(f"\n{'='*50}")
+    print(f"Results: {passed} passed, {failed} failed")
+    return failed == 0
+
+if __name__ == "__main__":
+    success = run_all_tests()
+    sys.exit(0 if success else 1)

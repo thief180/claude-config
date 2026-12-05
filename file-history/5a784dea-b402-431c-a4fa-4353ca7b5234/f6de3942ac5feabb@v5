@@ -1,0 +1,57 @@
+#!/bin/bash
+# Rate-limited wrapper for fcc-claude - OPTIMIZED for NVIDIA NIM (40 RPM limit)
+# Conservative: 30 RPM with 3 burst tokens = stays well under 40 RPM
+
+set -euo pipefail
+
+RATE_LIMIT_RPM=30
+REFILL_MS=2000          # 60000/30 = 2000ms
+BURST_TOKENS=3          # Small burst allowance
+STATE_FILE="/tmp/fcc-claude-ratelimit.state"
+
+# Read state: tokens_left last_refill_time
+tokens=$BURST_TOKENS
+last_refill=0
+if [ -f "$STATE_FILE" ]; then
+    read -r tokens last_refill < "$STATE_FILE" 2>/dev/null || true
+    if ! [[ "$tokens" =~ ^[0-9]+$ ]]; then tokens=$BURST_TOKENS; fi
+    if ! [[ "$last_refill" =~ ^[0-9]+$ ]]; then last_refill=0; fi
+fi
+
+now=$(date +%s%3N)
+
+# Refill tokens
+if [ $last_refill -gt 0 ]; then
+    elapsed=$((now - last_refill))
+    if [ $elapsed -gt 0 ]; then
+        new_tokens=$((elapsed / REFILL_MS))
+        tokens=$((tokens + new_tokens))
+        if [ $tokens -gt $BURST_TOKENS ]; then tokens=$BURST_TOKENS; fi
+        last_refill=$((last_refill + new_tokens * REFILL_MS))
+    fi
+else
+    last_refill=$now
+fi
+
+# Wait if no tokens
+if [ $tokens -le 0 ]; then
+    wait_ms=$((REFILL_MS - (now - last_refill)))
+    if [ $wait_ms -lt 0 ]; then wait_ms=0; fi
+    sleep_sec=$(echo "scale=3; $wait_ms / 1000" | awk '{print $1}')
+    sleep "$sleep_sec"
+    now=$(date +%s%3N)
+    tokens=1
+    last_refill=$now
+fi
+
+# Consume token
+tokens=$((tokens - 1))
+
+# Save state
+echo "$tokens $last_refill" > "$STATE_FILE"
+
+# Log for debugging
+echo "[RATE LIMIT] $(date '+%H:%M:%S.%3N') tokens=$tokens next_in=${REFILL_MS}ms" >> /tmp/fcc-claude-rate.log
+
+# Execute actual fcc-claude
+exec fcc-claude "$@"

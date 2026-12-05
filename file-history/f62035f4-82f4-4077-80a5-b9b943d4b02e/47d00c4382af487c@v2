@@ -1,0 +1,131 @@
+<#
+.SYNOPSIS
+    Weekly Security Health Check - Verifica postura de hardening
+.NOTES
+    Ejecutar como Administrador
+    Guarda reporte en C:\projects\pentesting1\health-reports\
+#>
+
+#Requires -RunAsAdministrator
+
+$reportDir = "C:\projects\pentesting1\health-reports"
+$reportFile = "$reportDir\health-check-$(Get-Date -Format 'yyyyMMdd-HHmm').txt"
+
+if (-not (Test-Path $reportDir)) { New-Item -ItemType Directory -Path $reportDir | Out-Null }
+# Clear report file
+Set-Content -Path $reportFile -Value ""
+
+function Log { param($msg, $level="Info")
+    $entry = "[$(Get-Date -Format 'HH:mm:ss')] [$level] $msg"
+    $color = switch ($level) {
+        "Error" { "Red" }
+        "Warn"  { "Yellow" }
+        "Ok"    { "Green" }
+        default { "Cyan" }
+    }
+    Write-Host $entry -ForegroundColor $color
+    Add-Content -Path $reportFile -Value $entry
+}
+
+function Check { param($name, $scriptblock, $shouldPass=$true)
+    try {
+        $result = & $scriptblock
+        $passed = [bool]$result
+        if ($passed -eq $shouldPass) {
+            Log "✅ PASS: $name" "Ok"
+            return $true
+        } else {
+            Log "❌ FAIL: $name" "Error"
+            return $false
+        }
+    } catch {
+        Log "⚠️  ERROR: $name - $_" "Error"
+        return $false
+    }
+}
+
+Log "=== WEEKLY SECURITY HEALTH CHECK ===" "Info"
+Log "Fecha: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" "Info"
+Log "Host: $env:COMPUTERNAME" "Info"
+Log "User: $env:USERNAME" "Info"
+Log "" "Info"
+
+# ===== FIREWALL =====
+Log "--- FIREWALL ---" "Info"
+Check "Perfil Public = Block Inbound" { (Get-NetFirewallProfile -Name Public).DefaultInboundAction -eq "Block" }
+Check "Regla Intel AMT bloqueada" { Get-NetFirewallRule -DisplayName "*Intel*" -ErrorAction SilentlyContinue | Where-Object {$_.Enabled -eq "True"} }
+Check "Regla fcc-desktop 8082 localhost" { Get-NetFirewallRule -DisplayName "*fcc-desktop*" -ErrorAction SilentlyContinue | Where-Object {$_.Enabled -eq "True"} }
+Check "Bloqueo HTTP saliente PowerShell" { Get-NetFirewallRule -DisplayName "*HTTP outbound*PowerShell*" -ErrorAction SilentlyContinue | Where-Object {$_.Enabled -eq "True" -and $_.Action -eq "Block"} }
+Check "Bloqueo HTTP saliente svchost" { Get-NetFirewallRule -DisplayName "*HTTP outbound*svchost*" -ErrorAction SilentlyContinue | Where-Object {$_.Enabled -eq "True" -and $_.Action -eq "Block"} }
+Check "Firewall logging activo" { (Get-NetFirewallProfile -All).LogFileName -like "*pfirewall.log*" }
+
+# ===== WINDOWS DEFENDER =====
+Log "" "Info"
+Log "--- WINDOWS DEFENDER ---" "Info"
+Check "Real-time protection ON" { (Get-MpPreference).DisableRealtimeMonitoring -eq $false }
+Check "Behavior monitoring ON" { (Get-MpPreference).DisableBehaviorMonitoring -eq $false }
+Check "Controlled Folder Access ON" { (Get-MpPreference).EnableControlledFolderAccess -eq 2 }
+$asr = Get-MpPreference | Select-Object -ExpandProperty AttackSurfaceReductionRules_Ids
+Check "ASR Rules >= 6 activas" { $asr.Count -ge 6 }
+
+# ===== SERVICIOS =====
+Log "" "Info"
+Log "--- SERVICIOS DESHABILITADOS ---" "Info"
+$disabledServices = @("Fax","RetailDemo","XblGameSave","XboxGipSvc","XblAuthManager","dmwappushservice","WMPNetworkSvc","MapsBroker","WpnUserService")
+foreach ($svc in $disabledServices) {
+    Check "Servicio $svc = Disabled" { (Get-Service $svc -ErrorAction SilentlyContinue).StartType -eq "Disabled" }
+}
+
+# ===== PROTOCOLOS LEGACY =====
+Log "" "Info"
+Log "--- PROTOCOLOS LEGACY ---" "Info"
+Check "SMBv1 deshabilitado" { (Get-WindowsOptionalFeature -Online -FeatureName "SMB1Protocol" -ErrorAction SilentlyContinue).State -eq "Disabled" }
+Check "LLMNR deshabilitado" { (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters" -ErrorAction SilentlyContinue).EnableMulticast -eq 0 }
+
+# ===== SYSMON =====
+Log "" "Info"
+Log "--- SYSMON ---" "Info"
+Check "Sysmon64 service Running" { (Get-Service Sysmon64 -ErrorAction SilentlyContinue).Status -eq "Running" }
+Check "Sysmon log tiene eventos recientes" {
+    $events = Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" -MaxEvents 1 -ErrorAction SilentlyContinue
+    $events -and ($events.TimeCreated -gt (Get-Date).AddHours(-24))
+}
+
+# ===== DNS =====
+Log "" "Info"
+Log "--- DNS ---" "Info"
+Check "DoH configurado (Cloudflare)" { (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters" -ErrorAction SilentlyContinue).AutoDoh -eq 1 }
+Check "DNS servers = 1.1.1.1/1.0.0.1" {
+    $dns = Get-DnsClientServerAddress | Where-Object {$_.ServerAddresses -contains "1.1.1.1"}
+    $dns -ne $null
+}
+Check "NextDNS service Running" { (Get-Service NextDNSService -ErrorAction SilentlyContinue).Status -eq "Running" }
+
+# ===== POWERShell LOGGING =====
+Log "" "Info"
+Log "--- POWERSHELL LOGGING ---" "Info"
+Check "ScriptBlock Logging ON" { (Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging" -ErrorAction SilentlyContinue).EnableScriptBlockLogging -eq 1 }
+Check "Transcription ON" { (Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription" -ErrorAction SilentlyContinue).EnableTranscripting -eq 1 }
+
+# ===== NETWORK BASELINE =====
+Log "" "Info"
+Log "--- NETWORK BASELINE ---" "Info"
+$baseline = Get-ChildItem "C:\projects\pentesting1\network-baseline-*.txt" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Check "Baseline reciente (< 30 días)" { $baseline -and $baseline.LastWriteTime -gt (Get-Date).AddDays(-30) }
+
+# ===== RESUMEN =====
+Log "" "Info"
+Log "=== RESUMEN ===" "Info"
+$passed = (Get-Content $reportFile | Select-String "✅ PASS").Count
+$failed = (Get-Content $reportFile | Select-String "❌ FAIL").Count
+$errors = (Get-Content $reportFile | Select-String "⚠️  ERROR").Count
+Log "✅ Passed: $passed" "Ok"
+$failLevel = if ($failed -gt 0) { "Error" } else { "Ok" }
+Log "❌ Failed: $failed" $failLevel
+$errLevel = if ($errors -gt 0) { "Warn" } else { "Ok" }
+Log "⚠️ Errors: $errors" $errLevel
+Log "" "Info"
+Log "Reporte guardado en: $reportFile" "Info"
+
+# Abrir reporte
+notepad.exe $reportFile

@@ -1,0 +1,182 @@
+﻿#!/usr/bin/env python3
+"""
+validate_patch.py - Patch Currency Validation
+
+PreToolUse hook that blocks stale patch references in builds/advice.
+Exit codes: 0 = allowed, 2 = blocked (with stderr message)
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+PATCH_FILE = Path(__file__).parent.parent.parent / "data" / "patch.json"
+SCOPE_FILE = Path(__file__).parent.parent.parent / "scope" / "scope.txt"
+
+
+class PatchValidator:
+    def __init__(self):
+        self.current_patch: str = ""
+        self.allowed_patches: set[str] = set()
+        self.deprecated_items: set[str] = set()
+        self.deprecated_runes: set[str] = set()
+        self._load_patch_data()
+
+    def _load_patch_data(self):
+        # Load from scope.txt first
+        if SCOPE_FILE.exists():
+            current_section = ""
+            with open(SCOPE_FILE) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+
+                    # Track section headers
+                    if line.startswith("[") and line.endswith("]"):
+                        current_section = line[1:-1].lower()
+                        continue
+
+                    # Patches (in [patches] section)
+                    if current_section == "patches":
+                        self.allowed_patches.add(line)
+                        if not self.current_patch:
+                            self.current_patch = line
+
+                    # Legacy format
+                    elif line.startswith("current_patch:"):
+                        self.current_patch = line.split(":")[1].strip()
+                        self.allowed_patches.add(self.current_patch)
+                    elif line.startswith("allowed_patches:"):
+                        patches = line.split(":")[1].strip().split(",")
+                        self.allowed_patches.update(p.strip() for p in patches)
+
+        # Load from patch.json if exists
+        if PATCH_FILE.exists():
+            import json
+            with open(PATCH_FILE) as f:
+                data = json.load(f)
+                self.current_patch = data.get("version", self.current_patch)
+                self.allowed_patches.add(self.current_patch)
+                self.deprecated_items = set(data.get("deprecated_items", []))
+                self.deprecated_runes = set(data.get("deprecated_runes", []))
+
+    def validate_patch_version(self, patch: str) -> tuple[bool, str]:
+        """Check if patch version is current/allowed."""
+        if not self.allowed_patches:
+            return True, "OK"
+
+        if patch not in self.allowed_patches:
+            return False, f"Patch {patch} is stale. Current: {self.current_patch}, Allowed: {', '.join(sorted(self.allowed_patches))}"
+        return True, "OK"
+
+    def check_item(self, item_name: str) -> tuple[bool, str]:
+        """Check if item exists in current patch (not deprecated)."""
+        if item_name in self.deprecated_items:
+            return False, f"Item '{item_name}' is deprecated/removed in patch {self.current_patch}"
+        return True, "OK"
+
+    def check_rune(self, rune_name: str) -> tuple[bool, str]:
+        """Check if rune exists in current patch (not deprecated)."""
+        if rune_name in self.deprecated_runes:
+            return False, f"Rune '{rune_name}' is deprecated/removed in patch {self.current_patch}"
+        return True, "OK"
+
+
+def extract_patch_and_build(tool_input: dict) -> dict:
+    """Extract patch, items, runes from tool input."""
+    extracted = {}
+
+    # Direct fields
+    for field in ["patch", "items", "runes", "mythic", "build"]:
+        if field in tool_input:
+            extracted[field] = tool_input[field]
+
+    # From command string
+    if "command" in tool_input:
+        cmd = tool_input["command"]
+        # --patch 14.23
+        match = re.search(r"--patch\s+(\S+)", cmd)
+        if match:
+            extracted["patch"] = match.group(1)
+        # --items "Item1,Item2"
+        match = re.search(r"--items\s+(\S+)", cmd)
+        if match:
+            extracted["items"] = match.group(1).split(",")
+        # --runes "Rune1,Rune2"
+        match = re.search(r"--runes\s+(\S+)", cmd)
+        if match:
+            extracted["runes"] = match.group(1).split(",")
+
+    return extracted
+
+
+def main():
+    # Support --help flag for testing
+    if len(sys.argv) > 1 and sys.argv[1] in ["--help", "-h"]:
+        print("validate_patch.py - Patch Currency Validation Hook")
+        print("Usage: echo '{\"patch\": \"14.23\"}' | python validate_patch.py")
+        print("Exit codes: 0 = allowed, 2 = blocked")
+        sys.exit(0)
+
+    try:
+        input_data = json.load(sys.stdin)
+        extracted = extract_patch_and_build(input_data)
+
+        if not extracted:
+            sys.exit(0)
+
+        validator = PatchValidator()
+        errors = []
+
+        # Validate patch version
+        if "patch" in extracted:
+            ok, msg = validator.validate_patch_version(extracted["patch"])
+            if not ok:
+                errors.append(msg)
+
+        # Validate items
+        if "items" in extracted:
+            items = extracted["items"]
+            if isinstance(items, str):
+                items = items.split(",")
+            for item in items:
+                item = item.strip()
+                if item:
+                    ok, msg = validator.check_item(item)
+                    if not ok:
+                        errors.append(msg)
+
+        if "mythic" in extracted:
+            ok, msg = validator.check_item(extracted["mythic"])
+            if not ok:
+                errors.append(msg)
+
+        # Validate runes
+        if "runes" in extracted:
+            runes = extracted["runes"]
+            if isinstance(runes, str):
+                runes = runes.split(",")
+            for rune in runes:
+                rune = rune.strip()
+                if rune:
+                    ok, msg = validator.check_rune(rune)
+                    if not ok:
+                        errors.append(msg)
+
+        if errors:
+            print("PATCH VALIDATION FAILED:", "; ".join(errors), file=sys.stderr)
+            sys.exit(2)
+
+        sys.exit(0)
+
+    except json.JSONDecodeError:
+        sys.exit(0)
+    except Exception as e:
+        print(f"Patch validation error: {e}", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

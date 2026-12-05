@@ -1,0 +1,95 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/capture",
+    "crates/parsers",
+    "crates/detection",
+    "crates/response",
+    "crates/telemetry",
+    "crates/config",
+    "crates/local-hardening",
+    "crates/wifi",
+    "crates/control-plane",
+    "crates/agents",
+    "crates/validation",
+    "crates/certification",
+]
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "1.0"
+tracing = { version = "0.1", features = ["std"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "ansi"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+tokio = { version = "1.0", features = ["full", "rt-multi-thread", "macros"] }
+bytes = "1.0"
+bitflags = "2.0"
+xdp = { version = "0.8", features = [] }
+nix = { version = "0.28", features = ["socket"] }
+nom = "7.1"
+etherparse = "0.20"
+dns-parser = "0.8"
+httparse = "1.8"
+rustls = { version = "0.23", features = ["aws_lc_rs", "std", "logging"] }
+webpki = "0.22"
+regex = "1.10"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+hex = "0.4"
+urlencoding = "2.1"
+yaml-rust2 = "0.8"
+serde_yaml = "0.9"
+wasmtime = { version = "25.0", features = ["cranelift", "async"] }
+opentelemetry = { version = "=0.28.0", features = ["metrics", "trace", "logs"] }
+opentelemetry-otlp = { version = "=0.28.0", features = ["tonic", "http", "grpc-tonic"] }
+opentelemetry_sdk = { version = "=0.28.0", features = ["metrics", "trace", "logs", "rt-tokio"] }
+opentelemetry-semantic-conventions = { version = "=0.28.0", features = ["semconv_experimental"] }
+opentelemetry-prometheus = "=0.28.0"
+clap = { version = "4.5", features = ["derive", "env"] }
+figment = "0.10"
+proptest = "1.0"
+criterion = "0.5"
+libc = "0.2"
+arbitrary = "1.3"
+pcap = "2.5"
+pcap-file = "3.0"
+tempfile = "3.0"
+mockall = "0.13"
+dashmap = "5.5"
+parking_lot = "0.12"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+num_cpus = "1.16"
+pnet = "0.35"
+nftables = { version = "0.5", features = [] }
+iptables = "0.5"
+glob = "0.3"
+notify = { version = "6.0", features = ["mio"] }
+pest = { version = "2.7", features = ["pretty-print"] }
+pest_derive = "2.7"
+tracing-opentelemetry = "0.28"
+metrics = "0.22"
+metrics-exporter-prometheus = "0.13"
+prometheus = "0.13"
+warp = "0.3"
+ipnet = "2.9"
+secrecy = "0.8"
+zeroize = "1.0"
+dirs = "5.0"
+async-trait = "0.1.8"
+hostname = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+radiotap = "0.11"
+sysinfo = "0.30"
+bsm = "0.12"
+consul = "0.4"
+kube = { version = "0.90", features = ["derive", "runtime", "client"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

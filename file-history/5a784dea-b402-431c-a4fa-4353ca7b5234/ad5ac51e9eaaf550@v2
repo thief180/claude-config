@@ -1,0 +1,36 @@
+#!/bin/bash
+# Ultra-simple test: just make calls with increasing delays until one succeeds
+
+echo "Testing fcc-claude rate limit..."
+echo ""
+
+for delay in 1 2 5 10 15 20 30 45 60 90 120 180 300; do
+    echo "Trying with ${delay}s delay between calls (3 calls)..."
+
+    success=0
+    for i in 1 2 3; do
+        output=$(fcc-claude --print "ping" 2>&1)
+        if echo "$output" | grep -q "429"; then
+            echo "  Call $i: 429 RATE LIMITED"
+        else
+            echo "  Call $i: OK"
+            ((success++))
+        fi
+        if [ $i -lt 3 ]; then
+            sleep $delay
+        fi
+    done
+
+    if [ $success -eq 3 ]; then
+        echo ""
+        echo ">>> SUCCESS at ${delay}s delay (${delay}s = $(echo "scale=1; 60/$delay" | awk '{print $1}') RPM)"
+        echo "Safe rate: ~$(echo "scale=1; 60/$delay * 0.8" | awk '{print $1}') RPM with 20% margin"
+        exit 0
+    fi
+
+    echo "  -> Failed, waiting 30s before next test..."
+    sleep 30
+done
+
+echo ""
+echo "All tests failed - rate limit may be < 0.2 RPM (1 per 5+ minutes)"

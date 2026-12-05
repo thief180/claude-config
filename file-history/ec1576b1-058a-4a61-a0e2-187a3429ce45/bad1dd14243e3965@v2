@@ -1,0 +1,398 @@
+#!/usr/bin/env python
+"""
+Setup script for Direct Meta Graph API Integration.
+
+This script helps you get a long-lived access token and test Instagram publishing
+without Composio.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+import webbrowser
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from instagram.auth import InstagramAuth, InstagramAuthConfig, OAuthState
+from instagram.client import (
+    InstagramClient,
+    MediaPublishRequest,
+    MediaType,
+    create_instagram_client,
+)
+
+
+def get_oauth_credentials():
+    """Get OAuth credentials from environment or prompt."""
+    app_id = os.getenv("META_APP_ID")
+    app_secret = os.getenv("META_APP_SECRET")
+    redirect_uri = os.getenv("META_REDIRECT_URI", "http://localhost:8000/callback")
+
+    if not app_id or not app_secret:
+        print("\n[CONFIG] Meta App credentials not found in environment.")
+        print("Create a Meta App at: https://developers.facebook.com/apps/")
+        print("Add 'Instagram Graph API' and 'Facebook Login' products.")
+        print()
+        app_id = input("Enter App ID: ").strip()
+        app_secret = input("Enter App Secret: ").strip()
+
+        if not app_id or not app_secret:
+            print("[ERROR] App ID and App Secret are required.")
+            sys.exit(1)
+
+    return app_id, app_secret, redirect_uri
+
+
+def step1_authorize(app_id: str, app_secret: str, redirect_uri: str):
+    """Step 1: Get authorization URL and open browser."""
+    config = InstagramAuthConfig(
+        app_id=app_id,
+        app_secret=app_secret,
+        redirect_uri=redirect_uri,
+        scopes=[
+            "instagram_basic",
+            "instagram_content_publish",
+            "instagram_manage_insights",
+            "instagram_manage_comments",
+            "pages_show_list",
+            "pages_read_engagement",
+            "pages_manage_posts",
+            "pages_manage_engagement",
+            "pages_read_user_content",
+            "business_management",
+        ],
+    )
+
+    auth = InstagramAuth(config)
+
+    # Generate auth URL with PKCE state
+    state = OAuthState.generate(redirect_uri, use_pkce=True)
+    auth_url, state = auth.get_authorization_url(state=state)
+
+    print("\n" + "=" * 60)
+    print("STEP 1: Authorization")
+    print("=" * 60)
+    print(f"\nOpening browser for authorization...")
+    print(f"\nIf browser doesn't open, manually visit:")
+    print(f"\n  {auth_url}\n")
+
+    try:
+        webbrowser.open(auth_url)
+    except Exception:
+        pass
+
+    print("After authorizing, you'll be redirected to a URL like:")
+    print(f"  {redirect_uri}?code=AUTH_CODE_HERE")
+    print("\nCopy the FULL redirect URL and paste it here:")
+
+    redirect_url = input("Paste redirect URL: ").strip()
+
+    # Extract code from URL
+    parsed = urlparse(redirect_url)
+    code = parse_qs(parsed.query).get("code", [None])[0]
+
+    if not code:
+        print("[ERROR] No authorization code found in URL.")
+        sys.exit(1)
+
+    print(f"\n[OK] Got authorization code: {code[:20]}...")
+    return code, state
+
+
+async def step2_exchange_token(app_id: str, app_secret: str, redirect_uri: str, code: str, state: OAuthState):
+    """Step 2: Exchange code for short-lived token."""
+    print("\n" + "=" * 60)
+    print("STEP 2: Exchange Code for Short-Lived Token")
+    print("=" * 60)
+
+    config = InstagramAuthConfig(
+        app_id=app_id,
+        app_secret=app_secret,
+        redirect_uri=redirect_uri,
+    )
+
+    auth = InstagramAuth(config)
+
+    try:
+        token_data = await auth.exchange_code_for_token(code, state)
+        access_token = token_data.access_token
+        expires_in = token_data.expires_in or 3600
+        print(f"\n[OK] Short-lived token obtained")
+        print(f"   Expires in: {expires_in} seconds")
+        print(f"   Token: {access_token[:30]}...")
+        await auth.close()
+        return access_token
+    except Exception as e:
+        print(f"[ERROR] Token exchange failed: {e}")
+        await auth.close()
+        sys.exit(1)
+
+
+async def step3_long_lived_token(app_id: str, app_secret: str, short_token: str):
+    """Step 3: Get long-lived token (60 days)."""
+    print("\n" + "=" * 60)
+    print("STEP 3: Get Long-Lived Token (60 days)")
+    print("=" * 60)
+
+    config = InstagramAuthConfig(
+        app_id=app_id,
+        app_secret=app_secret,
+        redirect_uri="",  # Not needed
+    )
+
+    auth = InstagramAuth(config)
+
+    try:
+        token_data = await auth.exchange_short_for_long_lived(short_token)
+        long_token = token_data.access_token
+        expires_in = token_data.expires_in or 5184000
+        print(f"\n[OK] Long-lived token obtained!")
+        print(f"   Expires in: {expires_in} seconds (~60 days)")
+        print(f"   Token: {long_token[:30]}...")
+        await auth.close()
+        return long_token
+    except Exception as e:
+        print(f"[ERROR] Long-lived token failed: {e}")
+        await auth.close()
+        sys.exit(1)
+
+
+async def step4_test_instagram(app_id: str, app_secret: str, redirect_uri: str, long_token: str):
+    """Step 4: Test Instagram publishing."""
+    print("\n" + "=" * 60)
+    print("STEP 4: Test Instagram Publishing")
+    print("=" * 60)
+
+    # Create client with token storage
+    import tempfile
+    import json
+    from pathlib import Path
+
+    # Save token to temp file for the client
+    token_file = Path(tempfile.gettempdir()) / "meta_tokens.json"
+    token_data = {
+        "user_id": "test",
+        "instagram_token": {
+            "access_token": long_token,
+            "token_type": "Bearer",
+            "expires_in": 5184000,
+            "refresh_token": None,
+            "scope": None,
+        },
+        "facebook_token": None,
+        "page_tokens": {},
+        "instagram_business_account_id": None,
+        "facebook_page_ids": [],
+        "updated_at": "2024-01-01T00:00:00",
+    }
+    with open(token_file, "w") as f:
+        json.dump(token_data, f)
+
+    client = await create_instagram_client(
+        app_id=app_id,
+        app_secret=app_secret,
+        redirect_uri=redirect_uri,
+        token_storage=str(token_file),
+    )
+
+    try:
+        # First, get the Instagram Business Account ID
+        print("\n[1/3] Getting Instagram Business Account...")
+        ig_user_id = await client._get_ig_user_id()
+        print(f"   Instagram Business ID: {ig_user_id}")
+
+        # Test publish
+        print("\n[2/3] Creating media container...")
+        test_media_url = "https://images.unsplash.com/photo-1541643600914-78b084683601?w=1080"
+        test_caption = """Testing direct Meta Graph API integration for perfume marketing 🌸
+
+This is an automated test post from our perfume marketing automation system.
+
+#perfume #fragrance #perfumelovers #test #automation #metaapi #ad"""
+
+        request = MediaPublishRequest(
+            media_type=MediaType.IMAGE,
+            media_url=test_media_url,
+            caption=test_caption,
+        )
+
+        container = await client.create_media_container(request)
+        print(f"   Container created: {container.id}")
+        print(f"   Status: {container.status}")
+
+        print("\n[3/3] Publishing media...")
+        media = await client.publish_media(container.id)
+        print(f"\n[SUCCESS] Post published!")
+        print(f"   Post ID: {media.id}")
+        print(f"   Permalink: {media.permalink}")
+        return True
+
+    except Exception as e:
+        print(f"\n[ERROR] Test failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        await client.close()
+
+
+async def step4b_get_account_info(app_id: str, app_secret: str, redirect_uri: str, long_token: str):
+    """Step 4b: Just get account info without publishing."""
+    print("\n" + "=" * 60)
+    print("STEP 4: Get Account Info (no publish)")
+    print("=" * 60)
+
+    import tempfile
+    import json
+    from pathlib import Path
+
+    token_file = Path(tempfile.gettempdir()) / "meta_tokens.json"
+    token_data = {
+        "user_id": "test",
+        "instagram_token": {
+            "access_token": long_token,
+            "token_type": "Bearer",
+            "expires_in": 5184000,
+            "refresh_token": None,
+            "scope": None,
+        },
+        "facebook_token": None,
+        "page_tokens": {},
+        "instagram_business_account_id": None,
+        "facebook_page_ids": [],
+        "updated_at": "2024-01-01T00:00:00",
+    }
+    with open(token_file, "w") as f:
+        json.dump(token_data, f)
+
+    client = await create_instagram_client(
+        app_id=app_id,
+        app_secret=app_secret,
+        redirect_uri=redirect_uri,
+        token_storage=str(token_file),
+    )
+
+    try:
+        print("\n[1/2] Getting Instagram Business Account...")
+        ig_user_id = await client._get_ig_user_id()
+        print(f"   Instagram Business ID: {ig_user_id}")
+
+        print("\n[2/2] Getting user profile...")
+        user = await client.get_user()
+        print(f"   Username: {user.username}")
+        print(f"   Name: {user.name}")
+        print(f"   Followers: {user.followers_count}")
+        print(f"   Media count: {user.media_count}")
+
+        return True
+    except Exception as e:
+        print(f"\n[ERROR] {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        await client.close()
+
+
+async def main():
+    parser = argparse.ArgumentParser(
+        description="Setup Direct Meta Graph API for Instagram",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Full setup (get token + test publish)
+  python scripts/setup_meta_direct.py --full
+
+  # Just get token
+  python scripts/setup_meta_direct.py --get-token
+
+  # Test with existing token
+  python scripts/setup_meta_direct.py --test --token YOUR_LONG_LIVED_TOKEN
+
+  # Get account info with existing token
+  python scripts/setup_meta_direct.py --info --token YOUR_LONG_LIVED_TOKEN
+        """
+    )
+
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="Run full setup: authorize -> exchange -> long-lived -> test publish",
+    )
+    parser.add_argument(
+        "--get-token",
+        action="store_true",
+        help="Run OAuth flow to get long-lived token",
+    )
+    parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Test publishing with existing token",
+    )
+    parser.add_argument(
+        "--info",
+        action="store_true",
+        help="Get account info with existing token",
+    )
+    parser.add_argument(
+        "--token",
+        help="Long-lived access token (for --test or --info)",
+    )
+
+    args = parser.parse_args()
+
+    if not (args.full or args.get_token or args.test or args.info):
+        parser.print_help()
+        sys.exit(1)
+
+    # Get credentials
+    app_id, app_secret, redirect_uri = get_oauth_credentials()
+
+    if args.full or args.get_token:
+        # Step 1: Authorize
+        code, state = step1_authorize(app_id, app_secret, redirect_uri)
+
+        # Step 2: Exchange for short-lived token
+        short_token = await step2_exchange_token(app_id, app_secret, redirect_uri, code, state)
+
+        # Step 3: Get long-lived token
+        long_token = await step3_long_lived_token(app_id, app_secret, short_token)
+
+        print("\n" + "=" * 60)
+        print("SUCCESS! Save this token:")
+        print("=" * 60)
+        print(f"\nMETA_LONG_LIVED_TOKEN={long_token}")
+        print("\nAdd to your .env file or environment variables.")
+
+        # Save to file
+        with open(".env.meta", "w") as f:
+            f.write(f"META_APP_ID={app_id}\n")
+            f.write(f"META_APP_SECRET={app_secret}\n")
+            f.write(f"META_LONG_LIVED_TOKEN={long_token}\n")
+        print("\nSaved to .env.meta")
+
+        if args.full:
+            # Step 4: Test publish
+            await step4_test_instagram(app_id, app_secret, redirect_uri, long_token)
+
+    elif args.test:
+        if not args.token:
+            print("[ERROR] --token required for --test")
+            sys.exit(1)
+        await step4_test_instagram(app_id, app_secret, redirect_uri, args.token)
+
+    elif args.info:
+        if not args.token:
+            print("[ERROR] --token required for --info")
+            sys.exit(1)
+        await step4b_get_account_info(app_id, app_secret, redirect_uri, args.token)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

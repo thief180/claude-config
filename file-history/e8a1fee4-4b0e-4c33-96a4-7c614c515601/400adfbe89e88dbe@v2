@@ -1,0 +1,19 @@
+$htmlPath = 'c:\projects\consultas\factura-estela-dupe.html'
+$pdfPath = 'c:\projects\consultas\factura-estela-dupe.pdf'
+
+$edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+$chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+
+if (Test-Path $edge) {
+    & $edge --headless --disable-gpu --print-to-pdf=$pdfPath --print-to-pdf-no-header $htmlPath
+    Write-Host "PDF generado con Edge: $pdfPath"
+} elseif (Test-Path $chrome) {
+    & $chrome --headless --disable-gpu --print-to-pdf=$pdfPath --no-pdf-header-footer $htmlPath
+    Write-Host "PDF generado con Chrome: $pdfPath"
+} else {
+    Write-Host "Ni Edge ni Chrome encontrados en rutas estándar"
+    Write-Host "Rutas buscadas:"
+    Write-Host "  Edge: $edge"
+    Write-Host "  Chrome: $chrome"
+    exit 1
+}

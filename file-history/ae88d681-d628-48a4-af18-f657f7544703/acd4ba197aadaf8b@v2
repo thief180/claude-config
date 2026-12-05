@@ -1,0 +1,307 @@
+# Runbook Operativo — LinkedIn Job Auto-Applier
+
+## Contactos de Emergencia
+
+| Rol | Nombre | Teléfono | Email | Disponibilidad |
+|-----|--------|----------|-------|----------------|
+| Owner / Candidate | Luciano Sthioull | +56 9 7702 2255 | luciano.sthioul@gmail.com | 24/7 |
+| Technical Review | — | — | — | Business hours |
+| Legal/Compliance | — | — | — | Business hours |
+
+## Procedimientos de Emergencia
+
+### 1. LinkedIn Account Restriction / Ban Detectado
+**Síntomas**: `application-submitter` falla con 403/429, `job-scraper` retorna empty, notificación email LinkedIn
+**Pasos**:
+1. `export LINKEDIN_PHASE=emergency`
+2. Pausar todo: `touch .pause_all` (hooks detectan y bloquean)
+3. Revisar `logs/opsec.log` y `logs/operations.log` últimas 24h
+4. Verificar rate limits: `python3 scripts/check_rate_limits.py`
+5. Si wrongful: Appeal LinkedIn con evidence chain (`evidence/chain_of_custody.log`)
+6. Remediar: Aumentar delays 2x, reducir daily limits 50%
+7. Reanudación gradual: Semana 1 al 25%, semana 2 al 50%, semana 3 100%
+8. Documentar en `logs/incident_<timestamp>.md`
+
+### 2. Credential Compromise (li_at cookie / Composio Key)
+**Síntomas**: Actividad no autorizada en LinkedIn, alertas Composio, emails de seguridad
+**Pasos**:
+1. **INMEDIATO**: Revocar Composio API Key en dashboard.composio.dev
+2. **INMEDIATO**: Cerrar todas sesiones LinkedIn (Settings → Sign out everywhere)
+3. Rotar li_at cookie: Login manual → copiar nuevo cookie → actualizar 1Password/Bitwarden
+4. Auditar `logs/operations.log` desde último login conocido bueno
+5. Verificar: No mensajes spam enviados, no conexiones masivas, no aplicaciones no autorizadas
+6. Re-autenticar Composio con nueva key
+7. Rotar TODAS las credenciales relacionadas (GitHub token, etc.)
+8. Documentar incidente completo
+
+### 3. False Claim en Aplicación Enviada
+**Síntomas**: Recruiter pregunta por skill no poseída, detección en revisión manual, hook alert tardío
+**Pasos**:
+1. Identificar: `application_id`, `job_id`, claim específico
+2. Si aplicación reciente (< 1h): Intentar retirar via Composio `withdraw_application` o LinkedIn UI
+3. Si recruiter contactó: Responder honesto — "Me di cuenta que mi CV mencionaba X pero mi experiencia real es Y. Disculpas por la confusión."
+4. Root cause: `grep -r "invented_skill" logs/opsec.log` → fix `validate_opsec_write.py`
+5. Regression test: `python3 -m pytest tests/test_opsec_write.py`
+6. Escanear todas las aplicaciones enviadas: `python3 scripts/scan_submitted_for_claims.py`
+7. Documentar y mejorar prompts de `cv-tailor` / `cover-letter-writer`
+
+### 4. Data Leak en Logs / Evidence
+**Síntomas**: `validate_opsec_output.py` alerta CRITICAL, revisión manual encuentra PII/tokens
+**Pasos**:
+1. Identificar archivo/log contaminado y dato exacto
+2. Si en `logs/operations.log`: Append entrada de tombstone (no borrar — append-only)
+3. Si en `evidence/raw/`: Mover a cuarentena `evidence/quarantine/`, reemplazar con versión sanitizada
+4. Si credenciales (li_at, API keys): **ROTAR INMEDIATAMENTE** (ver procedimiento #2)
+5. Si PII terceros (recruiters): Evaluar notificación según ley 19.628 / GDPR
+6. Fortalecer patrones en `validate_opsec_output.py`
+6. Test: `python3 -m pytest tests/test_opsec_output.py`
+
+### 5. Composio API Outage / Degradation
+**Síntomas**: Timeouts, 5xx errors, rate limit headers inesperados
+**Pasos**:
+1. Verificar status.composio.dev / Twitter @ComposioHQ
+2. Activar fallback Playwright para operaciones críticas (apply, messages)
+3. Pausar job-scraper (no crítico), mantener application-submitter con fallback
+4. Circuit breaker: 3 fallos consecutivos → pause 1h → reintentar
+5. Cola `auto_apply_queue.jsonl` persiste — no perder trabajos
+6. Alertar owner si > 2h downtime
+
+### 6. Selector Breakage (LinkedIn UI Change)
+**Síntomas**: `job-scraper` retorna 0 jobs, `application-submitter` falla en easy_apply, screenshots vacíos
+**Pasos**:
+1. `export LINKEDIN_PHASE=debug`
+2. Ejecutar `python3 scripts/debug_selectors.py` → abre Playwright headed mode
+3. Inspeccionar DOM nuevo, actualizar `scope/linkedin_selectors.json` con fallbacks
+4. Test: `python3 -m pytest tests/test_selectors.py`
+5. Re-ejecutar fase afectada solo
+
+## Playbooks por Fase
+
+### Daily Startup (09:00 local)
+```bash
+# 1. Verificar estado
+cat logs/operations.log | tail -20
+cat logs/opsec.log | tail -10
+
+# 2. Verificar credenciales
+python3 scripts/verify_credentials.py
+
+# 3. Phase 1: Job Discovery (si no run hoy)
+export LINKEDIN_PHASE=recon
+export LINKEDIN_TECHNIQUE=job_discovery
+# Invocar job-scraper via Composio
+
+# 4. Phase 2: Analysis (si hay jobs nuevos)
+export LINKEDIN_PHASE=analysis
+export LINKEDIN_TECHNIQUE=jd_parsing
+# Invocar job-analyzer
+
+# 5. Phase 3: Matching
+export LINKEDIN_PHASE=matching
+export LINKEDIN_TECHNIQUE=scoring
+# Invocar matching-engine
+
+# 6. Phase 4: Tailoring (para jobs en auto_apply_queue)
+export LINKEDIN_PHASE=tailoring
+# cv-tailor + cover-letter-writer + ats-optimizer
+
+# 7. Phase 5: Application (max 10)
+export LINKEDIN_PHASE=application
+export LINKEDIN_TECHNIQUE=easy_apply
+# application-submitter
+
+# 8. Phase 6: Tracking & Response
+export LINKEDIN_PHASE=tracking
+# application-tracker polling + recruiter-responder
+```
+
+### Daily Shutdown (18:00 local)
+```bash
+# 1. Verificar queue vacía
+wc -l matching/auto_apply_queue.jsonl
+
+# 2. Opsec audit diario
+export LINKEDIN_PHASE=audit
+export LINKEDIN_TECHNIQUE=daily_opsec
+# opsec-validator
+
+# 3. Generar daily summary
+python3 scripts/daily_summary.py > reports/daily/$(date +%Y-%m-%d).md
+
+# 4. Backup evidence
+python3 scripts/backup_evidence.py
+
+# 5. Commit cambios
+git add -A && git commit -m "chore: daily $(date +%Y-%m-%d) - applications, tracking, evidence"
+```
+
+### Weekly Review (Lunes 09:00)
+```bash
+# 1. Weekly report
+python3 scripts/weekly_report.py > reports/weekly/week_$(date +%V).md
+
+# 2. Métricas clave
+cat reports/weekly/week_$(date +%V).md | grep -A 20 "## KPIs"
+
+# 3. A/B test results (si aplica)
+python3 scripts/ab_test_analysis.py
+
+# 4. Threshold tuning recommendation
+python3 scripts/threshold_optimizer.py
+
+# 5. Opsec deep audit
+export LINKEDIN_PHASE=audit
+export LINKEDIN_TECHNIQUE=weekly_deep
+# opsec-validator full scan
+
+# 6. Planning siguiente semana
+# - Ajustar keywords en job_criteria.json
+# - Decidir threshold changes
+# - Planear CV/CL template updates
+```
+
+### Monthly Retrospective (1ro de mes)
+```bash
+# 1. Monthly report
+python3 scripts/monthly_report.py > reports/monthly/month_$(date +%Y-%m).md
+
+# 2. Full pipeline trace (5 random apps)
+python3 scripts/pipeline_trace.py --sample 5
+
+# 3. False positive/negative analysis
+python3 scripts/fp_fn_analysis.py
+
+# 4. Skills taxonomy update
+python3 scripts/skills_taxonomy_update.py
+
+# 5. Dependencies update check
+pip-audit && npm audit
+
+# 6. Backup completo cifrado
+python3 scripts/full_backup.py --encrypt
+
+# 7. Strategic planning
+# - Market trends (new keywords, seniority shifts)
+# - Tool upgrades (Composio features, Playwright version)
+# - Process improvements
+```
+
+## Scripts de Utilidad (scripts/)
+
+| Script | Propósito | Uso |
+|--------|-----------|-----|
+| `verify_credentials.py` | Valida li_at, Composio key, GitHub token | Daily startup |
+| `check_rate_limits.py` | Analiza operations.log vs daily_limits | Emergency, daily |
+| `daily_summary.py` | Genera resumen diario markdown | Daily shutdown |
+| `weekly_report.py` | Dashboard semanal completo | Weekly review |
+| `monthly_report.py` | Retrospectiva mensual | Monthly |
+| `pipeline_trace.py` | Traza 5 apps aleatorias end-to-end | Monthly |
+| `threshold_optimizer.py` | Sugiere auto_apply_min basado en interview rate | Weekly |
+| `skills_taxonomy_update.py` | Detecta skills nuevos en JDs analizados | Monthly |
+| `backup_evidence.py` | Backup incremental evidence/ | Daily |
+| `full_backup.py` | Backup completo cifrado (Age/GPG) | Monthly |
+| `scan_submitted_for_claims.py` | Busca claims falsos en apps enviadas | Emergency #3 |
+| `debug_selectors.py` | Abre Playwright headed para inspeccionar DOM | Emergency #6 |
+| `ab_test_analysis.py` | Analiza A/B test CV versions/CL templates | Weekly |
+
+## Métricas de Salud (Dashboard)
+
+| Métrica | Verde | Amarillo | Rojo | Acción si Rojo |
+|---------|-------|----------|------|----------------|
+| Applications sent/day | 8-10 | 5-7 | <5 | Revisar queue, selectors, rate limits |
+| Response rate (viewed/applied) | >30% | 15-30% | <15% | Mejorar CV/CL, ampliar criteria |
+| Interview rate | >10% | 5-10% | <5% | Revisar matching, tailoring |
+| ATS pass rate | 100% | 95-99% | <95% | Fix ats-optimizer, templates |
+| Opsec critical alerts | 0 | 1-2 | >2 | Emergency audit |
+| Rate limit compliance | 100% | 99% | <99% | Aumentar delays, reducir limits |
+| Message response time | <12h | 12-24h | >24h | Mejorar recruiter-responder |
+| Selector health | 100% | 1 fallback | >1 fallback | Actualizar selectors.json |
+
+## Comandos Rápidos (Alias sugeridos para .bashrc/.zshrc)
+
+```bash
+alias lj-status='cat logs/operations.log | tail -20'
+alias lj-opsec='cat logs/opsec.log | tail -20'
+alias lj-queue='wc -l matching/auto_apply_queue.jsonl matching/pending_review.jsonl'
+alias lj-weekly='python3 scripts/weekly_report.py'
+alias lj-monthly='python3 scripts/monthly_report.py'
+alias lj-backup='python3 scripts/backup_evidence.py'
+alias lj-audit='export LINKEDIN_PHASE=audit && export LINKEDIN_TECHNIQUE=daily_opsec'
+alias lj-pause='touch .pause_all'
+alias lj-resume='rm -f .pause_all'
+alias lj-debug='export LINKEDIN_PHASE=debug && python3 scripts/debug_selectors.py'
+```
+
+## Variables de Entorno Requeridas
+
+```bash
+# En .env (gitignored) o 1Password/Bitwarden CLI injection
+export COMPOSIO_API_KEY="sk-..."
+export LI_AT_COOKIE="AQEDAT..."  # li_at cookie from LinkedIn session
+export GITHUB_TOKEN="ghp_..."     # Para git push, MCP GitHub
+export GLASSDOOR_API_KEY="..."    # Opcional
+export CRUNCHBASE_API_KEY="..."   # Opcional
+
+# Phase tracking (hooks leen estas)
+export LINKEDIN_PHASE="unknown"
+export LINKEDIN_TECHNIQUE="unknown"
+export LINKEDIN_TARGET="unknown"
+```
+
+## Checklist Pre-Vuelo (Cada Sesión)
+
+- [ ] `.env` cargado / credenciales en keyring accesibles
+- [ ] `git status` limpio (no cambios sin commit)
+- [ ] `python3 .claude/hooks/validate_scope.py` test pasa
+- [ ] `python3 .claude/hooks/validate_destructive.py` test pasa
+- [ ] `python3 .claude/hooks/validate_opsec_write.py` test pasa
+- [ ] `python3 .claude/hooks/validate_opsec_output.py` test pasa
+- [ ] `ruff check .` y `mypy --strict` limpios
+- [ ] `pytest tests/` verde (si tests existen)
+- [ ] `cv/structured_cv.json` válido contra `schemas/cv.json`
+- [ ] `scope/job_criteria.json` revisado y confirmado
+- [ ] `scope/daily_limits.json` apropiados para hoy
+- [ ] Playwright profile existe y accesible
+- [ ] Composio connection test: `composio linkedin whoami`
+
+## Post-Mortem Template (para incidentes)
+
+```markdown
+# Post-Mortem: <Título> — <Fecha>
+
+## Resumen
+- **Qué pasó**: 
+- **Impacto**: 
+- **Duración**: 
+- **Severidad**: SEV-1/2/3/4
+
+## Timeline
+- HH:MM — Detección
+- HH:MM — Contención
+- HH:MM — Resolución
+- HH:MM — Post-mortem iniciado
+
+## Root Cause (5 Whys)
+1. 
+2. 
+3. 
+4. 
+5. 
+
+## Acciones Correctivas
+- [ ] Inmediata: 
+- [ ] Corto plazo: 
+- [ ] Largo plazo: 
+
+## Lecciones Aprendidas
+- 
+- 
+
+## Métricas Afectadas
+- Applications lost: 
+- Data exposed: 
+- Trust impact: 
+
+---
+*Owner: <nombre> | Reviewers: <nombres> | Approved: <fecha>*
+```

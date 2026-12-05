@@ -1,0 +1,156 @@
+//! Capture statistics
+
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Capture statistics
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct CaptureStats {
+    pub packets_received: u64,
+    pub bytes_received: u64,
+    pub packets_dropped: u64,
+    pub bytes_dropped: u64,
+    pub errors: u64,
+    pub start_time: Option<u64>,
+    pub last_packet_time: Option<u64>,
+}
+
+impl CaptureStats {
+    pub fn new() -> Self {
+        Self {
+            start_time: Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    pub fn record_packet(&mut self, len: usize) {
+        self.packets_received += 1;
+        self.bytes_received += len as u64;
+        self.last_packet_time = Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+    }
+
+    pub fn record_drop(&mut self, len: usize) {
+        self.packets_dropped += 1;
+        self.bytes_dropped += len as u64;
+    }
+
+    pub fn record_error(&mut self) {
+        self.errors += 1;
+    }
+
+    pub fn pps(&self) -> f64 {
+        if let Some(start) = self.start_time {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let elapsed = now.saturating_sub(start);
+            if elapsed > 0 {
+                return self.packets_received as f64 / elapsed as f64;
+            }
+        }
+        0.0
+    }
+
+    pub fn bps(&self) -> f64 {
+        if let Some(start) = self.start_time {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let elapsed = now.saturating_sub(start);
+            if elapsed > 0 {
+                return self.bytes_received as f64 / elapsed as f64;
+            }
+        }
+        0.0
+    }
+
+    pub fn drop_rate(&self) -> f64 {
+        let total = self.packets_received + self.packets_dropped;
+        if total > 0 {
+            self.packets_dropped as f64 / total as f64
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Atomic statistics for lock-free access
+pub struct AtomicCaptureStats {
+    packets_received: AtomicU64,
+    bytes_received: AtomicU64,
+    packets_dropped: AtomicU64,
+    bytes_dropped: AtomicU64,
+    errors: AtomicU64,
+    start_time: AtomicU64,
+    last_packet_time: AtomicU64,
+}
+
+impl AtomicCaptureStats {
+    pub fn new() -> Self {
+        let start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Self {
+            packets_received: AtomicU64::new(0),
+            bytes_received: AtomicU64::new(0),
+            packets_dropped: AtomicU64::new(0),
+            bytes_dropped: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            start_time: AtomicU64::new(start),
+            last_packet_time: AtomicU64::new(0),
+        }
+    }
+
+    pub fn record_packet(&self, len: usize) {
+        self.packets_received.fetch_add(1, Ordering::Relaxed);
+        self.bytes_received.fetch_add(len as u64, Ordering::Relaxed);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        self.last_packet_time.store(now, Ordering::Relaxed);
+    }
+
+    pub fn record_drop(&self, len: usize) {
+        self.packets_dropped.fetch_add(1, Ordering::Relaxed);
+        self.bytes_dropped.fetch_add(len as u64, Ordering::Relaxed);
+    }
+
+    pub fn record_error(&self) {
+        self.errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> CaptureStats {
+        CaptureStats {
+            packets_received: self.packets_received.load(Ordering::Relaxed),
+            bytes_received: self.bytes_received.load(Ordering::Relaxed),
+            packets_dropped: self.packets_dropped.load(Ordering::Relaxed),
+            bytes_dropped: self.bytes_dropped.load(Ordering::Relaxed),
+            errors: self.errors.load(Ordering::Relaxed),
+            start_time: Some(self.start_time.load(Ordering::Relaxed)),
+            last_packet_time: {
+                let t = self.last_packet_time.load(Ordering::Relaxed);
+                if t > 0 { Some(t) } else { None }
+            },
+        }
+    }
+}
+
+impl Default for AtomicCaptureStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}

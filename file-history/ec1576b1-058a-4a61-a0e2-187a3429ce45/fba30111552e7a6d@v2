@@ -1,0 +1,30 @@
+{# Promotional Feed Post Template - Perfume Marketing #}
+{% set disclosure = "#ad" %}
+{% set fragrance = fragrance_data %}
+{% set hook = hook_data %}
+{% set cta = cta_text or "Link in bio to discover" %}
+{% set offer = offer_details %}
+
+{{ hook.text }}
+
+Introducing {{ fragrance.name }} by {{ fragrance.brand }} — a {{ fragrance.family.lower() }} masterpiece crafted by {{ fragrance.perfumer or "master perfumers" }}.
+
+✨ **Why it stands out:**
+{% for angle in fragrance.marketing_angles[:3] %}
+• {{ angle }}
+{% endfor %}
+
+🌿 **The Experience:**
+{{ fragrance.top_notes[0] if fragrance.top_notes else "Bright opening" }} → {{ fragrance.heart_notes[0] if fragrance.heart_notes else "Captivating heart" }} → {{ fragrance.base_notes[0] if fragrance.base_notes else "Lasting impression" }}
+
+{% if offer %}
+🎁 **Special Offer:** {{ offer }}
+{% endif %}
+
+🛍 {{ cta }}
+
+{{ disclosure }} #sponsored
+
+{{ hashtags | join(" ") }}
+
+#{{ fragrance.brand | lower | replace(" ", "") }} #{{ fragrance.name | lower | replace(" ", "") }} #newfragrance #perfumelaunch #{{ fragrance.family | lower }} #fragrancecommunity #perfumelovers #shoplinkinbio

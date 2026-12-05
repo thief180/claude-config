@@ -1,0 +1,209 @@
+# LoL Coach - League of Legends Coaching System
+
+A comprehensive, evidence-based coaching system for League of Legends modeled after professional penetration testing methodology. Features specialized subagents, automated validation hooks, replay analysis, and structured progression from fundamentals to peak performance.
+
+## 🎯 Overview
+
+LoL Coach provides structured coaching across 6 domains:
+- **Early Game** (0-14 min): Wave management, trading, CSing, vision, jungle tracking
+- **Macro** (14+ min): Rotations, objectives, vision control, side laning, shotcalling
+- **Itemization**: Mythic selection, situational builds, rune optimization, gold efficiency
+- **Mental**: Tilt detection/recovery, focus anchors, pressure training, review mindset
+- **Draft**: Pick/ban strategy, counterpick matrix, team comp archetypes, flex picks
+- **VOD Review**: Replay parsing, error taxonomy, decision-point analysis, pro comparison
+
+## 🏗 Architecture
+
+```
+lol-coach/
+├── .claude/                 # Claude Code configuration
+│   ├── CLAUDE.md           # Engineering contract & rules
+│   ├── settings.json       # Hook configuration
+│   ├── hooks/              # Validation & logging hooks
+│   │   ├── validate_scope.py
+│   │   ├── validate_patch.py
+│   │   ├── validate_spoilers.py
+│   │   ├── log_session.py
+│   │   └── validate_opsec_output.py
+│   └── subagents/          # Specialized coaching agents
+├── scope/                  # Champion/role/patch scope
+├── docs/                   # Architecture, methodology, threat model, runbook
+├── schemas/                # JSON schemas for findings
+├── infrastructure/         # Docker, docker-compose, configs
+├── tools/                  # CLI tools (replay parser, OP.GG, build optimizer)
+├── reports/                # Report templates
+├── baseline/               # Sample data
+├── data/                   # Static data (champions, items, runes, matchups)
+├── src/                    # Python package
+└── tests/                  # Test suite
+```
+
+## 🚀 Quick Start
+
+### Prerequisites
+- Python 3.11+
+- Node.js 18+ (for TypeScript tools)
+- Docker (for LCU proxy & replay parser)
+- League of Legends client (for LCU API)
+
+### Installation
+
+```bash
+# Clone and setup
+git clone <repo>
+cd lol-coach
+
+# Install Python dependencies
+pip install -e .
+
+# Install Node dependencies (if using TypeScript tools)
+npm install
+
+# Build Docker images
+docker-compose build
+
+# Configure environment
+cp .env.example .env
+# Edit .env with your RIOT_API_KEY, LCU_PORT, LCU_TOKEN
+```
+
+### Daily Workflow
+
+```bash
+# 1. Clear context
+/clear
+
+# 2. Set coaching phase
+export LOL_COACH_PHASE=early_game
+
+# 3. Run coaching session with subagents
+# Example: Early game analysis for Jinx ADC Diamond
+python -m lol_coach analyze --champion Jinx --role ADC --elo Diamond --replay game.rofl
+
+# 4. Commit session
+git add -A
+git commit -m "feat(early-game): Jinx wave management drills for Diamond elo"
+```
+
+## 🎮 Coaching Phases
+
+| Phase | Focus | Duration | Subagent |
+|-------|-------|----------|----------|
+| `early_game` | Laning fundamentals (0-14 min) | Weeks 1-2 | early-game-coach |
+| `macro` | Mid/late game rotations | Weeks 3-4 | macro-coach |
+| `itemization` | Build optimization | Week 5 | itemization-coach |
+| `mental` | Tilt management & focus | Week 6 | mental-coach |
+| `draft` | Pick/ban strategy | Week 7 | draft-coach |
+| `vod_review` | Replay analysis | Ongoing | vod-review-coach |
+
+## 🔒 Scope & Validation
+
+The system enforces strict scope via automated hooks:
+
+- **Champion Scope**: Only champions in `scope/scope.txt` are valid
+- **Patch Currency**: Only current patch (from scope) builds allowed
+- **Spoiler Policy**: No pro play references without explicit `--pro` flag
+- **OPSEC**: All PII (summoner names, IPs, etc.) automatically defanged
+- **Session Logging**: All activity logged to JSONL with chain of custody
+
+## 🛠 Tools
+
+### Replay Parser
+```bash
+python tools/parse_replay.py --replay game.rofl --champion Jinx --output ./analysis/
+```
+
+### OP.GG Data Fetcher
+```bash
+python tools/fetch_opgg.py --data stats --champion Jinx --role adc --patch 14.23
+python tools/fetch_opgg.py --data builds --champion Jinx --role adc
+python tools/fetch_opgg.py --data matchup --champion Jinx --role adc --enemy Caitlyn
+```
+
+### Build Optimizer
+```bash
+python tools/build_optimizer.py --champion Jinx --role adc --patch 14.23 --elo Diamond --enemy-comp "Ornn,Sejuani,Malzahar,Caitlyn,Leona"
+```
+
+### Matchup Database
+```bash
+python tools/matchup_db.py --patch 14.23 --output data/matchups.csv
+python tools/matchup_db.py --query --role adc --champion Jinx --enemy Caitlyn
+```
+
+## 📊 Reports
+
+Three report templates in `reports/templates/`:
+
+1. **Session Summary** - Per-session findings, metrics, drills
+2. **Progress Report** - Longitudinal trends, radar charts, confidence intervals
+3. **Peak Performance Plan** - 10-week structured curriculum for tournament prep
+
+## 🧪 Testing
+
+```bash
+# Run all tests
+pytest tests/ -v --tb=short
+
+# Type check
+mypy src/ tools/ .claude/hooks/
+
+# Lint
+ruff check src/ tools/ .claude/hooks/
+```
+
+## 📁 Data Files
+
+Generate static data from Data Dragon:
+
+```bash
+# Champions, items, runes, patch info
+python scripts/fetch_datadragon.py --patch 14.23 --output data/
+
+# Matchups from OP.GG
+python tools/matchup_db.py --patch 14.23 --output data/matchups.csv
+```
+
+## 🔧 Configuration
+
+Key environment variables:
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `LOL_COACH_PHASE` | Current coaching phase | Required |
+| `LOL_COACH_PATCH` | Current patch (from scope) | Auto |
+| `LOL_COACH_ELO` | Target elo range | Auto |
+| `RIOT_API_KEY` | Riot API key for Data Dragon | Required for tools |
+| `LCU_PORT` | League Client port | Auto-detect |
+| `LCU_TOKEN` | League Client auth token | Auto-detect |
+
+## 📚 Documentation
+
+- [Architecture](docs/architecture.md) - System design & data flow
+- [Methodology](docs/methodology.md) - 4-phase coaching framework
+- [Threat Model](docs/threat_model.md) - Strategic threat categorization
+- [Runbook](docs/runbook.md) - Operational procedures & emergency protocols
+
+## ⚠️ Important Rules
+
+1. **Scope Enforcement**: Only scoped champions/roles/patches allowed
+2. **Patch Currency**: No stale patch builds - validated automatically
+3. **No Spoilers**: Pro play analysis requires explicit opt-in
+4. **OPSEC**: Never output real summoner names or PII
+5. **Evidence-Based**: All findings require replay timestamps/data
+6. **Framework References**: Every finding maps to a framework code
+
+## 🤝 Contributing
+
+1. Follow the daily workflow (clear → phase → work → commit)
+2. All code must pass `ruff`, `mypy`, `pytest`
+3. New findings must validate against `schemas/finding.json`
+4. Subagent changes require updating corresponding `.md` files
+
+## 📄 License
+
+MIT License - See LICENSE file for details.
+
+---
+
+*Built with the rigor of a Red Team engagement, for the climb.*

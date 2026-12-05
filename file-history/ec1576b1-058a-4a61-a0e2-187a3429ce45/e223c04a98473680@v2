@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""
+Project structure validation script for Perfume Marketing Automation.
+Validates all required directories, files, and configurations exist.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).parent.parent
+
+# Required directory structure
+REQUIRED_DIRS = [
+    ".claude/agents",
+    ".claude/hooks",
+    ".claude/mcp",
+    "content/generators",
+    "content/scheduler",
+    "content/templates",
+    "instagram",
+    "analytics",
+    "data",
+    "schemas",
+    "docs",
+    "scripts",
+    "tests/unit",
+    "tests/integration",
+    "tests/fixtures",
+    "evidence/raw",
+    "evidence/processed",
+    "evidence/screenshots",
+    "logs",
+    "migrations",
+    "monitoring/grafana/dashboards",
+    "monitoring/prometheus",
+    "nginx",
+]
+
+# Required files
+REQUIRED_FILES = [
+    # Config
+    ".claude/CLAUDE.md",
+    ".claude/settings.json",
+    ".env.example",
+    "pyproject.toml",
+    "Makefile",
+    "Dockerfile",
+    "docker-compose.yml",
+    "docker-compose.prod.yml",
+    ".pre-commit-config.yaml",
+    # Hooks
+    ".claude/hooks/validate_brand_safety.py",
+    ".claude/hooks/validate_rate_limits.py",
+    ".claude/hooks/validate_content_compliance.py",
+    ".claude/hooks/log_content_evidence.py",
+    ".claude/hooks/validate_compliance_output.py",
+    # Agents
+    ".claude/agents/content-strategist.md",
+    ".claude/agents/visual-designer.md",
+    ".claude/agents/copywriter.md",
+    ".claude/agents/hashtag-researcher.md",
+    ".claude/agents/scheduler-optimizer.md",
+    ".claude/agents/analytics-engineer.md",
+    ".claude/agents/engagement-manager.md",
+    ".claude/agents/compliance-validator.md",
+    # Instagram client
+    "instagram/__init__.py",
+    "instagram/client.py",
+    "instagram/auth.py",
+    "instagram/models.py",
+    "instagram/webhooks.py",
+    "instagram/rate_limiter.py",
+    # Content generators
+    "content/__init__.py",
+    "content/generators/__init__.py",
+    "content/generators/fragrance_profiler.py",
+    "content/generators/hook_generator.py",
+    "content/generators/caption_writer.py",
+    "content/generators/hashtag_clusters.py",
+    "content/generators/visual_prompts.py",
+    # Scheduler
+    "content/scheduler/__init__.py",
+    "content/scheduler/content_calendar.py",
+    "content/scheduler/auto_poster.py",
+    # Analytics
+    "analytics/__init__.py",
+    "analytics/performance_tracker.py",
+    "analytics/ab_testing.py",
+    "analytics/attribution.py",
+    # Templates
+    "content/templates/feed_educational.j2",
+    "content/templates/feed_lifestyle.j2",
+    "content/templates/feed_promotional.j2",
+    "content/templates/reel.j2",
+    "content/templates/story.j2",
+    "content/templates/carousel.j2",
+    "content/templates/feed_hero.j2",
+    "content/templates/reel_frame.j2",
+    # Data
+    "data/perfume_database.json",
+    "data/brand_guidelines.json",
+    "data/brand_visual_guidelines.json",
+    "data/compliance_rules.json",
+    # Schemas
+    "schemas/content_schema.json",
+    "schemas/analytics_schema.json",
+    # Docs
+    "docs/architecture.md",
+    "docs/methodology.md",
+    "docs/runbook.md",
+    # Scripts
+    "scripts/setup.sh",
+    "scripts/validate_structure.py",
+    "scripts/seed_database.py",
+]
+
+# Required JSON files that must be valid JSON
+REQUIRED_JSON_FILES = [
+    "data/perfume_database.json",
+    "data/brand_guidelines.json",
+    "data/brand_visual_guidelines.json",
+    "data/compliance_rules.json",
+    "schemas/content_schema.json",
+    "schemas/analytics_schema.json",
+    ".claude/settings.json",
+]
+
+# Required schemas for validation
+SCHEMA_FILES = {
+    "data/perfume_database.json": None,  # Custom validation
+    "data/brand_guidelines.json": None,
+    "data/brand_visual_guidelines.json": None,
+    "data/compliance_rules.json": None,
+}
+
+
+def check_dirs() -> tuple[list[str], list[str]]:
+    """Check all required directories exist."""
+    missing = []
+    present = []
+    for d in REQUIRED_DIRS:
+        path = PROJECT_ROOT / d
+        if path.exists() and path.is_dir():
+            present.append(d)
+        else:
+            missing.append(d)
+    return present, missing
+
+
+def check_files() -> tuple[list[str], list[str]]:
+    """Check all required files exist."""
+    missing = []
+    present = []
+    for f in REQUIRED_FILES:
+        path = PROJECT_ROOT / f
+        if path.exists() and path.is_file():
+            present.append(f)
+        else:
+            missing.append(f)
+    return present, missing
+
+
+def validate_json_files() -> tuple[list[str], list[str]]:
+    """Validate JSON files are parseable."""
+    valid = []
+    invalid = []
+    for f in REQUIRED_JSON_FILES:
+        path = PROJECT_ROOT / f
+        if not path.exists():
+            invalid.append(f"{f} (missing)")
+            continue
+        try:
+            with open(path) as fp:
+                json.load(fp)
+            valid.append(f)
+        except json.JSONDecodeError as e:
+            invalid.append(f"{f} (invalid JSON: {e})")
+    return valid, invalid
+
+
+def validate_perfume_database() -> tuple[bool, list[str]]:
+    """Validate perfume database structure."""
+    path = PROJECT_ROOT / "data/perfume_database.json"
+    errors = []
+    try:
+        with open(path) as f:
+            data = json.load(f)
+
+        if "fragrances" not in data:
+            errors.append("Missing 'fragrances' key")
+            return False, errors
+
+        required_fields = [
+            "id", "name", "brand", "concentration", "olfactory_family",
+            "sub_families", "notes", "seasons", "occasions", "price_tier",
+            "price_usd", "launch_year", "perfumer", "description",
+            "marketing_angles", "key_selling_points", "target_audience",
+            "longevity_hours", "sillage_rating", "versatility_score",
+            "complementary_fragrances"
+        ]
+
+        valid_families = ["floral", "oriental", "woody", "fresh", "gourmand", "chypre", "fougère", "oriental_amber"]
+        valid_seasons = ["spring", "summer", "autumn", "winter"]
+        valid_occasions = ["daily_wear", "office", "date_night", "formal_event", "gym", "beach", "wedding", "travel", "layering", "evening", "brunch", "festival", "cozy", "holiday", "vacation"]
+        valid_positions = ["top", "heart", "base"]
+        valid_concentrations = ["parfum", "extrait", "eau_de_parfum", "eau_de_toilette", "eau_de_cologne", "eau_fraiche"]
+        valid_price_tiers = ["budget", "mid_range", "premium", "luxury", "niche", "ultra_luxury"]
+        valid_genders = ["men", "women", "unisex"]
+
+        for i, frag in enumerate(data["fragrances"]):
+            frag_id = frag.get('id', f'index_{i}')
+
+            # Check required fields
+            for field in required_fields:
+                if field not in frag:
+                    errors.append(f"Fragrance {frag_id}: missing '{field}'")
+
+            # Validate olfactory_family
+            if frag.get("olfactory_family") not in valid_families:
+                errors.append(f"Fragrance {frag_id}: invalid olfactory_family '{frag.get('olfactory_family')}' (must be one of {valid_families})")
+
+            # Validate seasons
+            for season in frag.get("seasons", []):
+                if season not in valid_seasons:
+                    errors.append(f"Fragrance {frag_id}: invalid season '{season}'")
+
+            # Validate occasions
+            for occ in frag.get("occasions", []):
+                if occ not in valid_occasions:
+                    errors.append(f"Fragrance {frag_id}: invalid occasion '{occ}'")
+
+            # Validate notes structure
+            for note in frag.get("notes", []):
+                if "name" not in note:
+                    errors.append(f"Fragrance {frag_id}: note missing 'name'")
+                if "position" not in note:
+                    errors.append(f"Fragrance {frag_id}: note '{note.get('name', 'unknown')}' missing 'position'")
+                elif note["position"] not in valid_positions:
+                    errors.append(f"Fragrance {frag_id}: note '{note.get('name')}' invalid position '{note['position']}'")
+                if "intensity" not in note:
+                    errors.append(f"Fragrance {frag_id}: note '{note.get('name', 'unknown')}' missing 'intensity'")
+                elif not isinstance(note["intensity"], (int, float)) or not (1 <= note["intensity"] <= 10):
+                    errors.append(f"Fragrance {frag_id}: note '{note.get('name')}' intensity must be 1-10")
+
+            # Validate concentration
+            if frag.get("concentration") not in valid_concentrations:
+                errors.append(f"Fragrance {frag_id}: invalid concentration '{frag.get('concentration')}'")
+
+            # Validate price_tier
+            if frag.get("price_tier") not in valid_price_tiers:
+                errors.append(f"Fragrance {frag_id}: invalid price_tier '{frag.get('price_tier')}'")
+
+            # Validate gender
+            if frag.get("target_audience", {}).get("gender") not in valid_genders:
+                errors.append(f"Fragrance {frag_id}: invalid gender '{frag.get('target_audience', {}).get('gender')}'")
+
+            # Validate numeric ranges
+            if "longevity_hours" in frag and (not isinstance(frag["longevity_hours"], (int, float)) or frag["longevity_hours"] < 0):
+                errors.append(f"Fragrance {frag_id}: longevity_hours must be positive number")
+
+            if "sillage_rating" in frag and (not isinstance(frag["sillage_rating"], (int, float)) or not (1 <= frag["sillage_rating"] <= 10)):
+                errors.append(f"Fragrance {frag_id}: sillage_rating must be 1-10")
+
+            if "versatility_score" in frag and (not isinstance(frag["versatility_score"], (int, float)) or not (1 <= frag["versatility_score"] <= 10)):
+                errors.append(f"Fragrance {frag_id}: versatility_score must be 1-10")
+
+        return len(errors) == 0, errors
+    except Exception as e:
+        return False, [f"Validation error: {e}"]
+
+
+def validate_brand_guidelines() -> tuple[bool, list[str]]:
+    """Validate brand guidelines structure."""
+    path = PROJECT_ROOT / "data/brand_guidelines.json"
+    errors = []
+    try:
+        with open(path) as f:
+            data = json.load(f)
+
+        required_keys = ["brand_name", "tagline", "voice", "values", "forbidden_words", "required_disclosures", "content_pillars"]
+        for key in required_keys:
+            if key not in data:
+                errors.append(f"Missing required key: {key}")
+
+        # Validate content pillars match 4-3-2-1 framework
+        if "content_pillars" in data:
+            required_pillars = ["educational", "lifestyle", "ugc", "promotional", "behind_scenes", "expert_tips"]
+            for pillar in required_pillars:
+                if pillar not in data["content_pillars"]:
+                    errors.append(f"Missing content pillar: {pillar}")
+
+        return len(errors) == 0, errors
+    except Exception as e:
+        return False, [f"Validation error: {e}"]
+
+
+def validate_compliance_rules() -> tuple[bool, list[str]]:
+    """Validate compliance rules structure."""
+    path = PROJECT_ROOT / "data/compliance_rules.json"
+    errors = []
+    try:
+        with open(path) as f:
+            data = json.load(f)
+
+        required_keys = ["ftc_disclosures", "meta_prohibited_claims", "gdpr_requirements", "brand_restrictions", "perfume_specific"]
+        for key in required_keys:
+            if key not in data:
+                errors.append(f"Missing required key: {key}")
+
+        return len(errors) == 0, errors
+    except Exception as e:
+        return False, [f"Validation error: {e}"]
+
+
+def validate_hook_scripts() -> tuple[bool, list[str]]:
+    """Validate hook scripts are executable and have correct shebang."""
+    hooks_dir = PROJECT_ROOT / ".claude/hooks"
+    errors = []
+    hook_files = [
+        "validate_brand_safety.py",
+        "validate_rate_limits.py",
+        "validate_content_compliance.py",
+        "log_content_evidence.py",
+        "validate_compliance_output.py",
+    ]
+
+    for hook in hook_files:
+        path = hooks_dir / hook
+        if not path.exists():
+            errors.append(f"Hook missing: {hook}")
+            continue
+
+        # Check shebang
+        with open(path) as f:
+            first_line = f.readline().strip()
+            if not first_line.startswith("#!/usr/bin/env python3"):
+                errors.append(f"Hook {hook}: missing or incorrect shebang")
+
+        # Check executable permission (on Unix)
+        if sys.platform != "win32":
+            import stat
+            if not (path.stat().st_mode & stat.S_IXUSR):
+                errors.append(f"Hook {hook}: not executable (run chmod +x)")
+
+    return len(errors) == 0, errors
+
+
+def validate_pyproject() -> tuple[bool, list[str]]:
+    """Validate pyproject.toml has required sections."""
+    path = PROJECT_ROOT / "pyproject.toml"
+    errors = []
+    try:
+        import tomllib
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+
+        required_sections = ["project", "tool.ruff", "tool.mypy", "tool.pytest.ini_options"]
+        for section in required_sections:
+            keys = section.split(".")
+            current = data
+            for key in keys:
+                if key not in current:
+                    errors.append(f"Missing section in pyproject.toml: {section}")
+                    break
+                current = current[key]
+
+        # Check dependencies
+        if "project" in data and "dependencies" in data["project"]:
+            deps = data["project"]["dependencies"]
+            required_deps = ["pydantic", "pydantic-settings", "aiohttp", "sqlalchemy", "redis", "typer", "jinja2"]
+            for dep in required_deps:
+                if not any(dep in d for d in deps):
+                    errors.append(f"Missing dependency: {dep}")
+
+        return len(errors) == 0, errors
+    except Exception as e:
+        return False, [f"Validation error: {e}"]
+
+
+def validate_docker_files() -> tuple[bool, list[str]]:
+    """Validate Docker files exist and have basic structure."""
+    errors = []
+
+    # Dockerfile
+    dockerfile = PROJECT_ROOT / "Dockerfile"
+    if dockerfile.exists():
+        content = dockerfile.read_text()
+        if "FROM python:" not in content:
+            errors.append("Dockerfile: missing python base image")
+        if "WORKDIR" not in content:
+            errors.append("Dockerfile: missing WORKDIR")
+    else:
+        errors.append("Dockerfile missing")
+
+    # docker-compose.yml
+    compose = PROJECT_ROOT / "docker-compose.yml"
+    if compose.exists():
+        content = compose.read_text()
+        if "services:" not in content:
+            errors.append("docker-compose.yml: missing services section")
+        if "postgres:" not in content:
+            errors.append("docker-compose.yml: missing postgres service")
+        if "redis:" not in content:
+            errors.append("docker-compose.yml: missing redis service")
+    else:
+        errors.append("docker-compose.yml missing")
+
+    return len(errors) == 0, errors
+
+
+def main() -> int:
+    print("=" * 60)
+    print("Perfume Marketing Automation - Structure Validation")
+    print("=" * 60)
+    print()
+
+    all_passed = True
+
+    # Check directories
+    print("[DIR] Checking directories...")
+    present_dirs, missing_dirs = check_dirs()
+    print(f"  [OK] Present: {len(present_dirs)}")
+    if missing_dirs:
+        print(f"  [MISSING] Missing: {len(missing_dirs)}")
+        for d in missing_dirs:
+            print(f"     - {d}")
+        all_passed = False
+    else:
+        print("  All directories present!")
+    print()
+
+    # Check files
+    print("[FILE] Checking files...")
+    present_files, missing_files = check_files()
+    print(f"  [OK] Present: {len(present_files)}")
+    if missing_files:
+        print(f"  [MISSING] Missing: {len(missing_files)}")
+        for f in missing_files:
+            print(f"     - {f}")
+        all_passed = False
+    else:
+        print("  All files present!")
+    print()
+
+    # Validate JSON files
+    print("[JSON] Validating JSON files...")
+    valid_json, invalid_json = validate_json_files()
+    print(f"  [OK] Valid: {len(valid_json)}")
+    if invalid_json:
+        print(f"  [INVALID] Invalid: {len(invalid_json)}")
+        for f in invalid_json:
+            print(f"     - {f}")
+        all_passed = False
+    else:
+        print("  All JSON files valid!")
+    print()
+
+    # Validate perfume database
+    print("[FRAGRANCE] Validating perfume database...")
+    db_valid, db_errors = validate_perfume_database()
+    if db_valid:
+        print("  [OK] Perfume database structure valid!")
+    else:
+        print("  [FAIL] Perfume database validation failed:")
+        for e in db_errors:
+            print(f"     - {e}")
+        all_passed = False
+    print()
+
+    # Validate brand guidelines
+    print("[BRAND] Validating brand guidelines...")
+    bg_valid, bg_errors = validate_brand_guidelines()
+    if bg_valid:
+        print("  [OK] Brand guidelines structure valid!")
+    else:
+        print("  [FAIL] Brand guidelines validation failed:")
+        for e in bg_errors:
+            print(f"     - {e}")
+        all_passed = False
+    print()
+
+    # Validate compliance rules
+    print("[COMPLIANCE] Validating compliance rules...")
+    cr_valid, cr_errors = validate_compliance_rules()
+    if cr_valid:
+        print("  [OK] Compliance rules structure valid!")
+    else:
+        print("  [FAIL] Compliance rules validation failed:")
+        for e in cr_errors:
+            print(f"     - {e}")
+        all_passed = False
+    print()
+
+    # Validate hooks
+    print("[HOOKS] Validating hook scripts...")
+    hooks_valid, hooks_errors = validate_hook_scripts()
+    if hooks_valid:
+        print("  [OK] Hook scripts valid!")
+    else:
+        print("  [FAIL] Hook validation failed:")
+        for e in hooks_errors:
+            print(f"     - {e}")
+        all_passed = False
+    print()
+
+    # Validate pyproject.toml
+    print("[PYPROJECT] Validating pyproject.toml...")
+    pyproject_valid, pyproject_errors = validate_pyproject()
+    if pyproject_valid:
+        print("  [OK] pyproject.toml structure valid!")
+    else:
+        print("  [FAIL] pyproject.toml validation failed:")
+        for e in pyproject_errors:
+            print(f"     - {e}")
+        all_passed = False
+    print()
+
+    # Validate Docker files
+    print("[DOCKER] Validating Docker files...")
+    docker_valid, docker_errors = validate_docker_files()
+    if docker_valid:
+        print("  [OK] Docker files valid!")
+    else:
+        print("  [FAIL] Docker validation failed:")
+        for e in docker_errors:
+            print(f"     - {e}")
+        all_passed = False
+    print()
+
+    # Summary
+    print("=" * 60)
+    if all_passed:
+        print("[SUCCESS] ALL VALIDATIONS PASSED")
+        print("=" * 60)
+        return 0
+    print("[FAILURE] SOME VALIDATIONS FAILED")
+    print("=" * 60)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

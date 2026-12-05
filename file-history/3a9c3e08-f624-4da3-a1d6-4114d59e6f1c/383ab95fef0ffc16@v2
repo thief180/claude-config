@@ -1,0 +1,257 @@
+'use client';
+
+import { useState, useRef, useEffect } from 'react';
+import { cn } from '@kbeauty/ui-components/utils/cn';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { Avatar, AvatarFallback, AvatarImage } from '@kbeauty/ui-components/components/avatar';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+import { Separator } from '@kbeauty/ui-components/components/separator';
+import {
+  Search,
+  Bell,
+  Moon,
+  Sun,
+  Command,
+  Keyboard,
+  ChevronDown,
+  User,
+  LogOut,
+  Settings,
+  Shield,
+} from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@kbeauty/ui-components/components/dropdown-menu';
+import { useSession, signOut } from 'next-auth/react';
+import { useTheme } from 'next-themes';
+
+interface HeaderProps {
+  onMenuClick: () => void;
+}
+
+export function Header({ onMenuClick }: HeaderProps) {
+  const { data: session } = useSession();
+  const { theme, setTheme } = useTheme();
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [notifications, setNotifications] = useState([
+    { id: '1', title: 'New Order', message: 'Order #ORD-001 has been placed', time: '2 min ago', read: false },
+    { id: '2', title: 'Low Stock Alert', message: 'Cosrx Advanced Snail 96 Mucin Power Essence is running low', time: '15 min ago', read: false },
+    { id: '3', title: 'Supplier Sync Complete', message: 'Innisfree catalog updated with 23 new products', time: '1 hour ago', read: true },
+  ]);
+  const notificationRef = useRef<HTMLDivElement>(null);
+  const shortcutsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault();
+        setShowShortcuts(true);
+      }
+      if (e.key === 'Escape') {
+        setShowShortcuts(false);
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (notificationRef.current && !notificationRef.current.contains(e.target as Node)) {
+        // Notification dropdown handled by DropdownMenu
+      }
+      if (shortcutsRef.current && !shortcutsRef.current.contains(e.target as Node)) {
+        setShowShortcuts(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const unreadCount = notifications.filter(n => !n.read).length;
+
+  return (
+    <header className="sticky top-0 z-30 h-16 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-b">
+      <div className="flex h-full items-center justify-between px-4 gap-4">
+        {/* Left: Menu button + Search */}
+        <div className="flex items-center gap-4">
+          <Button variant="ghost" size="icon" className="lg:hidden" onClick={onMenuClick}>
+            <Menu className="h-5 w-5" />
+          </Button>
+
+          <div className="relative hidden sm:block">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              type="search"
+              placeholder="Search products, orders, customers... (⌘K)"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-9 w-72"
+            />
+            <kbd className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground px-1.5 py-0.5 bg-muted rounded text-[10px] font-mono">
+              ⌘K
+            </kbd>
+          </div>
+        </div>
+
+        {/* Right: Notifications, Theme, User */}
+        <div className="flex items-center gap-2">
+          {/* Notifications */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                ref={notificationRef}
+                className="relative"
+              >
+                <Bell className="h-5 w-5" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-destructive text-xs text-white">
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-80">
+              <DropdownMenuLabel className="flex items-center justify-between">
+                <span>Notifications</span>
+                {unreadCount > 0 && (
+                  <Button variant="ghost" size="sm" className="text-xs" onClick={() => setNotifications(n => n.map(i => ({ ...i, read: true })))}>
+                    Mark all read
+                  </Button>
+                )}
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {notifications.length === 0 ? (
+                <div className="py-4 text-center text-sm text-muted-foreground">No notifications</div>
+              ) : (
+                <div className="max-h-96 overflow-y-auto">
+                  {notifications.map((notification) => (
+                    <DropdownMenuItem
+                      key={notification.id}
+                      className={cn(
+                        'p-3',
+                        !notification.read && 'bg-accent/50'
+                      )}
+                      onClick={() => setNotifications(n => n.map(i => i.id === notification.id ? { ...i, read: true } : i))}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="flex-shrink-0 mt-0.5">
+                          {!notification.read && (
+                            <div className="h-2 w-2 rounded-full bg-primary" />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium">{notification.title}</p>
+                          <p className="text-sm text-muted-foreground truncate">{notification.message}</p>
+                          <p className="text-xs text-muted-foreground">{notification.time}</p>
+                        </div>
+                      </div>
+                    </DropdownMenuItem>
+                  ))}
+                </div>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {/* Theme Toggle */}
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            aria-label="Toggle theme"
+          >
+            {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+          </Button>
+
+          {/* User Menu */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="relative h-9 w-9 rounded-full">
+                <Avatar>
+                  <AvatarImage src={session?.user?.image || ''} alt={session?.user?.name || ''} />
+                  <AvatarFallback>
+                    {session?.user?.name?.charAt(0).toUpperCase() || 'U'}
+                  </AvatarFallback>
+                </Avatar>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuLabel className="font-normal">
+                <div className="flex flex-col space-y-1">
+                  <p className="text-sm font-medium">{session?.user?.name}</p>
+                  <p className="text-xs text-muted-foreground">{session?.user?.email}</p>
+                </div>
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => { /* navigate to profile */ }}>
+                <User className="h-4 w-4 mr-2" />
+                Profile
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => { /* navigate to settings */ }}>
+                <Settings className="h-4 w-4 mr-2" />
+                Settings
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => { /* navigate to security */ }}>
+                <Shield className="h-4 w-4 mr-2" />
+                Security
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => signOut({ callbackUrl: '/auth/signin' })} className="text-destructive focus:text-destructive">
+                <LogOut className="h-4 w-4 mr-2" />
+                Sign Out
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      {/* Global Search Shortcuts Modal */}
+      {showShortcuts && (
+        <div
+          ref={shortcutsRef}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+          onClick={() => setShowShortcuts(false)}
+        >
+          <div className="bg-background rounded-lg p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold">Keyboard Shortcuts</h3>
+              <Button variant="ghost" size="icon" onClick={() => setShowShortcuts(false)}>
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+            <div className="space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span>Global Search</span>
+                <kbd className="px-2 py-1 bg-muted rounded text-[10px] font-mono">⌘K</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Toggle Sidebar</span>
+                <kbd className="px-2 py-1 bg-muted rounded text-[10px] font-mono">⌘B</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>New Product</span>
+                <kbd className="px-2 py-1 bg-muted rounded text-[10px] font-mono">⌘N</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>New Order</span>
+                <kbd className="px-2 py-1 bg-muted rounded text-[10px] font-mono">⌘Shift+O</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Toggle Theme</span>
+                <kbd className="px-2 py-1 bg-muted rounded text-[10px] font-mono">⌘Shift+T</kbd>
+              </div>
+              <div className="flex justify-between">
+                <span>Close Modal</span>
+                <kbd className="px-2 py-1 bg-muted rounded text-[10px] font-mono">Esc</kbd>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </header>
+  );
+}

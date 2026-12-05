@@ -1,0 +1,110 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: 'production'
+    project: 'perfume-marketing-automation'
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']
+
+rule_files:
+  - 'rules/*.yml'
+
+scrape_configs:
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Application metrics (FastAPI/Starlette app)
+  - job_name: 'perfume-app'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['app:8000']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'app:8000'
+
+  # PostgreSQL exporter
+  - job_name: 'postgres'
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+
+  # Redis exporter
+  - job_name: 'redis'
+    static_configs:
+      - targets: ['redis-exporter:9121']
+
+  # Node exporter (host metrics)
+  - job_name: 'node'
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  # Docker metrics
+  - job_name: 'docker'
+    static_configs:
+      - targets: ['docker-exporter:9323']
+
+  # Nginx metrics
+  - job_name: 'nginx'
+    static_configs:
+      - targets: ['nginx-exporter:9113']
+
+  # Instagram API metrics (custom)
+  - job_name: 'instagram-api'
+    metrics_path: '/metrics/instagram'
+    static_configs:
+      - targets: ['app:8000']
+
+  # Content generation metrics
+  - job_name: 'content-generation'
+    metrics_path: '/metrics/content'
+    static_configs:
+      - targets: ['app:8000']
+
+  # Scheduler metrics
+  - job_name: 'scheduler'
+    metrics_path: '/metrics/scheduler'
+    static_configs:
+      - targets: ['app:8000']
+
+  # Analytics metrics
+  - job_name: 'analytics'
+    metrics_path: '/metrics/analytics'
+    static_configs:
+      - targets: ['app:8000']
+
+  # Webhook metrics
+  - job_name: 'webhooks'
+    metrics_path: '/metrics/webhooks'
+    static_configs:
+      - targets: ['app:8000']
+
+  # Rate limiter metrics
+  - job_name: 'rate-limiter'
+    metrics_path: '/metrics/rate-limiter'
+    static_configs:
+      - targets: ['app:8000']
+
+remote_write:
+  - url: 'https://prometheus-prod.example.com/api/v1/write'
+    basic_auth:
+      username: 'prometheus'
+      password: '${PROMETHEUS_REMOTE_WRITE_PASSWORD}'
+    queue_config:
+      max_samples_per_send: 10000
+      max_shards: 200
+      capacity: 100000
+
+storage:
+  tsdb:
+    retention_time: 30d
+    retention_size: 50GB
+    wal_compression: true

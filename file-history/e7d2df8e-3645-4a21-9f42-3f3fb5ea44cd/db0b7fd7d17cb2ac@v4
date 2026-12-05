@@ -1,0 +1,29 @@
+﻿import { useApi } from './client';
+
+export interface SalesDataPoint { date: string; totalOrders: number; totalRevenue: number; totalUnits: number; newCustomers: number; returningCustomers: number; avgOrderValue: number; }
+export interface TopProduct { product: any; variant: any | null; views: number; addToCarts: number; orders: number; unitsSold: number; revenue: number; conversionRate: number; avgPrice: number; }
+export interface CohortData { cohortMonth: string; totalCustomers: number; periods: { periodMonth: number; activeCustomers: number; retentionRate: number; revenue: number; avgRevenuePerUser: number }[]; }
+export interface KPIData { period: string; current: { orders: number; revenue: number; customers: number; aov: number }; previous: { orders: number; revenue: number; customers: number; aov: number } | null; growth: { orders: number; revenue: number; customers: number; aov: number } | null; conversionRate: number; }
+
+// Server-side API (for use in API routes/server components)
+import { apiClient } from './client';
+export const analyticsApiServer = {
+  async getSales(params?: { period?: 'daily' | 'weekly' | 'monthly'; days?: number; channelId?: string; dateFrom?: string; dateTo?: string }) { const searchParams = new URLSearchParams(); if (params?.period) searchParams.set('period', params.period); if (params?.days) searchParams.set('days', params.days.toString()); if (params?.channelId) searchParams.set('channelId', params.channelId); if (params?.dateFrom) searchParams.set('dateFrom', params.dateFrom); if (params?.dateTo) searchParams.set('dateTo', params.dateTo); const response = await apiClient.get<{ period: string; dateRange: { from: string; to: string }; data: SalesDataPoint[]; totals: { totalOrders: number; totalRevenue: number; totalUnits: number; newCustomers: number; returningCustomers: number; avgOrderValue: number } }>(`/api/v1/analytics/sales?${searchParams.toString()}`); return response; },
+  async getTopProducts(params?: { limit?: number; period?: string; metric?: 'revenue' | 'units' | 'orders'; categoryId?: string }) { const searchParams = new URLSearchParams(); if (params?.limit) searchParams.set('limit', params.limit.toString()); if (params?.period) searchParams.set('period', params.period); if (params?.metric) searchParams.set('metric', params.metric); if (params?.categoryId) searchParams.set('categoryId', params.categoryId); const response = await apiClient.get<{ products: TopProduct[]; period: string; metric: string }>(`/api/v1/analytics/products/top?${searchParams.toString()}`); return response; },
+  async getCohorts(params?: { months?: number }) { const searchParams = new URLSearchParams(); if (params?.months) searchParams.set('months', params.months.toString()); const response = await apiClient.get<{ cohorts: CohortData[]; months: number }>(`/api/v1/analytics/customers/cohorts?${searchParams.toString()}`); return response; },
+  async getKPIs(params?: { period?: string; compareToPrevious?: boolean }) { const searchParams = new URLSearchParams(); if (params?.period) searchParams.set('period', params.period); if (params?.compareToPrevious !== undefined) searchParams.set('compareToPrevious', params.compareToPrevious.toString()); const response = await apiClient.get<KPIData>(`/api/v1/analytics/kpis?${searchParams.toString()}`); return response; },
+};
+
+// Client-side hook for use in client components
+export function useAnalyticsApi() {
+  const api = useApi();
+  return {
+    async getSales(params?: { period?: 'daily' | 'weekly' | 'monthly'; days?: number; channelId?: string; dateFrom?: string; dateTo?: string }) { const searchParams = new URLSearchParams(); if (params?.period) searchParams.set('period', params.period); if (params?.days) searchParams.set('days', params.days.toString()); if (params?.channelId) searchParams.set('channelId', params.channelId); if (params?.dateFrom) searchParams.set('dateFrom', params.dateFrom); if (params?.dateTo) searchParams.set('dateTo', params.dateTo); const response = await api.get<{ period: string; dateRange: { from: string; to: string }; data: SalesDataPoint[]; totals: { totalOrders: number; totalRevenue: number; totalUnits: number; newCustomers: number; returningCustomers: number; avgOrderValue: number } }>(`/api/v1/analytics/sales?${searchParams.toString()}`); return response; },
+    async getTopProducts(params?: { limit?: number; period?: string; metric?: 'revenue' | 'units' | 'orders'; categoryId?: string }) { const searchParams = new URLSearchParams(); if (params?.limit) searchParams.set('limit', params.limit.toString()); if (params?.period) searchParams.set('period', params.period); if (params?.metric) searchParams.set('metric', params.metric); if (params?.categoryId) searchParams.set('categoryId', params.categoryId); const response = await api.get<{ products: TopProduct[]; period: string; metric: string }>(`/api/v1/analytics/products/top?${searchParams.toString()}`); return response; },
+    async getCohorts(params?: { months?: number }) { const searchParams = new URLSearchParams(); if (params?.months) searchParams.set('months', params.months.toString()); const response = await api.get<{ cohorts: CohortData[]; months: number }>(`/api/v1/analytics/customers/cohorts?${searchParams.toString()}`); return response; },
+    async getKPIs(params?: { period?: string; compareToPrevious?: boolean }) { const searchParams = new URLSearchParams(); if (params?.period) searchParams.set('period', params.period); if (params?.compareToPrevious !== undefined) searchParams.set('compareToPrevious', params.compareToPrevious.toString()); const response = await api.get<KPIData>(`/api/v1/analytics/kpis?${searchParams.toString()}`); return response; },
+  };
+}
+
+// Backward compatibility - export the server version as default for existing server-side usage
+export const analyticsApi = analyticsApiServer;

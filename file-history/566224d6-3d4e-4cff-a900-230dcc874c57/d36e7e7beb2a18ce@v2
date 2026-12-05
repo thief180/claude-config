@@ -1,0 +1,404 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { Prisma } from '@prisma/client';
+import { prisma } from '@kbeauty/database';
+import { asyncHandler, HttpError } from '../middleware/error-handler';
+import { requireAuth, requireRole, requirePermission } from '../middleware/auth';
+import { paginationSchema } from '@kbeauty/utils';
+import { buildSupplierWhereClause } from '@kbeauty/utils';
+
+export const supplierRoutes = Router();
+
+// Validation schemas
+const supplierCreateSchema = z.object({
+  companyName: z.string().min(1).max(255),
+  contactPerson: z.string().min(1).max(255),
+  email: z.string().email(),
+  phone: z.string().optional(),
+  businessLicense: z.string().optional(),
+  taxId: z.string().optional(),
+  paymentTerms: z.string().optional(),
+  currency: z.string().length(3).default('USD'),
+  minOrderAmount: z.number().positive().optional(),
+  integrationType: z.enum(['REST_API', 'GRAPHQL', 'CSV_FTP', 'EDI', 'WEBHOOK', 'MANUAL']),
+  integrationConfig: z.record(z.unknown()).optional().transform((val) => val as Prisma.InputJsonValue | undefined),
+  webhookUrl: z.string().url().optional(),
+  webhookSecret: z.string().optional(),
+});
+
+const supplierUpdateSchema = supplierCreateSchema.partial().extend({
+  isVerified: z.boolean().optional(),
+  rating: z.number().min(0).max(5).optional(),
+}).transform((val) => ({
+  ...val,
+  integrationConfig: val.integrationConfig as Prisma.InputJsonValue | undefined,
+}));
+
+const supplierQuerySchema = paginationSchema.extend({
+  search: z.string().optional(),
+  isVerified: z.boolean().optional(),
+  integrationType: z.enum(['REST_API', 'GRAPHQL', 'CSV_FTP', 'EDI', 'WEBHOOK', 'MANUAL']).optional(),
+  minRating: z.number().min(0).max(5).optional(),
+  country: z.string().optional(),
+});
+
+// List suppliers
+supplierRoutes.get('/', asyncHandler(async (req, res) => {
+  const params = supplierQuerySchema.parse(req.query);
+  
+  const where = buildSupplierWhereClause({
+    isVerified: params.isVerified,
+    integrationType: params.integrationType,
+    minRating: params.minRating,
+    country: params.country,
+  }, params.search);
+  
+  const [suppliers, total] = await Promise.all([
+    prisma.supplierProfile.findMany({
+      where,
+      include: {
+        user: { select: { id: true, email: true, isActive: true } },
+        _count: { select: { products: true, purchaseOrders: true } },
+        performanceLogs: { take: 1, orderBy: { date: 'desc' } },
+      },
+      orderBy: { [params.sortBy || 'createdAt']: params.sortOrder || 'desc' },
+      skip: (params.page - 1) * params.limit,
+      take: params.limit,
+    }),
+    prisma.supplierProfile.count({ where }),
+  ]);
+  
+  res.json({
+    suppliers,
+    pagination: {
+      page: params.page,
+      limit: params.limit,
+      total,
+      totalPages: Math.ceil(total / params.limit),
+      hasNext: params.page < Math.ceil(total / params.limit),
+      hasPrev: params.page > 1,
+    },
+  });
+}));
+
+// Get supplier by ID
+supplierRoutes.get('/:id', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  
+  const supplier = await prisma.supplierProfile.findUnique({
+    where: { id },
+    include: {
+      user: { select: { id: true, email: true, isActive: true, firstName: true, lastName: true } },
+      products: {
+        include: {
+          product: { select: { id: true, name: true, sku: true, retailPrice: true, status: true } },
+        },
+      },
+      purchaseOrders: {
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      },
+      performanceLogs: {
+        orderBy: { date: 'desc' },
+        take: 30,
+      },
+    },
+  });
+  
+  if (!supplier) {
+    throw new HttpError('Supplier not found', 404, 'SUPPLIER_NOT_FOUND');
+  }
+  
+  res.json({ supplier });
+}));
+
+// Create supplier
+supplierRoutes.post('/', requireAuth, requirePermission('suppliers:write'), asyncHandler(async (req, res) => {
+  const data = supplierCreateSchema.parse(req.body);
+  
+  // Check if email already exists
+  const existingUser = await prisma.user.findUnique({ where: { email: data.email } });
+  if (existingUser) {
+    throw new HttpError('Email already registered', 409, 'EMAIL_EXISTS');
+  }
+  
+  // Create user and supplier profile in transaction
+  const result = await prisma.$transaction(async (tx) => {
+    const user = await tx.user.create({
+      data: {
+        email: data.email,
+        firstName: data.contactPerson.split(' ')[0],
+        lastName: data.contactPerson.split(' ').slice(1).join(' ') || '',
+        phone: data.phone,
+        role: 'SUPPLIER',
+      },
+    });
+    
+    const supplier = await tx.supplierProfile.create({
+      data: {
+        userId: user.id,
+        companyName: data.companyName,
+        contactPerson: data.contactPerson,
+        businessLicense: data.businessLicense,
+        taxId: data.taxId,
+        paymentTerms: data.paymentTerms,
+        currency: data.currency,
+        minOrderAmount: data.minOrderAmount,
+        integrationType: data.integrationType,
+        integrationConfig: data.integrationConfig,
+        webhookUrl: data.webhookUrl,
+        webhookSecret: data.webhookSecret,
+      },
+    });
+    
+    return { user, supplier };
+  });
+  
+  res.status(201).json({ supplier: result.supplier });
+}));
+
+// Update supplier
+supplierRoutes.patch('/:id', requireAuth, requirePermission('suppliers:write'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const data = supplierUpdateSchema.parse(req.body);
+  
+  const supplier = await prisma.supplierProfile.findUnique({ where: { id } });
+  if (!supplier) {
+    throw new HttpError('Supplier not found', 404, 'SUPPLIER_NOT_FOUND');
+  }
+  
+  const updated = await prisma.supplierProfile.update({
+    where: { id },
+    data,
+  });
+  
+  res.json({ supplier: updated });
+}));
+
+// Delete supplier
+supplierRoutes.delete('/:id', requireAuth, requirePermission('suppliers:delete'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  
+  const supplier = await prisma.supplierProfile.findUnique({ where: { id } });
+  if (!supplier) {
+    throw new HttpError('Supplier not found', 404, 'SUPPLIER_NOT_FOUND');
+  }
+  
+  // Soft delete - just deactivate
+  await prisma.supplierProfile.update({
+    where: { id },
+    data: { isVerified: false },
+  });
+  
+  await prisma.user.update({
+    where: { id: supplier.userId },
+    data: { isActive: false },
+  });
+  
+  res.json({ message: 'Supplier deactivated successfully' });
+}));
+
+// Get supplier products
+supplierRoutes.get('/:id/products', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const params = paginationSchema.parse(req.query);
+  
+  const supplier = await prisma.supplierProfile.findUnique({ where: { id } });
+  if (!supplier) {
+    throw new HttpError('Supplier not found', 404, 'SUPPLIER_NOT_FOUND');
+  }
+  
+  const [products, total] = await Promise.all([
+    prisma.supplierProduct.findMany({
+      where: { supplierId: id, isActive: true },
+      include: {
+        product: {
+          include: {
+            images: { where: { isPrimary: true }, take: 1 },
+            inventory: { select: { quantity: true, available: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      skip: (params.page - 1) * params.limit,
+      take: params.limit,
+    }),
+    prisma.supplierProduct.count({ where: { supplierId: id, isActive: true } }),
+  ]);
+  
+  res.json({
+    products,
+    pagination: {
+      page: params.page,
+      limit: params.limit,
+      total,
+      totalPages: Math.ceil(total / params.limit),
+    },
+  });
+}));
+
+// Add product to supplier
+supplierRoutes.post('/:id/products', requireAuth, requirePermission('suppliers:write'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const schema = z.object({
+    productId: z.string().cuid(),
+    supplierSku: z.string().min(1),
+    supplierName: z.string().optional(),
+    costPrice: z.number().positive(),
+    currency: z.string().length(3).default('USD'),
+    minOrderQty: z.number().int().positive().default(1),
+    leadTimeDays: z.number().int().positive().default(7),
+    isPrimary: z.boolean().default(false),
+  });
+  
+  const data = schema.parse(req.body);
+  
+  const supplier = await prisma.supplierProfile.findUnique({ where: { id } });
+  if (!supplier) {
+    throw new HttpError('Supplier not found', 404, 'SUPPLIER_NOT_FOUND');
+  }
+  
+  const product = await prisma.product.findUnique({ where: { id: data.productId } });
+  if (!product) {
+    throw new HttpError('Product not found', 404, 'PRODUCT_NOT_FOUND');
+  }
+  
+  // If setting as primary, unset other primary
+  if (data.isPrimary) {
+    await prisma.supplierProduct.updateMany({
+      where: { supplierId: id, productId: data.productId, isPrimary: true },
+      data: { isPrimary: false },
+    });
+  }
+  
+  const supplierProduct = await prisma.supplierProduct.create({
+    data: {
+      supplierId: id,
+      productId: data.productId,
+      supplierSku: data.supplierSku,
+      supplierName: data.supplierName,
+      costPrice: data.costPrice,
+      currency: data.currency,
+      minOrderQty: data.minOrderQty,
+      leadTimeDays: data.leadTimeDays,
+      isPrimary: data.isPrimary,
+    },
+  });
+  
+  res.status(201).json({ supplierProduct });
+}));
+
+// Get supplier performance
+supplierRoutes.get('/:id/performance', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { days = '30' } = req.query;
+  
+  const supplier = await prisma.supplierProfile.findUnique({ where: { id } });
+  if (!supplier) {
+    throw new HttpError('Supplier not found', 404, 'SUPPLIER_NOT_FOUND');
+  }
+  
+  const daysNum = parseInt(days as string, 10);
+  const startDate = new Date();
+  startDate.setDate(startDate.getDate() - daysNum);
+  
+  const performanceLogs = await prisma.supplierPerformanceLog.findMany({
+    where: { supplierId: id, date: { gte: startDate } },
+    orderBy: { date: 'asc' },
+  });
+  
+  // Calculate aggregates
+  const aggregates = performanceLogs.reduce((acc, log) => {
+    acc.totalOrdersReceived += log.ordersReceived;
+    acc.totalOrdersFulfilled += log.ordersFulfilled;
+    acc.totalOrdersCancelled += log.ordersCancelled;
+    acc.totalOrdersLate += log.ordersLate;
+    acc.totalDefects += log.defectCount;
+    return acc;
+  }, {
+    totalOrdersReceived: 0,
+    totalOrdersFulfilled: 0,
+    totalOrdersCancelled: 0,
+    totalOrdersLate: 0,
+    totalDefects: 0,
+  });
+  
+  const fillRate = aggregates.totalOrdersReceived > 0
+    ? (aggregates.totalOrdersFulfilled / aggregates.totalOrdersReceived) * 100
+    : 0;
+  
+  const onTimeRate = aggregates.totalOrdersFulfilled > 0
+    ? ((aggregates.totalOrdersFulfilled - aggregates.totalOrdersLate) / aggregates.totalOrdersFulfilled) * 100
+    : 0;
+  
+  const defectRate = aggregates.totalOrdersFulfilled > 0
+    ? (aggregates.totalDefects / aggregates.totalOrdersFulfilled) * 100
+    : 0;
+  
+  res.json({
+    performance: {
+      ...aggregates,
+      fillRate: Math.round(fillRate * 100) / 100,
+      onTimeRate: Math.round(onTimeRate * 100) / 100,
+      defectRate: Math.round(defectRate * 100) / 100,
+      avgLeadTimeDays: performanceLogs.length > 0
+        ? Math.round(performanceLogs.reduce((sum, l) => sum + Number(l.avgLeadTimeDays), 0) / performanceLogs.length * 100) / 100
+        : 0,
+    },
+    dailyLogs: performanceLogs,
+  });
+}));
+
+// Sync supplier inventory (webhook endpoint)
+supplierRoutes.post('/:id/sync-inventory', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const schema = z.array(z.object({
+    supplierSku: z.string(),
+    quantity: z.number().int().nonnegative(),
+    available: z.number().int().nonnegative().optional(),
+  }));
+  
+  const data = schema.parse(req.body);
+  
+  const supplier = await prisma.supplierProfile.findUnique({ where: { id } });
+  if (!supplier) {
+    throw new HttpError('Supplier not found', 404, 'SUPPLIER_NOT_FOUND');
+  }
+  
+  // Verify webhook secret if provided
+  if (supplier.webhookSecret) {
+    const providedSecret = req.headers['x-webhook-secret'];
+    if (providedSecret !== supplier.webhookSecret) {
+      throw new HttpError('Invalid webhook secret', 401, 'INVALID_WEBHOOK_SECRET');
+    }
+  }
+  
+  // Update inventory
+  const results = await prisma.$transaction(async (tx) => {
+    const updates = [];
+    for (const item of data) {
+      const supplierProduct = await tx.supplierProduct.findUnique({
+        where: { supplierId_productId: { supplierId: id, productId: '' } }, // Need to match by supplierSku
+      });
+      
+      // Find by supplierSku
+      const sp = await tx.supplierProduct.findFirst({
+        where: { supplierId: id, supplierSku: item.supplierSku },
+        include: { product: { include: { variants: true } } },
+      });
+      
+      if (!sp) continue;
+      
+      // Update main product inventory
+      await tx.inventory.update({
+        where: { productId_variantId_location: { productId: sp.productId, variantId: undefined, location: undefined } },
+        data: { quantity: item.quantity, available: item.available ?? item.quantity },
+      });
+      
+      updates.push({ supplierSku: item.supplierSku, productId: sp.productId, updated: true });
+    }
+    return updates;
+  });
+  
+  res.json({ synced: results.length, updates: results });
+}));

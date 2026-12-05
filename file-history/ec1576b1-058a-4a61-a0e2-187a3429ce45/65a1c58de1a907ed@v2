@@ -1,0 +1,38 @@
+@echo off
+REM Link Instagram to Facebook Page "Estela Dupe" via Meta Business Suite
+REM Requires META_EMAIL and META_PASSWORD environment variables
+
+echo ============================================================
+echo Linking Instagram to Facebook Page "Estela Dupe"
+echo ============================================================
+echo.
+echo This script will:
+echo 1. Open Meta Business Suite Instagram settings
+echo 2. Log in with your Facebook credentials
+echo 3. Connect Instagram account to Page "Estela Dupe"
+echo.
+
+REM Check for credentials
+if "%META_EMAIL%=="%FACEBOOK_EMAIL%==""" (
+    echo [ERROR] Credentials not set!
+    echo.
+    echo Set them first:
+    echo   set META_EMAIL=your_email@domain.com
+    echo   set META_PASSWORD=your_password
+    echo.
+    echo Then run this script again.
+    pause
+    exit /b 1
+)
+
+echo Using email: %META_EMAIL%
+echo.
+
+python scripts\link_instagram_page.py
+
+echo.
+echo ============================================================
+echo After completion, verify with:
+echo   python scripts\verify_instagram_linked.py
+echo ============================================================
+pause

@@ -1,0 +1,353 @@
+"""
+Application Tracker - tracks application status, manages evidence, and monitors changes.
+"""
+import hashlib
+import json
+import os
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from dataclasses import asdict
+
+from core.models import Application, JobStatus, JobSource
+
+
+class ApplicationTracker:
+    """Track job applications, monitor status changes, and maintain evidence chain."""
+
+    def __init__(self, base_dir: str = "output"):
+        self.base_dir = Path(base_dir)
+        self.evidence_raw = self.base_dir / "evidence" / "raw"
+        self.evidence_processed = self.base_dir / "evidence" / "processed"
+        self.applications_log = self.base_dir / "applications" / "applications_log.jsonl"
+        self.status_log = self.base_dir / "tracking" / "status_changes.jsonl"
+
+        # Ensure directories exist
+        for d in [self.evidence_raw, self.evidence_processed, self.applications_log.parent, self.status_log.parent]:
+            d.mkdir(parents=True, exist_ok=True)
+
+    def record_application(self, application: Application) -> str:
+        """Record a new application with evidence chain of custody."""
+        # Generate SHA-256 hash of application data
+        app_data = application.to_dict()
+        app_json = json.dumps(app_data, sort_keys=True, ensure_ascii=False)
+        app_hash = hashlib.sha256(app_json.encode('utf-8')).hexdigest()
+
+        # Create evidence directory for this application
+        evidence_dir = self.evidence_raw / application.application_id
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+
+        # Save application metadata with hash
+        metadata = {
+            "application_id": application.application_id,
+            "job_id": application.job_id,
+            "source": application.source.value,
+            "company": application.company,
+            "title": application.title,
+            "status": application.status.value,
+            "match_score": application.match_score,
+            "cv_version": application.cv_version,
+            "applied_date": application.applied_date.isoformat(),
+            "apply_method": application.apply_method.value,
+            "apply_url": application.apply_url,
+            "confirmation_text": application.confirmation_text,
+            "confirmation_url": application.confirmation_url,
+            "screenshots": application.screenshots,
+            "artifacts": application.artifacts,
+            "notes": application.notes,
+            "error": application.error,
+            "hash": app_hash,
+            "recorded_at": datetime.now().isoformat()
+        }
+
+        metadata_path = evidence_dir / "metadata.json"
+        with open(metadata_path, 'w', encoding='utf-8') as f:
+            json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+        # Calculate and save file hashes for chain of custody
+        file_hashes = {}
+        for file_path in application.screenshots + application.artifacts:
+            if os.path.exists(file_path):
+                with open(file_path, 'rb') as f:
+                    file_hashes[file_path] = hashlib.sha256(f.read()).hexdigest()
+
+        hash_path = evidence_dir / "hashes.json"
+        with open(hash_path, 'w', encoding='utf-8') as f:
+            json.dump(file_hashes, f, indent=2)
+
+        # Append to applications log
+        with open(self.applications_log, 'a', encoding='utf-8') as f:
+            f.write(application.to_jsonl() + '\n')
+
+        # Log status change
+        self._log_status_change(application.application_id, application.job_id,
+                               None, application.status.value, "initial")
+
+        return application.application_id
+
+    def _log_status_change(self, application_id: str, job_id: str, old_status: str, new_status: str, reason: str):
+        """Log a status change."""
+        change = {
+            "application_id": application_id,
+            "job_id": job_id,
+            "old_status": old_status,
+            "new_status": new_status,
+            "reason": reason,
+            "timestamp": datetime.now().isoformat()
+        }
+
+        with open(self.status_log, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(change, ensure_ascii=False) + '\n')
+
+    def update_status(self, application_id: str, new_status: JobStatus, reason: str = "") -> bool:
+        """Update application status."""
+        # Find application in log
+        applications = self.load_applications()
+
+        for app in applications:
+            if app.application_id == application_id:
+                old_status = app.status.value
+                app.status = new_status
+
+                # Log change
+                self._log_status_change(application_id, app.job_id, old_status, new_status.value, reason)
+
+                # Update evidence metadata
+                evidence_dir = self.evidence_raw / application_id
+                metadata_path = evidence_dir / "metadata.json"
+                if metadata_path.exists():
+                    with open(metadata_path, 'r', encoding='utf-8') as f:
+                        metadata = json.load(f)
+                    metadata['status'] = new_status.value
+                    metadata['last_updated'] = datetime.now().isoformat()
+                    if reason:
+                        metadata['status_reason'] = reason
+                    with open(metadata_path, 'w', encoding='utf-8') as f:
+                        json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+                # Rewrite applications log
+                self._rewrite_applications_log(applications)
+                return True
+
+        return False
+
+    def _rewrite_applications_log(self, applications: list[Application]):
+        """Rewrite the entire applications log."""
+        with open(self.applications_log, 'w', encoding='utf-8') as f:
+            for app in applications:
+                f.write(app.to_jsonl() + '\n')
+
+    def load_applications(self) -> list[Application]:
+        """Load all applications from log."""
+        applications = []
+        if self.applications_log.exists():
+            with open(self.applications_log, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            data = json.loads(line)
+                            applications.append(Application.from_dict(data))
+                        except:
+                            pass
+        return applications
+
+    def get_application(self, application_id: str) -> Application | None:
+        """Get a specific application by ID."""
+        for app in self.load_applications():
+            if app.application_id == application_id:
+                return app
+        return None
+
+    def get_applications_by_status(self, status: JobStatus) -> list[Application]:
+        """Get all applications with a specific status."""
+        return [app for app in self.load_applications() if app.status == status]
+
+    def get_applications_by_company(self, company: str) -> list[Application]:
+        """Get all applications for a specific company."""
+        return [app for app in self.load_applications() if app.company.lower() == company.lower()]
+
+    def get_applications_by_source(self, source: JobSource) -> list[Application]:
+        """Get all applications from a specific source."""
+        return [app for app in self.load_applications() if app.source == source]
+
+    def get_status_history(self, application_id: str) -> list[dict]:
+        """Get status change history for an application."""
+        history = []
+        if self.status_log.exists():
+            with open(self.status_log, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            change = json.loads(line)
+                            if change['application_id'] == application_id:
+                                history.append(change)
+                        except:
+                            pass
+        return history
+
+    def verify_evidence_integrity(self, application_id: str) -> dict:
+        """Verify evidence chain of custody integrity."""
+        evidence_dir = self.evidence_raw / application_id
+        hash_path = evidence_dir / "hashes.json"
+
+        if not hash_path.exists():
+            return {"verified": False, "error": "No hash file found"}
+
+        with open(hash_path, 'r', encoding='utf-8') as f:
+            stored_hashes = json.load(f)
+
+        results = {
+            "verified": True,
+            "files_checked": 0,
+            "files_failed": 0,
+            "details": []
+        }
+
+        for file_path, stored_hash in stored_hashes.items():
+            results["files_checked"] += 1
+            if os.path.exists(file_path):
+                with open(file_path, 'rb') as f:
+                    current_hash = hashlib.sha256(f.read()).hexdigest()
+
+                if current_hash == stored_hash:
+                    results["details"].append({"file": file_path, "status": "verified"})
+                else:
+                    results["verified"] = False
+                    results["files_failed"] += 1
+                    results["details"].append({
+                        "file": file_path,
+                        "status": "hash_mismatch",
+                        "expected": stored_hash,
+                        "actual": current_hash
+                    })
+            else:
+                results["verified"] = False
+                results["files_failed"] += 1
+                results["details"].append({"file": file_path, "status": "missing"})
+
+        return results
+
+    def export_evidence_package(self, application_id: str, output_path: str) -> bool:
+        """Export evidence package for an application."""
+        evidence_dir = self.evidence_raw / application_id
+        if not evidence_dir.exists():
+            return False
+
+        # Create processed copy
+        processed_dir = self.evidence_processed / application_id
+        if processed_dir.exists():
+            shutil.rmtree(processed_dir)
+        shutil.copytree(evidence_dir, processed_dir)
+
+        # Create zip archive
+        import zipfile
+        with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+            for file in processed_dir.rglob('*'):
+                if file.is_file():
+                    arcname = file.relative_to(processed_dir.parent)
+                    zipf.write(file, arcname)
+
+        return True
+
+    def get_stats(self) -> dict:
+        """Get application statistics."""
+        apps = self.load_applications()
+
+        stats = {
+            "total": len(apps),
+            "by_status": {},
+            "by_source": {},
+            "by_company": {},
+            "by_month": {},
+            "success_rate": 0.0,
+            "interview_rate": 0.0
+        }
+
+        for app in apps:
+            # By status
+            status = app.status.value
+            stats["by_status"][status] = stats["by_status"].get(status, 0) + 1
+
+            # By source
+            source = app.source.value
+            stats["by_source"][source] = stats["by_source"].get(source, 0) + 1
+
+            # By company
+            stats["by_company"][app.company] = stats["by_company"].get(app.company, 0) + 1
+
+            # By month
+            month = app.applied_date.strftime("%Y-%m")
+            stats["by_month"][month] = stats["by_month"].get(month, 0) + 1
+
+        # Calculate rates
+        applied = stats["by_status"].get("applied", 0) + stats["by_status"].get("viewed", 0) + \
+                  stats["by_status"].get("interviewing", 0) + stats["by_status"].get("offer", 0) + \
+                  stats["by_status"].get("rejected", 0)
+
+        if applied > 0:
+            responded = stats["by_status"].get("viewed", 0) + stats["by_status"].get("interviewing", 0) + \
+                       stats["by_status"].get("offer", 0) + stats["by_status"].get("rejected", 0)
+            stats["response_rate"] = round(responded / applied * 100, 1)
+
+            interviewed = stats["by_status"].get("interviewing", 0) + stats["by_status"].get("offer", 0)
+            stats["interview_rate"] = round(interviewed / applied * 100, 1)
+
+        return stats
+
+    def check_duplicate(self, job_id: str, source: JobSource) -> Application | None:
+        """Check if already applied to this job."""
+        for app in self.load_applications():
+            if app.job_id == job_id and app.source == source:
+                return app
+        return None
+
+    def check_company_reapply(self, company: str, cooldown_days: int = 15) -> dict:
+        """Check if re-applying to same company is allowed."""
+        apps = self.get_applications_by_company(company)
+
+        if not apps:
+            return {"allowed": True, "reason": "No previous applications to this company"}
+
+        # Find most recent application
+        latest = max(apps, key=lambda a: a.applied_date)
+        days_since = (datetime.now() - latest.applied_date).days
+
+        if days_since >= cooldown_days:
+            return {"allowed": True, "reason": f"Cooldown period passed ({days_since} days since last application)"}
+
+        # Check if there's an active process
+        active_statuses = [JobStatus.APPLIED, JobStatus.VIEWED, JobStatus.INTERVIEWING]
+        active_apps = [a for a in apps if a.status in active_statuses]
+
+        if active_apps:
+            return {
+                "allowed": False,
+                "reason": f"Active application process exists ({len(active_apps)} active)",
+                "requires_override": True
+            }
+
+        return {
+            "allowed": False,
+            "reason": f"Cooldown active ({days_since}/{cooldown_days} days)",
+            "requires_override": True
+        }
+
+
+if __name__ == "__main__":
+    import sys
+
+    tracker = ApplicationTracker("output")
+
+    # Print stats
+    stats = tracker.get_stats()
+    print(json.dumps(stats, indent=2))
+
+    # Verify all evidence
+    apps = tracker.load_applications()
+    for app in apps:
+        result = tracker.verify_evidence_integrity(app.application_id)
+        if not result["verified"]:
+            print(f"INTEGRITY FAIL: {app.application_id} - {result}")

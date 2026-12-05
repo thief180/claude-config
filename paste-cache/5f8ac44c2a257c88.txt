@@ -1,0 +1,102 @@
+┌──(thief180㉿kali)-[~]
+└─$ nmap -sV -p 9091 --script banner,http-title,ssl-cert 192.168.1.30
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 05:57 -0300
+Nmap scan report for 192.168.1.30
+Host is up (0.028s latency).
+
+PORT     STATE SERVICE         VERSION
+9091/tcp open  xmltec-xmlmail?
+MAC Address: 0C:6B:02:29:95:A5 (Unknown)
+
+Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+Nmap done: 1 IP address (1 host up) scanned in 17.40 seconds
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ curl -v http://192.168.1.30:9091
+*   Trying 192.168.1.30:9091...
+* Established connection to 192.168.1.30 (192.168.1.30 port 9091) from 192.168.1.29 port 39704 
+* using HTTP/1.x
+> GET / HTTP/1.1
+> Host: 192.168.1.30:9091
+> User-Agent: curl/8.21.0
+> Accept: */*
+> 
+* Request completely sent off
+* Empty reply from server
+* shutting down connection #0
+curl: (52) Empty reply from server
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ curl -v http://192.168.1.30:9091/
+*   Trying 192.168.1.30:9091...
+* Established connection to 192.168.1.30 (192.168.1.30 port 9091) from 192.168.1.29 port 57306 
+* using HTTP/1.x
+> GET / HTTP/1.1
+> Host: 192.168.1.30:9091
+> User-Agent: curl/8.21.0
+> Accept: */*
+> 
+* Request completely sent off
+* Empty reply from server
+* shutting down connection #0
+curl: (52) Empty reply from server
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ nmap -sV -p 5555 192.168.1.30
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 05:58 -0300
+Nmap scan report for 192.168.1.30
+Host is up (0.059s latency).
+
+PORT     STATE  SERVICE VERSION
+5555/tcp closed freeciv
+MAC Address: 0C:6B:02:29:95:A5 (Unknown)
+
+Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+Nmap done: 1 IP address (1 host up) scanned in 0.99 seconds
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ netstat -tulpn
+(Not all processes could be identified, non-owned process info
+ will not be shown, you would have to be root to see it all.)
+Active Internet connections (only servers)
+Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name    
+udp6       0      0 fe80::a00:27ff:fee9:546 :::*                                -                   
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ ss -tulpn
+Netid                 State                  Recv-Q                 Send-Q                                                   Local Address:Port                                   Peer Address:Port                 Process                 
+udp                   UNCONN                 0                      0                                      [fe80::a00:27ff:fee9:77d0]%eth0:546                                            [::]:*                                            
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo tcpdump -i wlan0 -nn host 192.168.1.30 -w phone_capture.pcap
+tcpdump: wlan0: That device is not up
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo tcpdump -i -nn host 192.168.1.30 -w phone_capture.pcap 
+tcpdump: -nn: No such device exists
+(No such device exists)
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo ip link set wlan0 up                                        
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo tcpdump -i wlan0 -nn host 192.168.1.30 -w phone_capture.pcap
+tcpdump: listening on wlan0, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+
+
+^C0 packets captured
+0 packets received by filter
+0 packets dropped by kernel
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo ip link set wlan0 up                                        
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo tcpdump -i wlan0 -nn host 192.168.1.30 -w phone_capture.pcap
+tcpdump: listening on wlan0, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+
+
+^C0 packets captured
+0 packets received by filter
+0 packets dropped by kernel
+                                                                                                    

@@ -1,0 +1,56 @@
+import { create } from 'zustand';
+import { api, GeneratedImage, ImageModelInfo, GenerateImageRequest } from '../api';
+
+interface ImagesState {
+  images: GeneratedImage[];
+  models: ImageModelInfo[];
+  loading: boolean;
+  error: string | null;
+  generateImage: (data: GenerateImageRequest) => Promise<GeneratedImage>;
+  loadMyImages: () => Promise<void>;
+  loadModels: () => Promise<void>;
+  clearError: () => void;
+}
+
+export const useImages = create<ImagesState>((set, _get) => ({
+  images: [],
+  models: [],
+  loading: false,
+  error: null,
+
+  generateImage: async (data) => {
+    set({ loading: true, error: null });
+    try {
+      const { image } = await api.images.generate(data);
+      set(state => ({
+        images: [image, ...state.images],
+        loading: false,
+      }));
+      return image;
+    } catch (e: any) {
+      set({ error: e.message, loading: false });
+      throw e;
+    }
+  },
+
+  loadMyImages: async () => {
+    set({ loading: true });
+    try {
+      const { images } = await api.images.getMyImages();
+      set({ images, loading: false });
+    } catch (e: any) {
+      set({ error: e.message, loading: false });
+    }
+  },
+
+  loadModels: async () => {
+    try {
+      const { models } = await api.images.getModels();
+      set({ models });
+    } catch (e: any) {
+      console.error('Error cargando modelos:', e);
+    }
+  },
+
+  clearError: () => set({ error: null }),
+}));

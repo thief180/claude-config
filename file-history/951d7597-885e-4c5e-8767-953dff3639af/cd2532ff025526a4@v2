@@ -1,0 +1,41 @@
+import { Routes, Route, Navigate } from 'react-router-dom';
+import { Sidebar } from './components/layout/Sidebar';
+import { Header } from './components/layout/Header';
+import { Topology } from './topology/Topology';
+import { Alerts } from './alerts/Alerts';
+import { ThreatHunt } from './threat-hunt/ThreatHunt';
+import { Compliance } from './compliance/Compliance';
+import { Settings } from './settings/Settings';
+import { useAuthStore } from './stores/authStore';
+
+function Layout() {
+  const { isAuthenticated } = useAuthStore();
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-dark-bg">
+      <Sidebar />
+      <div className="lg:pl-64 flex flex-col min-h-screen">
+        <Header />
+        <main className="flex-1 p-4 md:p-6 lg:p-8">
+          <Routes>
+            <Route path="/" element={<Navigate to="/topology" replace />} />
+            <Route path="/topology" element={<Topology />} />
+            <Route path="/alerts" element={<Alerts />} />
+            <Route path="/threat-hunt" element={<ThreatHunt />} />
+            <Route path="/compliance" element={<Compliance />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="*" element={<Navigate to="/topology" replace />} />
+          </Routes>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return <Layout />;
+}

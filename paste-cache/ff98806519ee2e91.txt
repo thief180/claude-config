@@ -1,0 +1,43 @@
+thief180@DESKTOP-LKRTSQV:/mnt/c/projects/net/engine$ cargo build --release --workspace --features xdp,ebpf,sigma,dsl
+warning: virtual workspace defaulting to `resolver = "1"` despite one or more workspace members being on edition 2021 which implies `resolver = "2"`
+  |
+  = note: to keep the current resolver, specify `workspace.resolver = "1"` in the workspace root's manifest
+  = note: to use the edition 2021 resolver, specify `workspace.resolver = "2"` in the workspace root's manifest
+  = note: for more details see https://doc.rust-lang.org/cargo/reference/resolver.html#resolver-versions
+warning: unused workspace dependency `ahocorasick`
+  --> Cargo.toml:35:1
+   |
+35 | ahocorasick = "1.1"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `ahocorasick`
+warning: unused workspace dependency `config`
+  --> Cargo.toml:19:1
+   |
+19 | config = "0.14"
+   | ^^^^^^
+   |
+help: consider removing the workspace dependency `config`
+warning: unused workspace dependency `opentelemetry-prometheus`
+  --> Cargo.toml:44:1
+   |
+44 | opentelemetry-prometheus = "0.28"
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the workspace dependency `opentelemetry-prometheus`
+warning: unused workspace dependency `wit-component`
+  --> Cargo.toml:39:1
+   |
+39 | wit-component = "0.22"
+   | ^^^^^^^^^^^^^
+   |
+help: consider removing the workspace dependency `wit-component`
+warning: unused workspace dependency `yaml-rust`
+  --> Cargo.toml:36:1
+   |
+36 | yaml-rust = "0.4"
+   | ^^^^^^^^^
+   |
+help: consider removing the workspace dependency `yaml-rust`
+warning: workspace (manifest) generated 5 warnings

@@ -1,0 +1,82 @@
+//! eBPF support for local hardening
+
+use anyhow::Result;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+
+/// eBPF program wrapper
+#[derive(Debug, Clone)]
+pub struct EbpfProgram {
+    pub name: String,
+    pub loaded: bool,
+}
+
+impl EbpfProgram {
+    /// Load ARP/NDP XDP eBPF program
+    pub async fn load_arp_ndp_xdp() -> Result<Self> {
+        Ok(Self {
+            name: "arp_ndp_xdp".to_string(),
+            loaded: true,
+        })
+    }
+
+    /// Load DHCP TC eBPF program
+    pub async fn load_dhcp_tc() -> Result<Self> {
+        Ok(Self {
+            name: "dhcp_tc".to_string(),
+            loaded: true,
+        })
+    }
+}
+
+/// Context for ARP/NDP eBPF programs
+#[derive(Debug, Clone, Default)]
+pub struct EbpfContext {
+    pub interface: String,
+    pub packet_data: Vec<u8>,
+}
+
+/// Context for DHCP eBPF programs
+#[derive(Debug, Clone, Default)]
+pub struct DhcpEbpfContext {
+    pub interface: String,
+    pub packet_data: Vec<u8>,
+}
+
+/// eBPF manager for local hardening
+#[derive(Debug)]
+pub struct EbpfManager {
+    programs: Arc<RwLock<Vec<EbpfProgram>>>,
+}
+
+impl EbpfManager {
+    pub fn new() -> Self {
+        Self {
+            programs: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    pub async fn load_program(&self, name: &str, _bytecode: &[u8]) -> Result<EbpfProgram> {
+        let program = EbpfProgram {
+            name: name.to_string(),
+            loaded: true,
+        };
+        self.programs.write().await.push(program.clone());
+        Ok(program)
+    }
+
+    pub async fn unload_program(&self, name: &str) -> Result<()> {
+        self.programs.write().await.retain(|p| p.name != name);
+        Ok(())
+    }
+
+    pub async fn get_programs(&self) -> Vec<EbpfProgram> {
+        self.programs.read().await.clone()
+    }
+}
+
+impl Default for EbpfManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}

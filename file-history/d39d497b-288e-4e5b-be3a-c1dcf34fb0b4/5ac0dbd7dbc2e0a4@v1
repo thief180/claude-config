@@ -1,0 +1,286 @@
+//! AF_XDP ring buffer management
+
+use anyhow::Result;
+use bytes::BytesMut;
+use std::mem;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Packet descriptor matching xdp_desc layout
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PacketDesc {
+    pub addr: u64,
+    pub len: u32,
+    pub options: u32,
+}
+
+impl PacketDesc {
+    pub const fn new() -> Self {
+        Self { addr: 0, len: 0, options: 0 }
+    }
+}
+
+/// UMEM (User Memory) management for AF_XDP
+#[derive(Default)]
+pub struct Umem {
+    frames: Vec<BytesMut>,
+    frame_size: usize,
+    frame_headroom: usize,
+    free_list: Vec<u64>,
+    fill_ring: FillRing,
+    comp_ring: CompletionRing,
+}
+
+impl Umem {
+    pub fn new(num_frames: usize, frame_size: usize, headroom: usize) -> Result<Self> {
+        let mut frames = Vec::with_capacity(num_frames);
+        let mut free_list = Vec::with_capacity(num_frames);
+
+        for i in 0..num_frames {
+            let mut buf = BytesMut::with_capacity(frame_size);
+            buf.resize(frame_size, 0);
+            let addr = buf.as_mut_ptr() as u64;
+            frames.push(buf);
+            free_list.push(addr);
+        }
+
+        Ok(Self {
+            frames,
+            frame_size,
+            frame_headroom: headroom,
+            free_list,
+            fill_ring: FillRing::new(num_frames),
+            comp_ring: CompletionRing::new(num_frames),
+        })
+    }
+
+    pub fn frame_size(&self) -> usize {
+        self.frame_size
+    }
+
+    pub fn headroom(&self) -> usize {
+        self.frame_headroom
+    }
+
+    pub fn get_frame(&mut self, addr: u64) -> Option<&mut BytesMut> {
+        let idx = ((addr - self.frames[0].as_ptr() as u64) / self.frame_size as u64) as usize;
+        self.frames.get_mut(idx)
+    }
+
+    pub fn alloc_frame(&mut self) -> Option<u64> {
+        self.free_list.pop()
+    }
+
+    pub fn free_frame(&mut self, addr: u64) {
+        self.free_list.push(addr);
+    }
+
+    pub fn fill_ring(&mut self) -> &mut FillRing {
+        &mut self.fill_ring
+    }
+
+    pub fn comp_ring(&mut self) -> &mut CompletionRing {
+        &mut self.comp_ring
+    }
+}
+
+/// Fill ring for submitting frames to kernel
+#[derive(Default)]
+pub struct FillRing {
+    entries: Vec<u64>,
+    producer: AtomicU32,
+    consumer: AtomicU32,
+    mask: u32,
+}
+
+impl FillRing {
+    pub fn new(size: usize) -> Self {
+        let size = size.next_power_of_two();
+        Self {
+            entries: vec![0; size],
+            producer: AtomicU32::new(0),
+            consumer: AtomicU32::new(0),
+            mask: (size - 1) as u32,
+        }
+    }
+
+    pub fn produce(&self, addrs: &[u64]) -> usize {
+        let mut produced = 0;
+        let mut prod = self.producer.load(Ordering::Acquire);
+        let cons = self.consumer.load(Ordering::Acquire);
+        let available = self.entries.len() - (prod.wrapping_sub(cons) as usize);
+
+        for &addr in addrs {
+            if produced >= available {
+                break;
+            }
+            self.entries[(prod & self.mask) as usize] = addr;
+            prod = prod.wrapping_add(1);
+            produced += 1;
+        }
+
+        self.producer.store(prod, Ordering::Release);
+        produced
+    }
+
+    pub fn needs_wakeup(&self) -> bool {
+        let prod = self.producer.load(Ordering::Acquire);
+        let cons = self.consumer.load(Ordering::Acquire);
+        prod.wrapping_sub(cons) == 0
+    }
+}
+
+/// Completion ring for receiving frames from kernel
+#[derive(Default)]
+pub struct CompletionRing {
+    entries: Vec<u64>,
+    producer: AtomicU32,
+    consumer: AtomicU32,
+    mask: u32,
+}
+
+impl CompletionRing {
+    pub fn new(size: usize) -> Self {
+        let size = size.next_power_of_two();
+        Self {
+            entries: vec![0; size],
+            producer: AtomicU32::new(0),
+            consumer: AtomicU32::new(0),
+            mask: (size - 1) as u32,
+        }
+    }
+
+    pub fn consume(&self, addrs: &mut [u64]) -> usize {
+        let mut consumed = 0;
+        let mut cons = self.consumer.load(Ordering::Acquire);
+        let prod = self.producer.load(Ordering::Acquire);
+        let available = prod.wrapping_sub(cons) as usize;
+
+        for addr in addrs {
+            if consumed >= available {
+                break;
+            }
+            *addr = self.entries[(cons & self.mask) as usize];
+            cons = cons.wrapping_add(1);
+            consumed += 1;
+        }
+
+        self.consumer.store(cons, Ordering::Release);
+        consumed
+    }
+}
+
+/// RX/TX rings for packet descriptors
+#[derive(Default)]
+pub struct RxRing {
+    descs: Vec<PacketDesc>,
+    producer: AtomicU32,
+    consumer: AtomicU32,
+    mask: u32,
+}
+
+impl RxRing {
+    pub fn new(size: usize) -> Self {
+        let size = size.next_power_of_two();
+        Self {
+            descs: vec![PacketDesc::new(); size],
+            producer: AtomicU32::new(0),
+            consumer: AtomicU32::new(0),
+            mask: (size - 1) as u32,
+        }
+    }
+
+    pub fn consume(&self, descs: &mut [PacketDesc]) -> usize {
+        let mut consumed = 0;
+        let mut cons = self.consumer.load(Ordering::Acquire);
+        let prod = self.producer.load(Ordering::Acquire);
+        let available = prod.wrapping_sub(cons) as usize;
+
+        for desc in descs {
+            if consumed >= available {
+                break;
+            }
+            *desc = self.descs[(cons & self.mask) as usize];
+            cons = cons.wrapping_add(1);
+            consumed += 1;
+        }
+
+        self.consumer.store(cons, Ordering::Release);
+        consumed
+    }
+
+    pub fn set_producer(&self, val: u32) {
+        self.producer.store(val, Ordering::Release);
+    }
+
+    pub fn producer(&self) -> u32 {
+        self.producer.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Default)]
+pub struct TxRing {
+    descs: Vec<PacketDesc>,
+    producer: AtomicU32,
+    consumer: AtomicU32,
+    mask: u32,
+}
+
+impl TxRing {
+    pub fn new(size: usize) -> Self {
+        let size = size.next_power_of_two();
+        Self {
+            descs: vec![PacketDesc::new(); size],
+            producer: AtomicU32::new(0),
+            consumer: AtomicU32::new(0),
+            mask: (size - 1) as u32,
+        }
+    }
+
+    pub fn produce(&self, descs: &[PacketDesc]) -> usize {
+        let mut produced = 0;
+        let mut prod = self.producer.load(Ordering::Acquire);
+        let cons = self.consumer.load(Ordering::Acquire);
+        let available = self.descs.len() - (prod.wrapping_sub(cons) as usize);
+
+        for &desc in descs {
+            if produced >= available {
+                break;
+            }
+            self.descs[(prod & self.mask) as usize] = desc;
+            prod = prod.wrapping_add(1);
+            produced += 1;
+        }
+
+        self.producer.store(prod, Ordering::Release);
+        produced
+    }
+}
+
+/// Packet ring combining UMEM and RX/TX rings
+#[derive(Default)]
+pub struct PacketRing {
+    pub umem: Umem,
+    pub rx: RxRing,
+    pub tx: TxRing,
+    pub fill: FillRing,
+    pub comp: CompletionRing,
+}
+
+impl PacketRing {
+    pub fn new(
+        num_frames: usize,
+        frame_size: usize,
+        num_descriptors: usize,
+        headroom: usize,
+    ) -> Result<Self> {
+        let umem = Umem::new(num_frames, frame_size, headroom)?;
+        Ok(Self {
+            umem,
+            rx: RxRing::new(num_descriptors),
+            tx: TxRing::new(num_descriptors),
+            fill: FillRing::new(num_frames),
+            comp: CompletionRing::new(num_frames),
+        })
+    }
+}

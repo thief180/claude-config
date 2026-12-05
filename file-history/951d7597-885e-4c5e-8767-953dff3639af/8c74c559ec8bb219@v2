@@ -1,0 +1,117 @@
+export type AlertSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+export type AlertStatus = 'new' | 'acknowledged' | 'investigating' | 'resolved' | 'false_positive' | 'suppressed';
+
+export interface Alert {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  severity: AlertSeverity;
+  status: AlertStatus;
+  title: string;
+  description: string;
+  source: string;
+  sourceIp?: string;
+  destIp?: string;
+  sourcePort?: number;
+  destPort?: number;
+  protocol?: string;
+  mitreTechniques: MitreTechnique[];
+  evidence: AlertEvidence[];
+  firstSeen: string;
+  lastSeen: string;
+  count: number;
+  assignee?: string;
+  tags: string[];
+  metadata: Record<string, any>;
+}
+
+export interface MitreTechnique {
+  id: string;
+  name: string;
+  tactic: string;
+  tacticId: string;
+  url: string;
+}
+
+export interface AlertEvidence {
+  type: 'packet' | 'flow' | 'log' | 'file' | 'process' | 'network' | 'registry' | 'memory';
+  description: string;
+  data: Record<string, any>;
+  timestamp: string;
+  source: string;
+}
+
+export interface AlertTimelineEvent {
+  id: string;
+  alertId: string;
+  type: 'created' | 'updated' | 'acknowledged' | 'status_changed' | 'assigned' | 'commented' | 'evidence_added';
+  timestamp: string;
+  user?: string;
+  details: Record<string, any>;
+}
+
+export interface AlertFilters {
+  searchQuery: string;
+  severity: AlertSeverity[];
+  status: AlertStatus[];
+  mitreTactics: string[];
+  mitreTechniques: string[];
+  sourceIps: string[];
+  destIps: string[];
+  timeRange: { start: Date | null; end: Date | null };
+  assignee: string[];
+  tags: string[];
+  ruleIds: string[];
+}
+
+export interface AlertHeatmapData {
+  tactic: string;
+  technique: string;
+  techniqueId: string;
+  count: number;
+  maxSeverity: AlertSeverity;
+  alerts: string[];
+}
+
+export interface AlertExplainability {
+  alertId: string;
+  ruleMatched: {
+    id: string;
+    name: string;
+    description: string;
+    condition: string;
+  };
+  evidence: AlertEvidence[];
+  mitreMapping: MitreTechnique[];
+  suggestedActions: SuggestedAction[];
+  confidence: number;
+  falsePositiveIndicators: string[];
+}
+
+export interface SuggestedAction {
+  type: 'block' | 'isolate' | 'investigate' | 'enrich' | 'create_rule' | 'suppress' | 'escalate';
+  label: string;
+  description: string;
+  priority: number;
+  automated: boolean;
+  requiresApproval: boolean;
+}
+
+export interface AlertExportOptions {
+  format: 'csv' | 'json' | 'stix' | 'pdf';
+  fields: string[];
+  filters: AlertFilters;
+  includeEvidence: boolean;
+  includeTimeline: boolean;
+}
+
+export interface AlertStatistics {
+  total: number;
+  bySeverity: Record<AlertSeverity, number>;
+  byStatus: Record<AlertStatus, number>;
+  byTactic: Record<string, number>;
+  trend: { date: string; count: number }[];
+  topRules: { ruleId: string; ruleName: string; count: number }[];
+  topSources: { ip: string; count: number }[];
+}

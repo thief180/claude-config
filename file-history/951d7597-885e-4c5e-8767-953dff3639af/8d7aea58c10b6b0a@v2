@@ -1,0 +1,1004 @@
+//! Local hardening Windows: ETW, WFP, kernel callbacks, agent security
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+
+/// Windows hardening manager
+pub struct WindowsHardeningManager {
+    config: WindowsConfig,
+    etw_sessions: Arc<RwLock<HashMap<String, EtwSession>>>,
+    wfp_callouts: Arc<RwLock<Vec<WfpCallout>>>,
+    kernel_callbacks: Arc<RwLock<Vec<KernelCallback>>>,
+    alerts: Arc<RwLock<Vec<WindowsAlert>>>,
+}
+
+/// ETW session
+#[derive(Debug, Clone)]
+struct EtwSession {
+    session_name: String,
+    providers: Vec<EtwProvider>,
+    trace_flags: u64,
+    level: u8,
+    match_any_keyword: u64,
+    match_all_keyword: u64,
+    started_at: SystemTime,
+    buffer_size: u32,
+    min_buffers: u32,
+    max_buffers: u32,
+}
+
+/// ETW providers to monitor
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EtwProvider {
+    pub name: String,
+    pub guid: String,
+    pub level: u8,
+    pub match_any_keyword: u64,
+    pub match_all_keyword: u64,
+}
+
+/// WFP callout
+#[derive(Debug, Clone)]
+struct WfpCallout {
+    callout_id: u32,
+    layer_key: String,
+    action_type: WfpActionType,
+    conditions: Vec<WfpCondition>,
+    enabled: bool,
+    stats: WfpStats,
+}
+
+/// WFP action types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WfpActionType {
+    Block,
+    Permit,
+    Modify,
+    Continue,
+    Custom(String),
+}
+
+/// WFP condition
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfpCondition {
+    pub field: WfpField,
+    pub match_type: WfpMatchType,
+    pub value: String,
+}
+
+/// WFP fields
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WfpField {
+    LocalAddress,
+    RemoteAddress,
+    LocalPort,
+    RemotePort,
+    Protocol,
+    Direction,
+    ProcessId,
+    ProcessPath,
+    UserId,
+}
+
+/// WFP match types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WfpMatchType {
+    Equal,
+    NotEqual,
+    LessThan,
+    GreaterThan,
+    Contains,
+    Prefix,
+    Regex,
+}
+
+/// WFP statistics
+#[derive(Debug, Clone, Default)]
+struct WfpStats {
+    matches: u64,
+    blocks: u64,
+    permits: u64,
+    modifies: u64,
+    errors: u64,
+}
+
+/// Kernel callback
+#[derive(Debug, Clone)]
+struct KernelCallback {
+    callback_type: KernelCallbackType,
+    callback_ptr: usize, // In real impl, this would be a function pointer
+    enabled: bool,
+    registered_at: SystemTime,
+    stats: KernelCallbackStats,
+}
+
+/// Kernel callback types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum KernelCallbackType {
+    ProcessCreate,
+    ProcessExit,
+    ThreadCreate,
+    ThreadExit,
+    ImageLoad,
+    RegistryOperation,
+    FileOperation,
+    NetworkConnect,
+    NetworkDisconnect,
+    Custom(String),
+}
+
+/// Kernel callback statistics
+#[derive(Debug, Clone, Default)]
+struct KernelCallbackStats {
+    invocations: u64,
+    blocks: u64,
+    errors: u64,
+}
+
+/// Windows hardening configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowsConfig {
+    pub enabled: bool,
+    pub etw: EtwConfig,
+    pub wfp: WfpConfig,
+    pub kernel_callbacks: KernelCallbackConfig,
+    pub agent_security: AgentSecurityConfig,
+    pub response_actions: Vec<ResponseAction>,
+}
+
+impl Default for WindowsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            etw: EtwConfig::default(),
+            wfp: WfpConfig::default(),
+            kernel_callbacks: KernelCallbackConfig::default(),
+            agent_security: AgentSecurityConfig::default(),
+            response_actions: vec![ResponseAction::Alert],
+        }
+    }
+}
+
+/// ETW configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EtwConfig {
+    pub enabled: bool,
+    pub real_time: bool,
+    pub providers: Vec<EtwProvider>,
+    pub session_name: String,
+    pub log_file_mode: EtwLogFileMode,
+    pub buffer_size_kb: u32,
+    pub min_buffers: u32,
+    pub max_buffers: u32,
+}
+
+impl Default for EtwConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            real_time: true,
+            session_name: "NetswordETW".to_string(),
+            log_file_mode: EtwLogFileMode::Circular,
+            buffer_size_kb: 64,
+            min_buffers: 128,
+            max_buffers: 1024,
+            providers: vec![
+                // Microsoft-Windows-TCPIP
+                EtwProvider {
+                    name: "Microsoft-Windows-TCPIP".to_string(),
+                    guid: "{9A280A00-1E5E-4E6E-8C5D-9E7A6B4C2D1F}".to_string(),
+                    level: 4, // Informational
+                    match_any_keyword: 0xFFFFFFFFFFFFFFFF,
+                    match_all_keyword: 0,
+                },
+                // Microsoft-Windows-DNS-Client
+                EtwProvider {
+                    name: "Microsoft-Windows-DNS-Client".to_string(),
+                    guid: "{1C95126E-7EEA-49A9-A3FE-A378B03DDB4D}".to_string(),
+                    level: 4,
+                    match_any_keyword: 0xFFFFFFFFFFFFFFFF,
+                    match_all_keyword: 0,
+                },
+                // Microsoft-Windows-Winlogon
+                EtwProvider {
+                    name: "Microsoft-Windows-Winlogon".to_string(),
+                    guid: "{DBE9B330-73D0-4D9A-8B8E-5E5E5E5E5E5E}".to_string(),
+                    level: 4,
+                    match_any_keyword: 0xFFFFFFFFFFFFFFFF,
+                    match_all_keyword: 0,
+                },
+                // Microsoft-Windows-Security-Auditing
+                EtwProvider {
+                    name: "Microsoft-Windows-Security-Auditing".to_string(),
+                    guid: "{54849625-5478-4994-A5BA-3E3B0328C30D}".to_string(),
+                    level: 4,
+                    match_any_keyword: 0xFFFFFFFFFFFFFFFF,
+                    match_all_keyword: 0,
+                },
+            ],
+        }
+    }
+}
+
+/// ETW log file modes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EtwLogFileMode {
+    Circular,
+    Sequential,
+    NewFile,
+}
+
+/// WFP configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfpConfig {
+    pub enabled: bool,
+    pub callouts: Vec<WfpCalloutConfig>,
+    pub sublayer_key: String,
+    pub sublayer_weight: u16,
+}
+
+impl Default for WfpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sublayer_key: "{11111111-2222-3333-4444-555555555555}".to_string(),
+            sublayer_weight: 65535,
+            callouts: vec![
+                // Block known malicious IPs
+                WfpCalloutConfig {
+                    name: "BlockMaliciousIPs".to_string(),
+                    layer_key: "FWPM_LAYER_ALE_AUTH_CONNECT_V4".to_string(),
+                    action_type: WfpActionType::Block,
+                    conditions: vec![
+                        WfpCondition {
+                            field: WfpField::RemoteAddress,
+                            match_type: WfpMatchType::Equal,
+                            value: "0.0.0.0".to_string(), // Placeholder, populated from threat intel
+                        },
+                    ],
+                    weight: 65535,
+                },
+                // Monitor outbound connections from suspicious processes
+                WfpCalloutConfig {
+                    name: "MonitorSuspiciousProcesses".to_string(),
+                    layer_key: "FWPM_LAYER_ALE_AUTH_CONNECT_V4".to_string(),
+                    action_type: WfpActionType::Permit,
+                    conditions: vec![
+                        WfpCondition {
+                            field: WfpField::ProcessPath,
+                            match_type: WfpMatchType::Regex,
+                            value: ".*\\.(exe|dll)$".to_string(),
+                        },
+                    ],
+                    weight: 100,
+                },
+            ],
+        }
+    }
+}
+
+/// WFP callout configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfpCalloutConfig {
+    pub name: String,
+    pub layer_key: String,
+    pub action_type: WfpActionType,
+    pub conditions: Vec<WfpCondition>,
+    pub weight: u16,
+}
+
+/// Kernel callback configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KernelCallbackConfig {
+    pub enabled: bool,
+    pub callbacks: Vec<KernelCallbackType>,
+    pub process_notify: bool,
+    pub image_load_notify: bool,
+    pub registry_notify: bool,
+    pub thread_notify: bool,
+}
+
+impl Default for KernelCallbackConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            process_notify: true,
+            image_load_notify: true,
+            registry_notify: true,
+            thread_notify: false,
+            callbacks: vec![
+                KernelCallbackType::ProcessCreate,
+                KernelCallbackType::ProcessExit,
+                KernelCallbackType::ImageLoad,
+                KernelCallbackType::RegistryOperation,
+            ],
+        }
+    }
+}
+
+/// Agent security configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSecurityConfig {
+    pub anti_tampering: AntiTamperingConfig,
+    pub self_health: SelfHealthConfig,
+    pub signed_updates: SignedUpdatesConfig,
+    pub minimal_privileges: MinimalPrivilegesConfig,
+}
+
+impl Default for AgentSecurityConfig {
+    fn default() -> Self {
+        Self {
+            anti_tampering: AntiTamperingConfig::default(),
+            self_health: SelfHealthConfig::default(),
+            signed_updates: SignedUpdatesConfig::default(),
+            minimal_privileges: MinimalPrivilegesConfig::default(),
+        }
+    }
+}
+
+/// Anti-tampering configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AntiTamperingConfig {
+    pub enabled: bool,
+    pub ppl_level: PplLevel,
+    pub elam_driver: bool,
+    pub integrity_checks: bool,
+    pub watchdog: WatchdogConfig,
+}
+
+impl Default for AntiTamperingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ppl_level: PplLevel::ProtectedProcessLight,
+            elam_driver: true,
+            integrity_checks: true,
+            watchdog: WatchdogConfig::default(),
+        }
+    }
+}
+
+/// PPL (Protected Process Light) levels
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PplLevel {
+    None,
+    ProtectedProcessLight,
+    ProtectedProcess,
+    WindowsTcb,
+    WindowsSystem,
+}
+
+/// Watchdog configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchdogConfig {
+    pub enabled: bool,
+    pub interval_secs: u64,
+    pub restart_on_failure: bool,
+    pub alert_on_failure: bool,
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_secs: 60,
+            restart_on_failure: true,
+            alert_on_failure: true,
+        }
+    }
+}
+
+/// Self-health configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfHealthConfig {
+    pub enabled: bool,
+    pub check_interval_secs: u64,
+    pub metrics: Vec<HealthMetric>,
+    pub alert_thresholds: HashMap<String, f64>,
+}
+
+impl Default for SelfHealthConfig {
+    fn default() -> Self {
+        let mut thresholds = HashMap::new();
+        thresholds.insert("cpu_percent".to_string(), 80.0);
+        thresholds.insert("memory_mb".to_string(), 500.0);
+        thresholds.insert("disk_percent".to_string(), 90.0);
+        thresholds.insert("handle_count".to_string(), 10000.0);
+
+        Self {
+            enabled: true,
+            check_interval_secs: 300,
+            metrics: vec![
+                HealthMetric::CpuUsage,
+                HealthMetric::MemoryUsage,
+                HealthMetric::DiskUsage,
+                HealthMetric::HandleCount,
+                HealthMetric::ThreadCount,
+                HealthMetric::NetworkConnections,
+                HealthMetric::EtwSessionHealth,
+                HealthMetric::WfpCalloutHealth,
+            ],
+            alert_thresholds: thresholds,
+        }
+    }
+}
+
+/// Health metrics
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum HealthMetric {
+    CpuUsage,
+    MemoryUsage,
+    DiskUsage,
+    HandleCount,
+    ThreadCount,
+    NetworkConnections,
+    EtwSessionHealth,
+    WfpCalloutHealth,
+    KernelCallbackHealth,
+}
+
+/// Signed updates configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignedUpdatesConfig {
+    pub enabled: bool,
+    pub require_signature: bool,
+    pub trusted_signers: Vec<String>,
+    pub verification_mode: VerificationMode,
+    pub rollback_on_failure: bool,
+}
+
+impl Default for SignedUpdatesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            require_signature: true,
+            trusted_signers: vec!["Netsword CA".to_string()],
+            verification_mode: VerificationMode::Full,
+            rollback_on_failure: true,
+        }
+    }
+}
+
+/// Verification modes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum VerificationMode {
+    None,
+    SignatureOnly,
+    Full,
+    WithReproducibility,
+}
+
+/// Minimal privileges configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MinimalPrivilegesConfig {
+    pub run_as_system: bool,
+    pub required_privileges: Vec<String>,
+    pub dropped_privileges: Vec<String>,
+    pub restricted_sids: Vec<String>,
+    pub app_container: bool,
+}
+
+impl Default for MinimalPrivilegesConfig {
+    fn default() -> Self {
+        Self {
+            run_as_system: true,
+            required_privileges: vec![
+                "SeDebugPrivilege".to_string(),
+                "SeLoadDriverPrivilege".to_string(),
+                "SeSecurityPrivilege".to_string(),
+                "SeTakeOwnershipPrivilege".to_string(),
+            ],
+            dropped_privileges: vec![
+                "SeAssignPrimaryTokenPrivilege".to_string(),
+                "SeCreateTokenPrivilege".to_string(),
+                "SeTcbPrivilege".to_string(),
+            ],
+            restricted_sids: vec![],
+            app_container: false,
+        }
+    }
+}
+
+/// Response actions
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ResponseAction {
+    Alert,
+    Block,
+    Quarantine,
+    ProcessKill,
+    ServiceStop,
+    DriverUnload,
+    LogOnly,
+}
+
+/// Windows alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowsAlert {
+    pub alert_type: WindowsAlertType,
+    pub source: String,
+    pub details: String,
+    pub timestamp: SystemTime,
+    pub confidence: f32,
+    pub mitre_technique: Option<String>,
+    pub response_action: ResponseAction,
+    pub process_info: Option<ProcessInfo>,
+}
+
+/// Windows alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WindowsAlertType {
+    EtwProviderError,
+    EtwEventLost,
+    WfpCalloutBlocked,
+    WfpCalloutError,
+    KernelCallbackError,
+    ProcessInjection,
+    ImageLoadAnomaly,
+    RegistryTampering,
+    AntiTamperingTriggered,
+    SelfHealthDegraded,
+    UpdateVerificationFailed,
+    PrivilegeEscalation,
+}
+
+/// Process information
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub path: String,
+    pub command_line: String,
+    pub user: String,
+    pub integrity_level: String,
+    pub parent_pid: u32,
+    pub parent_name: String,
+}
+
+impl WindowsHardeningManager {
+    /// Create a new Windows hardening manager
+    pub fn new(config: WindowsConfig) -> Self {
+        info!("Initializing Windows Hardening manager");
+        Self {
+            config,
+            etw_sessions: Arc::new(RwLock::new(HashMap::new())),
+            wfp_callouts: Arc::new(RwLock::new(Vec::new())),
+            kernel_callbacks: Arc::new(RwLock::new(Vec::new())),
+            alerts: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    /// Initialize ETW session
+    pub async fn init_etw(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.etw.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing ETW session: {}", self.config.etw.session_name);
+
+        // In real implementation:
+        // 1. Call StartTraceW to start ETW session
+        // 2. Call EnableTraceEx2 for each provider
+        // 3. Set up event callback for real-time processing
+
+        let session = EtwSession {
+            session_name: self.config.etw.session_name.clone(),
+            providers: self.config.etw.providers.clone(),
+            trace_flags: 0,
+            level: 4,
+            match_any_keyword: 0xFFFFFFFFFFFFFFFF,
+            match_all_keyword: 0,
+            started_at: SystemTime::now(),
+            buffer_size: self.config.etw.buffer_size_kb * 1024,
+            min_buffers: self.config.etw.min_buffers,
+            max_buffers: self.config.etw.max_buffers,
+        };
+
+        self.etw_sessions.write().await.insert(session.session_name.clone(), session);
+
+        // Spawn event processor
+        self.spawn_etw_processor().await;
+
+        Ok(())
+    }
+
+    /// Spawn ETW event processor
+    async fn spawn_etw_processor(&self) {
+        // In real implementation, this would process ETW events in real-time
+        // For now, placeholder
+    }
+
+    /// Initialize WFP callouts
+    pub async fn init_wfp(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.wfp.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing WFP callouts");
+
+        // In real implementation:
+        // 1. Register callout driver
+        // 2. Add sublayer
+        // 3. Add callouts for each layer
+        // 4. Set up classifyFn for packet inspection
+
+        for callout_config in &self.config.wfp.callouts {
+            let callout = WfpCallout {
+                callout_id: 0, // Would be assigned by WFP
+                layer_key: callout_config.layer_key.clone(),
+                action_type: callout_config.action_type.clone(),
+                conditions: callout_config.conditions.clone(),
+                enabled: true,
+                stats: WfpStats::default(),
+            };
+            self.wfp_callouts.write().await.push(callout);
+        }
+
+        Ok(())
+    }
+
+    /// Initialize kernel callbacks
+    pub async fn init_kernel_callbacks(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.kernel_callbacks.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing kernel callbacks");
+
+        // In real implementation:
+        // 1. PsSetCreateProcessNotifyRoutineEx for process callbacks
+        // 2. PsSetLoadImageNotifyRoutineEx for image load callbacks
+        // 3. CmRegisterCallbackEx for registry callbacks
+        // 4. PsSetCreateThreadNotifyRoutine for thread callbacks
+
+        for callback_type in &self.config.kernel_callbacks.callbacks {
+            let callback = KernelCallback {
+                callback_type: callback_type.clone(),
+                callback_ptr: 0, // Would be actual callback function
+                enabled: true,
+                registered_at: SystemTime::now(),
+                stats: KernelCallbackStats::default(),
+            };
+            self.kernel_callbacks.write().await.push(callback);
+        }
+
+        Ok(())
+    }
+
+    /// Configure agent security
+    pub async fn configure_agent_security(&mut self) -> Result<()> {
+        if !self.config.enabled {
+            return Ok(());
+        }
+
+        info!("Configuring agent security");
+
+        let security = &self.config.agent_security;
+
+        // Anti-tampering: PPL, ELAM
+        if security.anti_tampering.enabled {
+            self.configure_ppl(security.anti_tampering.ppl_level.clone()).await?;
+            if security.anti_tampering.elam_driver {
+                self.register_elam_driver().await?;
+            }
+        }
+
+        // Self-health monitoring
+        if security.self_health.enabled {
+            self.start_health_monitoring().await?;
+        }
+
+        // Signed updates verification
+        if security.signed_updates.enabled {
+            self.verify_binary_signature().await?;
+        }
+
+        // Minimal privileges
+        if security.minimal_privileges.run_as_system {
+            self.configure_privileges(&security.minimal_privileges).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Configure Protected Process Light
+    async fn configure_ppl(&self, level: PplLevel) -> Result<()> {
+        match level {
+            PplLevel::None => {}
+            PplLevel::ProtectedProcessLight => {
+                info!("Configuring PPL: ProtectedProcessLight");
+                // In real implementation: SetProcessMitigationPolicy with ProcessSignaturePolicy
+            }
+            PplLevel::ProtectedProcess => {
+                info!("Configuring PPL: ProtectedProcess");
+            }
+            PplLevel::WindowsTcb => {
+                info!("Configuring PPL: WindowsTcb");
+            }
+            PplLevel::WindowsSystem => {
+                info!("Configuring PPL: WindowsSystem");
+            }
+        }
+        Ok(())
+    }
+
+    /// Register ELAM driver
+    async fn register_elam_driver(&self) -> Result<()> {
+        info!("Registering ELAM driver");
+        // In real implementation: Register Early Launch Anti-Malware driver
+        Ok(())
+    }
+
+    /// Start health monitoring
+    async fn start_health_monitoring(&self) -> Result<()> {
+        info!("Starting self-health monitoring");
+        // Spawn periodic health check task
+        Ok(())
+    }
+
+    /// Verify binary signature
+    async fn verify_binary_signature(&self) -> Result<()> {
+        info!("Verifying binary signature");
+        // In real implementation: WinVerifyTrust with catalog/signature
+        Ok(())
+    }
+
+    /// Configure minimal privileges
+    async fn configure_privileges(&self, config: &MinimalPrivilegesConfig) -> Result<()> {
+        info!("Configuring minimal privileges");
+        // In real implementation: AdjustTokenPrivileges
+        Ok(())
+    }
+
+    /// Process ETW event (called from event callback)
+    pub async fn process_etw_event(
+        &self,
+        provider_name: &str,
+        event_id: u16,
+        event_data: &[u8],
+    ) -> Result<Vec<WindowsAlert>> {
+        let mut alerts = Vec::new();
+
+        // Parse event based on provider
+        match provider_name {
+            "Microsoft-Windows-TCPIP" => {
+                alerts.extend(self.process_tcpip_event(event_id, event_data).await?);
+            }
+            "Microsoft-Windows-DNS-Client" => {
+                alerts.extend(self.process_dns_event(event_id, event_data).await?);
+            }
+            "Microsoft-Windows-Security-Auditing" => {
+                alerts.extend(self.process_security_audit_event(event_id, event_data).await?);
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process TCPIP ETW event
+    async fn process_tcpip_event(&self, event_id: u16, _data: &[u8]) -> Result<Vec<WindowsAlert>> {
+        let mut alerts = Vec::new();
+
+        // Event IDs of interest
+        match event_id {
+            1001 => { // TCP connect
+                // Parse connection info
+            }
+            1002 => { // TCP disconnect
+            }
+            1003 => { // TCP retransmit
+            }
+            1010 => { // UDP send
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process DNS client ETW event
+    async fn process_dns_event(&self, event_id: u16, _data: &[u8]) -> Result<Vec<WindowsAlert>> {
+        let mut alerts = Vec::new();
+
+        // Monitor for suspicious DNS queries
+        match event_id {
+            3008 => { // DNS query
+                // Check for DGA, tunneling, etc.
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process Security Audit event
+    async fn process_security_audit_event(&self, event_id: u16, _data: &[u8]) -> Result<Vec<WindowsAlert>> {
+        let mut alerts = Vec::new();
+
+        // Critical security events
+        match event_id {
+            4624 => { // Logon success
+                // Check for anomalous logons
+            }
+            4625 => { // Logon failure
+                // Brute force detection
+            }
+            4688 => { // Process creation
+                // Suspicious process creation
+            }
+            4697 => { // Service installed
+            }
+            4703 => { // Privilege assignment
+            }
+            4720 => { // User account created
+            }
+            4732 => { // Member added to security-enabled local group
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// WFP classify callback (called for each packet)
+    pub async fn wfp_classify(
+        &self,
+        layer_key: &str,
+        local_addr: IpAddr,
+        remote_addr: IpAddr,
+        local_port: u16,
+        remote_port: u16,
+        protocol: u8,
+        process_id: u32,
+        process_path: &str,
+    ) -> Result<WfpActionType> {
+        let mut callouts = self.wfp_callouts.write().await;
+
+        for callout in callouts.iter_mut() {
+            if callout.layer_key != layer_key || !callout.enabled {
+                continue;
+            }
+
+            // Evaluate conditions
+            let mut matches = true;
+            for condition in &callout.conditions {
+                if !self.evaluate_wfp_condition(condition, local_addr, remote_addr, local_port, remote_port, protocol, process_id, process_path).await? {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if matches {
+                callout.stats.matches += 1;
+                match callout.action_type {
+                    WfpActionType::Block => {
+                        callout.stats.blocks += 1;
+                        return Ok(WfpActionType::Block);
+                    }
+                    WfpActionType::Permit => {
+                        callout.stats.permits += 1;
+                        return Ok(WfpActionType::Permit);
+                    }
+                    WfpActionType::Modify => {
+                        callout.stats.modifies += 1;
+                        return Ok(WfpActionType::Modify);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        Ok(WfpActionType::Continue)
+    }
+
+    /// Evaluate WFP condition
+    async fn evaluate_wfp_condition(
+        &self,
+        condition: &WfpCondition,
+        local_addr: IpAddr,
+        remote_addr: IpAddr,
+        local_port: u16,
+        remote_port: u16,
+        protocol: u8,
+        process_id: u32,
+        process_path: &str,
+    ) -> Result<bool> {
+        let field_value = match condition.field {
+            WfpField::LocalAddress => local_addr.to_string(),
+            WfpField::RemoteAddress => remote_addr.to_string(),
+            WfpField::LocalPort => local_port.to_string(),
+            WfpField::RemotePort => remote_port.to_string(),
+            WfpField::Protocol => protocol.to_string(),
+            WfpField::ProcessId => process_id.to_string(),
+            WfpField::ProcessPath => process_path.to_string(),
+            WfpField::UserId => "unknown".to_string(), // Would need token lookup
+            WfpField::Direction => "outbound".to_string(), // Would need direction
+        };
+
+        let result = match condition.match_type {
+            WfpMatchType::Equal => field_value == condition.value,
+            WfpMatchType::NotEqual => field_value != condition.value,
+            WfpMatchType::Contains => field_value.contains(&condition.value),
+            WfpMatchType::Prefix => field_value.starts_with(&condition.value),
+            WfpMatchType::Regex => regex::Regex::new(&condition.value).unwrap().is_match(&field_value),
+            _ => false,
+        };
+
+        Ok(result)
+    }
+
+    /// Get alerts
+    pub async fn get_alerts(&self) -> Vec<WindowsAlert> {
+        self.alerts.read().await.clone()
+    }
+
+    /// Clear alerts
+    pub async fn clear_alerts(&self) {
+        self.alerts.write().await.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_windows_manager_creation() {
+        let config = WindowsConfig::default();
+        let manager = WindowsHardeningManager::new(config);
+        assert!(manager.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_etw_config_default() {
+        let config = EtwConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.providers.len(), 4);
+        assert!(config.providers.iter().any(|p| p.name == "Microsoft-Windows-TCPIP"));
+    }
+
+    #[tokio::test]
+    async fn test_wfp_config_default() {
+        let config = WfpConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.callouts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_agent_security_config_default() {
+        let config = AgentSecurityConfig::default();
+        assert!(config.anti_tampering.enabled);
+        assert!(config.self_health.enabled);
+        assert!(config.signed_updates.enabled);
+        assert!(config.minimal_privileges.run_as_system);
+    }
+
+    #[tokio::test]
+    async fn test_wfp_condition_evaluation() {
+        let config = WindowsConfig::default();
+        let manager = WindowsHardeningManager::new(config);
+
+        let result = manager.evaluate_wfp_condition(
+            &WfpCondition {
+                field: WfpField::RemotePort,
+                match_type: WfpMatchType::Equal,
+                value: "445".to_string(),
+            },
+            "192.168.1.100".parse().unwrap(),
+            "192.168.1.10".parse().unwrap(),
+            12345,
+            445,
+            6, // TCP
+            1234,
+            "C:\\Windows\\System32\\svchost.exe",
+        ).await.unwrap();
+
+        assert!(result);
+    }
+}

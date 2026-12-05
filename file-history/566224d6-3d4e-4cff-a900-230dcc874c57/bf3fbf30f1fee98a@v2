@@ -1,0 +1,58 @@
+'use client';
+
+import * as React from 'react';
+import { cva, type VariantProps } from 'class-variance-authority';
+import { X, AlertCircle, CheckCircle, Info, AlertTriangle } from 'lucide-react';
+import { cn } from '../utils/cn';
+
+const alertVariants = cva(
+  'relative w-full rounded-lg border p-4 [&>svg~*]:pl-7 [&>svg+div]:translate-y-[-3px] [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4 [&>svg]:text-foreground',
+  {
+    variants: {
+      variant: {
+        default: 'bg-white text-gray-900 border-gray-200',
+        destructive: 'border-red-200 bg-red-50 text-red-900',
+        success: 'border-green-200 bg-green-50 text-green-900',
+        warning: 'border-yellow-200 bg-yellow-50 text-yellow-900',
+        info: 'border-blue-200 bg-blue-50 text-blue-900',
+      },
+    },
+    defaultVariants: {
+      variant: 'default',
+    },
+  }
+);
+
+const Alert = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement> & VariantProps<typeof alertVariants>>(
+  ({ className, variant, ...props }, ref) => (
+    <div ref={ref} className={cn(alertVariants({ variant }), className)} {...props} />
+  )
+);
+Alert.displayName = 'Alert';
+
+const AlertTitle = React.forwardRef<HTMLParagraphElement, React.HTMLAttributes<HTMLHeadingElement>>(
+  ({ className, ...props }, ref) => (
+    <h5 ref={ref} className={cn('mb-1 font-medium leading-none tracking-tight', className)} {...props} />
+  )
+);
+AlertTitle.displayName = 'AlertTitle';
+
+const AlertDescription = React.forwardRef<HTMLParagraphElement, React.HTMLAttributes<HTMLParagraphElement>>(
+  ({ className, ...props }, ref) => (
+    <div ref={ref} className={cn('text-sm [&_p]:leading-relaxed', className)} {...props} />
+  )
+);
+AlertDescription.displayName = 'AlertDescription';
+
+const AlertIcon = ({ variant = 'default', className }: { variant?: VariantProps<typeof alertVariants>['variant']; className?: string }) => {
+  const icons: Record<string, React.ReactNode> = {
+    default: <AlertCircle className="h-4 w-4" />,
+    destructive: <AlertCircle className="h-4 w-4" />,
+    success: <CheckCircle className="h-4 w-4" />,
+    warning: <AlertTriangle className="h-4 w-4" />,
+    info: <Info className="h-4 w-4" />,
+  };
+  return <div className={cn('flex-shrink-0', className)}>{icons[variant] ?? icons.default}</div>;
+};
+
+export { Alert, AlertTitle, AlertDescription, AlertIcon, alertVariants };

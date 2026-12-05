@@ -1,0 +1,445 @@
+import { create } from 'zustand';
+import { useAuth } from './useAuth';
+import { api, Session, Message } from '../api';
+
+interface PendingRequest {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timestamp: number;
+}
+
+interface ChatState {
+  sessions: Session[];
+  messages: Record<string, Message[]>;
+  currentSessionId: string | null;
+  loading: boolean;
+  error: string | null;
+  ws: WebSocket | null;
+  connecting: boolean;
+  requestId: number;
+  pending: Map<number, PendingRequest>;
+  // Session config (model, effort)
+  currentModel: string | null;
+  currentEffort: string | null;
+  creatingSession: boolean;
+
+  connect: () => void;
+  disconnect: () => void;
+  loadSessions: () => Promise<void>;
+  createSession: (title?: string) => Promise<string>;
+  selectSession: (id: string) => Promise<void>;
+  sendMessage: (content: string) => Promise<void>;
+  sendCommand: (command: string) => Promise<void>;
+  deleteSession: (id: string) => Promise<void>;
+  updateSessionTitle: (id: string, title: string) => Promise<void>;
+  clearError: () => void;
+  waitForWS: () => Promise<void>;
+  setSessionConfig: (model?: string, effort?: string) => void;
+}
+
+const API_URL = (import.meta as any).env?.VITE_API_URL || '';
+const WS_URL = API_URL.replace(/^http/, 'ws') + '/ws';
+
+const useChatStore = create<ChatState>((set, get) => ({
+  sessions: [],
+  messages: {},
+  currentSessionId: null,
+  loading: false,
+  error: null,
+  ws: null,
+  connecting: false,
+  requestId: 0,
+  pending: new Map(),
+  currentModel: null,
+  currentEffort: null,
+  creatingSession: false,
+
+  connect: () => {
+    const { user } = useAuth.getState();
+    if (!user || get().ws?.readyState === WebSocket.OPEN) return;
+
+    set({ connecting: true });
+    const ws = new WebSocket(WS_URL);
+
+    ws.onopen = () => {
+      set({ connecting: false });
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        handleWSMessage(msg, get, set);
+      } catch (e) {
+        console.error('[WS] Error parseando:', e);
+      }
+    };
+
+    ws.onclose = () => {
+      set({ ws: null, connecting: false });
+      if (useAuth.getState().user) {
+        setTimeout(() => get().connect(), 3000);
+      }
+    };
+
+    ws.onerror = (err) => {
+      console.error('[WS] Error:', err);
+      set({ connecting: false });
+    };
+
+    set({ ws });
+  },
+
+  // Esperar a que el WebSocket esté listo
+  waitForWS: () => {
+    return new Promise<void>((resolve, reject) => {
+      const ws = get().ws;
+      console.log('[Chat] waitForWS called, ws state:', ws?.readyState);
+      if (ws?.readyState === WebSocket.OPEN) {
+        console.log('[Chat] WS already open');
+        resolve();
+        return;
+      }
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        console.log('[Chat] WS not available');
+        reject(new Error('WebSocket no disponible'));
+        return;
+      }
+      const checkInterval = setInterval(() => {
+        const currentWs = get().ws;
+        if (currentWs?.readyState === WebSocket.OPEN) {
+          clearInterval(checkInterval);
+          console.log('[Chat] WS became open');
+          resolve();
+        } else if (!currentWs || currentWs.readyState === WebSocket.CLOSED || currentWs.readyState === WebSocket.CLOSING) {
+          clearInterval(checkInterval);
+          console.log('[Chat] WS closed');
+          reject(new Error('WebSocket cerrado'));
+        }
+      }, 50);
+      setTimeout(() => {
+        clearInterval(checkInterval);
+        console.log('[Chat] WS timeout');
+        reject(new Error('Timeout esperando WebSocket'));
+      }, 10000);
+    });
+  },
+
+  disconnect: () => {
+    get().ws?.close();
+    set({ ws: null });
+  },
+
+  loadSessions: async () => {
+    set({ loading: true, error: null });
+    try {
+      const { sessions } = await api.chat.listSessions();
+      set({ sessions, loading: false });
+    } catch (e: any) {
+      set({ error: e.message, loading: false });
+    }
+  },
+
+  createSession: async (title) => {
+    // Prevent multiple concurrent session creations
+    if (get().creatingSession) {
+      // Wait for existing session creation to complete
+      await new Promise<void>((resolve) => {
+        const check = setInterval(() => {
+          if (!get().creatingSession) {
+            clearInterval(check);
+            resolve();
+          }
+        }, 50);
+        setTimeout(() => { clearInterval(check); resolve(); }, 5000);
+      });
+      return get().currentSessionId || '';
+    }
+
+    set({ creatingSession: true });
+    try {
+      await get().waitForWS();
+      return await new Promise<string>((resolve, reject) => {
+        const id = ++get().requestId;
+        get().pending.set(id, { resolve, reject, timestamp: Date.now() });
+        get().ws?.send(JSON.stringify({ type: 'chat', payload: { action: 'create_session', content: title }, requestId: id }));
+        setTimeout(() => {
+          if (get().pending.has(id)) {
+            get().pending.delete(id);
+            reject(new Error('Timeout creando sesión'));
+          }
+        }, 10000);
+      }).then((session: any) => session?.id || session);
+    } finally {
+      set({ creatingSession: false });
+    }
+  },
+
+  selectSession: async (id) => {
+    set({ currentSessionId: id, loading: true, error: null, currentModel: null, currentEffort: null });
+    try {
+      const { messages } = await api.chat.getMessages(id);
+      // Try to get session config from the server
+      try {
+        await api.chat.getSession(id);
+        // Session config is stored in metadata or we can get it from the pool
+        // For now, we'll rely on the pool state which is updated via commands
+      } catch {}
+      set((state: ChatState) => ({
+        messages: { ...state.messages, [id]: messages },
+        loading: false,
+      }));
+    } catch (e: any) {
+      set({ error: e.message, loading: false });
+    }
+  },
+
+  sendMessage: async (content) => {
+    await get().waitForWS();
+
+    let sessionId = get().currentSessionId;
+
+    if (!sessionId) {
+      try {
+        console.log('[Chat] No sessionId, creating new session...');
+        sessionId = await get().createSession();
+        console.log('[Chat] Created session:', sessionId);
+        set({ currentSessionId: sessionId });
+      } catch (e) {
+        console.error('[Chat] Failed to create session:', e);
+        throw new Error('No se pudo crear la sesión');
+      }
+    }
+
+    console.log('[Chat] Sending message with sessionId:', sessionId, 'content:', content);
+
+    const tempId = `temp-${Date.now()}`;
+    const assistantMessageId = `assistant-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    set((state: ChatState) => ({
+      messages: {
+        ...state.messages,
+        [sessionId]: [...(state.messages[sessionId] || []), {
+          id: tempId,
+          session_id: sessionId,
+          role: 'user',
+          content,
+          created_at: Date.now(),
+        }]
+      },
+      loading: true,
+    }));
+
+    return new Promise<void>((resolve, reject) => {
+      const id = ++get().requestId;
+      get().pending.set(id, { resolve, reject, timestamp: Date.now() });
+      const payload = { sessionId, content, assistantMessageId };
+      console.log('[Chat] WS send payload:', JSON.stringify(payload));
+      get().ws?.send(JSON.stringify({ type: 'chat', payload, requestId: id }));
+      setTimeout(() => {
+        if (get().pending.has(id)) {
+          get().pending.delete(id);
+          set({ loading: false });
+          reject(new Error('Timeout enviando mensaje'));
+        }
+      }, 120000);
+    });
+  },
+
+  sendCommand: async (command) => {
+    await get().waitForWS();
+
+    let sessionId = get().currentSessionId;
+
+    if (!sessionId) {
+      try {
+        console.log('[Chat] No sessionId, creating new session for command...');
+        sessionId = await get().createSession();
+        console.log('[Chat] Created session:', sessionId);
+        set({ currentSessionId: sessionId });
+      } catch (e) {
+        console.error('[Chat] Failed to create session:', e);
+        throw new Error('No se pudo crear la sesión');
+      }
+    }
+
+    console.log('[Chat] Sending command:', command, 'sessionId:', sessionId);
+
+    return new Promise<void>((resolve, reject) => {
+      const id = ++get().requestId;
+      get().pending.set(id, { resolve, reject, timestamp: Date.now() });
+      const payload = { sessionId, command };
+      get().ws?.send(JSON.stringify({ type: 'command', payload, requestId: id }));
+      setTimeout(() => {
+        if (get().pending.has(id)) {
+          get().pending.delete(id);
+          set({ loading: false });
+          reject(new Error('Timeout ejecutando comando'));
+        }
+      }, 60000);
+    });
+  },
+
+  deleteSession: async (id) => {
+    await get().waitForWS();
+    return new Promise<void>((resolve, reject) => {
+      const reqId = ++get().requestId;
+      get().pending.set(reqId, { resolve, reject, timestamp: Date.now() });
+      get().ws?.send(JSON.stringify({ type: 'chat', payload: { sessionId: id, action: 'delete' }, requestId: reqId }));
+      setTimeout(() => {
+        if (get().pending.has(reqId)) {
+          get().pending.delete(reqId);
+          reject(new Error('Timeout eliminando sesión'));
+        }
+      }, 10000);
+    });
+  },
+
+  updateSessionTitle: async (id, title) => {
+    await api.chat.updateSession(id, title);
+    set((state: ChatState) => ({
+      sessions: state.sessions.map(s => s.id === id ? { ...s, title } : s)
+    }));
+  },
+
+  setSessionConfig: (model, effort) => {
+    set({ currentModel: model ?? get().currentModel, currentEffort: effort ?? get().currentEffort });
+  },
+
+  clearError: () => set({ error: null }),
+}));
+
+export const useChat = useChatStore;
+export { useChatStore };
+
+function handleWSMessage(msg: any, get: () => ChatState, set: (partial: Partial<ChatState>) => void) {
+  const { type, payload, requestId } = msg;
+
+  if (requestId && get().pending.has(requestId)) {
+    const pending = get().pending.get(requestId)!;
+    get().pending.delete(requestId);
+    if (type === 'error') {
+      pending.reject(new Error(payload));
+    } else {
+      pending.resolve(payload);
+    }
+  }
+
+  switch (type) {
+    case 'auth_ok':
+      break;
+
+    case 'session_created': {
+      const state = get();
+      set({
+        sessions: [payload, ...state.sessions],
+        currentSessionId: payload.id,
+      });
+      break;
+    }
+
+    case 'session_deleted': {
+      const state = get();
+      set({
+        sessions: state.sessions.filter(s => s.id !== payload.sessionId),
+        currentSessionId: state.currentSessionId === payload.sessionId ? null : state.currentSessionId,
+        messages: Object.fromEntries(
+          Object.entries(state.messages).filter(([k]) => k !== payload.sessionId)
+        ),
+      });
+      break;
+    }
+
+    case 'session_selected':
+      set({ currentSessionId: payload.sessionId });
+      break;
+
+    case 'message_ack':
+      break;
+
+    case 'stream': {
+      const state = get();
+      if (payload.done) {
+        const msgs = state.messages[payload.sessionId] || [];
+        const lastIdx = msgs.findIndex(m => m.id === payload.messageId);
+        if (lastIdx >= 0) {
+          set({ loading: false });
+        } else {
+          set({
+            messages: {
+              ...state.messages,
+              [payload.sessionId]: [...msgs, {
+                id: payload.messageId,
+                session_id: payload.sessionId,
+                role: 'assistant',
+                content: '',
+                created_at: Date.now(),
+              }]
+            },
+            loading: false,
+          });
+        }
+      } else {
+        const msgs = state.messages[payload.sessionId] || [];
+        // Use messageId from server if provided (first delta), otherwise use last assistant message or create new
+        const asstId = payload.messageId || (msgs.length > 0 && msgs[msgs.length - 1].role === 'assistant' ? msgs[msgs.length - 1].id : `assistant-${Date.now()}`);
+
+        if (msgs.length === 0) {
+          set({
+            messages: {
+              ...state.messages,
+              [payload.sessionId]: [...msgs, {
+                id: asstId,
+                session_id: payload.sessionId,
+                role: 'assistant',
+                content: payload.delta,
+                created_at: Date.now(),
+              }]
+            }
+          });
+        } else {
+          const last = msgs[msgs.length - 1];
+          if (last.role !== 'assistant') {
+            set({
+              messages: {
+                ...state.messages,
+                [payload.sessionId]: [...msgs, {
+                  id: asstId,
+                  session_id: payload.sessionId,
+                  role: 'assistant',
+                  content: payload.delta,
+                  created_at: Date.now(),
+                }]
+              }
+            });
+          } else {
+            // Update existing assistant message
+            set({
+              messages: {
+                ...state.messages,
+                [payload.sessionId]: [
+                  ...msgs.slice(0, -1),
+                  { ...last, content: last.content + payload.delta, id: asstId }
+                ]
+              }
+            });
+          }
+        }
+      }
+      break;
+    }
+
+    case 'title_updated': {
+      const state = get();
+      set({
+        sessions: state.sessions.map(s =>
+          s.id === payload.sessionId ? { ...s, title: payload.title } : s
+        ),
+      });
+      break;
+    }
+
+    case 'error':
+      console.error('[WS] Error del servidor:', payload);
+      set({ error: payload });
+      break;
+  }
+}

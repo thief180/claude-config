@@ -1,0 +1,16 @@
+# Simple HTTPS Proxy for Hugging Face API access
+# Runs as sidecar container
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Install dumb-init for proper signal handling
+RUN apk add --no-cache dumb-init
+
+# Copy proxy server
+COPY proxy/proxy.js .
+
+EXPOSE 8080
+
+# Run with dumb-init for proper signal handling
+ENTRYPOINT ["dumb-init", "--", "node", "proxy.js"]

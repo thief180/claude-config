@@ -1,0 +1,151 @@
+const API_URL = (import.meta as any).env?.VITE_API_URL || '';
+
+async function fetchJson<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${API_URL}${endpoint}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    },
+    credentials: 'include',
+  });
+
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({ error: 'Error desconocido' }));
+    throw new Error(error.error || `HTTP ${res.status}`);
+  }
+
+  if (res.status === 204) return {} as T;
+  return res.json();
+}
+
+export const api = {
+  auth: {
+    register: (email: string, password: string, name?: string) =>
+      fetchJson<{ user: User }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({ email, password, name }),
+      }),
+
+    login: (email: string, password: string) =>
+      fetchJson<{ user: User }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      }),
+
+    logout: () =>
+      fetchJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+    me: () =>
+      fetchJson<{ user: User }>('/api/auth/me'),
+  },
+
+  chat: {
+    listSessions: () =>
+      fetchJson<{ sessions: Session[] }>('/api/chat/sessions'),
+
+    createSession: (title?: string) =>
+      fetchJson<{ session: Session }>('/api/chat/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ title }),
+      }),
+
+    getSession: (id: string) =>
+      fetchJson<{ session: Session }>(`/api/chat/sessions/${id}`),
+
+    getMessages: (sessionId: string) =>
+      fetchJson<{ messages: Message[] }>(`/api/chat/sessions/${sessionId}/messages`),
+
+    sendMessage: (sessionId: string, content: string) =>
+      fetchJson<{ userMessage: Message; assistantMessage: Message }>(
+        `/api/chat/sessions/${sessionId}/messages`,
+        { method: 'POST', body: JSON.stringify({ content }) }
+      ),
+
+    updateSession: (id: string, title: string) =>
+      fetchJson<{ ok: boolean }>(`/api/chat/sessions/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title }),
+      }),
+
+    deleteSession: (id: string) =>
+      fetchJson<{ ok: boolean }>(`/api/chat/sessions/${id}`, { method: 'DELETE' }),
+  },
+
+  images: {
+    generate: (data: GenerateImageRequest) =>
+      fetchJson<{ image: GeneratedImage }>('/api/images/generate', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+
+    getMyImages: (limit = 50, offset = 0) =>
+      fetchJson<{ images: GeneratedImage[] }>(
+        `/api/images/my-images?limit=${limit}&offset=${offset}`
+      ),
+
+    getSessionImages: (sessionId: string) =>
+      fetchJson<{ images: GeneratedImage[] }>(`/api/images/session/${sessionId}`),
+
+    getModels: () =>
+      fetchJson<{ models: ImageModelInfo[] }>('/api/images/models'),
+  },
+};
+
+export interface User {
+  id: string;
+  email: string;
+  name?: string;
+  created_at?: number;
+}
+
+export interface Session {
+  id: string;
+  user_id: string;
+  title: string;
+  claude_session_id?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Message {
+  id: string;
+  session_id: string;
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  metadata?: string;
+  created_at: number;
+}
+
+export interface GenerateImageRequest {
+  prompt: string;
+  model?: string; // Support both RunComfy and Pollinations models
+  width?: number;
+  height?: number;
+  sessionId?: string;
+  provider?: 'auto' | 'runcomfy' | 'pollinations' | 'huggingface';
+}
+
+export interface GeneratedImage {
+  id: string;
+  user_id: string;
+  session_id?: string;
+  prompt: string;
+  model: string;
+  url: string;
+  width: number;
+  height: number;
+  created_at: number;
+  modelInfo?: ImageModelInfo;
+}
+
+export interface ImageModelInfo {
+  id: string;
+  modelId: string;
+  name: string;
+  description: string;
+  speed: 'fast' | 'medium' | 'slow';
+  quality: 'good' | 'great' | 'excellent';
+  provider?: 'runcomfy' | 'pollinations' | 'huggingface';
+  type?: 'text-to-image' | 'image-to-image';
+}

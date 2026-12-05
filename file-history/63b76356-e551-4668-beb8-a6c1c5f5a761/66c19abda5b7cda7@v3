@@ -1,0 +1,42 @@
+#!/bin/bash
+set -e
+
+echo "[Entrypoint] Starting as $(whoami) (UID: $(id -u))"
+
+# Configurar DNS como root
+echo 'nameserver 8.8.8.8' > /etc/resolv.conf
+echo 'nameserver 1.1.1.1' >> /etc/resolv.conf
+
+# Crear directorios y fixear permisos para usuario node (UID 1000)
+mkdir -p /app/data /app/public/images /home/node/.free-claude-code /home/node/.claude
+chown -R node:node /app/data /app/public /home/node
+
+# Iniciar fcc-server en background ANTES de la app Node
+# Usa NVIDIA_NIM_API_KEY del entorno en puerto 3001 (Node.js app usa 3000)
+if [ -n "$NVIDIA_NIM_API_KEY" ]; then
+    echo "[Entrypoint] Iniciando fcc-server en puerto 3001..."
+    # Ejecutar como node user
+    gosu node bash -c "
+        NVIDIA_NIM_API_KEY='$NVIDIA_NIM_API_KEY' PORT=3001 \
+        python3 -c '
+from free_claude_code.cli.entrypoints import serve
+import sys
+sys.argv = [\"fcc-server\"]
+serve()
+        ' 2>&1 | sed 's/^/[fcc-server] /' &
+    "
+    # Esperar a que fcc-server esté listo
+    sleep 3
+    echo "[Entrypoint] fcc-server iniciado"
+else
+    echo "[Entrypoint] WARNING: NVIDIA_NIM_API_KEY no configurado, fcc-server no iniciará"
+fi
+
+# Configurar variables de entorno para el proxy (fcc-claude / claude CLI)
+export ANTHROPIC_BASE_URL=http://127.0.0.1:3001
+export ANTHROPIC_AUTH_TOKEN=freecc
+
+echo "[Entrypoint] DNS configured, dropping to node user"
+echo "[Entrypoint] Executing: gosu node \$@"
+# Ejecutar como usuario node
+exec gosu node "$@"

@@ -1,0 +1,193 @@
+# Product Scope — NetShield MVP
+
+**Version:** 1.0  
+**Date:** 2026-11-25  
+**Status:** Active  
+**Derived from:** THREAT_MODEL.md, ADR/003-zero-trust-architecture.md
+
+---
+
+## 1. Perfil de Cliente MVP
+
+### Primary Target: PYME (50-500 endpoints)
+
+| Característica | Especificación |
+|----------------|----------------|
+| **Tamaño** | 50-500 endpoints gestionados |
+| **Red** | 1-5 sitios, redes administradas (VLANs, NAC básico) |
+| **Equipo IT** | 2-10 personas (sysadmin + secops part-time) |
+| **Madurez Sec** | Básica-mediana (SIEM/EDR existente o en evaluación) |
+| **Compliance** | ISO 27001, SOC2, GDPR, PCI-DSS (segmentación) |
+| **Budget** | $10k-50k/año (tooling), abierto a open-core + enterprise |
+
+### Secondary Targets (Post-MVP)
+- **Enterprise** (>500 endpoints, multi-cloud, SOC 24/7)
+- **MSP/MSSP** (multi-tenant, white-label, revenue share)
+- **Gov/Defense** (FIPS, Common Criteria, air-gapped)
+
+### Excluidos MVP
+- Consumidores / SOHO (<50 endpoints)
+- OT/ICS/SCADA puro (requiere parsers especializados)
+- Air-gapped sin conectividad a controller cloud
+- MSP multi-tenant completo (roadmap v1.5)
+
+---
+
+## 2. Activos a Proteger (Inventario)
+
+| Categoría | Activos | Prioridad MVP | Sensores NetShield |
+|-----------|---------|---------------|-------------------|
+| **Red** | Tráfico Norte-Sur (Internet↔LAN), Este-Oeste (VLAN↔VLAN), DNS, DHCP, NTP | **Crítica** | Engine (AF_XDP/eBPF), WiFi Module |
+| **Endpoints** | Workstations, laptops, servidores (Linux/Win/macOS) | **Crítica** | Endpoint Agent (eBPF), Local Hardening |
+| **Identidad** | Active Directory / Entra ID, credenciales, tokens, Kerberos | **Alta** | Agent (LSASS monitor, canaries), Enricher |
+| **Datos en Tránsito** | Metadata TLS (SNI, JA3, cert), HTTP/DNS cleartext, APIs internas | **Alta** | Engine (TLS visibility), Agent (process network) |
+| **WiFi** | Espectro 2.4/5/6 GHz, clientes, APs, handshakes (PMKID) | **Media** | WiFi Module (monitor mode) |
+| **Infraestructura** | Routers, switches, firewalls, APs, controllers | **Media** | Engine (SNMP/NetFlow), Agent (si Linux-based) |
+
+### Activos FUERA de Scope MVP
+- Contenido payload TLS 1.3 (diseño privacy-by-design)
+- SaaS APIs (Office 365, Google Workspace, Salesforce) — requiere CASB
+- OT/ICS protocols (Modbus, DNP3, OPC-UA, PROFINET)
+- Bluetooth/BLE, Zigbee, Thread, Matter
+- Physical security (badge readers, cameras, environmental)
+
+---
+
+## 3. Adversarios: In Scope vs Out of Scope
+
+### In Scope (MVP)
+
+| Adversario | Perfil | TTPs Prioritarias (MITRE ATT&CK v16) | Justificación |
+|------------|--------|--------------------------------------|---------------|
+| **Script Kiddie** | Oportunista, herramientas públicas, sin OPSEC | T1046 (Network Scan), T1059.001 (PowerShell), T1059.003 (Bash), T1499 (DoS) | Ruido de fondo constante, detectable con signatures + anomaly |
+| **Criminal Organizado** | Ransomware, credential theft, C2 frameworks (Cobalt Strike, Sliver) | T1021 (Remote Services), T1003 (OS Credential Dumping), T1567 (Exfiltration), T1486 (Data Encrypted) | Alto impacto negocio, detectable con lateral movement + canaries |
+| **APT Básico** | Living-off-the-land, exploits conocidos (1-2 años), persistencia | T1055 (Process Injection), T1068 (Exploitation for Priv Esc), T1505.003 (Web Shell), T1071 (Application Layer Protocol) | Requiere detection engineering, UEBA, threat intel enrichment |
+
+### Out of Scope (MVP) — Con Justificación
+
+| Adversario | Justificación | Roadmap |
+|------------|---------------|---------|
+| **APT Avanzado / Nation-State** | 0-days kernel/eBPF, supply chain compiler, firmware/UEFI, hardware implants | Requiere: kernel hardening profundo, TPM attestation continua, hardware root of trust — v2+ |
+| **Insider Admin Malicioso** | Acceso legítimo a control plane, puede desactivar agentes, modificar políticas | Requiere: separation of duties, break-glass, audit inmutable, MFA phishing-resistant — v1.5 |
+| **Adversario con Acceso Físico** | DMA attacks, cold boot, hardware implants, console access | Fuera de scope software — physical security program |
+| **Quantum Adversary** | Criptoanálisis post-cuántico | Migración PQC cuando estándares maduren (NIST PQC) |
+
+---
+
+## 4. Requisitos de Privacidad por Diseño
+
+| Principio | Implementación MVP | Métrica / Validación |
+|-----------|-------------------|---------------------|
+| **Minimización** | Solo metadata: SNI, JA3, cert fields, DNS qname, HTTP host. **NUNCA** payload TLS, body HTTP, passwords, tokens | Schema validation en ingestion: reject si campos sensibles detectados |
+| **Retención** | Alertas: 90 días. Flows/NetFlow: 30 días. Raw packets (PCAP): 7 días (solo troubleshooting, opt-in). Probe requests WiFi: 24h | Automated TTL enforcement, audit log de purgas |
+| **Consentimiento** | Opt-in telemetría detallada (process args, command lines). Opt-out siempre disponible. Default: solo metadata red | Config flag `telemetry.detailed: false` por defecto |
+| **DSR (Data Subject Rights)** | API `/api/v1/privacy/export` y `/api/v1/privacy/delete` por subject ID (user/device). SLA 30 días | Automated workflow, audit trail inmutable |
+| **Residencia de Datos** | Deployment on-prem / edge-only option. Cloud-hybrid: tenant data en región elegida (EU, US, APAC). No cross-region replication sin consentimiento | Config `data.residency: eu-west-1`, validated en CI |
+| **Pseudonimización** | MAC hashing opcional (SHA-256 + salt rotativo diario). User IDs hasheados en logs. Correlation solo con clave controller | Salt rotation daily, key splitting controller↔agent |
+
+### Privacy Impact Assessment (PIA) — Resumen MVP
+
+| Riesgo | Likelihood | Impact | Mitigación | Residual |
+|--------|------------|--------|------------|----------|
+| Fuga credenciales en command line | Media | Alto | Redacción automática patterns (password=, token=, key=), opt-in detailed telemetry | Baja |
+| Tracking individuo via WiFi probes | Alta | Media | MAC randomization detection, hashing, retención 24h, no PII en probes | Baja |
+| Acceso admin a datos sensibles | Media | Alto | RBAC granular, MFA, audit inmutable, break-glass, data redaction por rol | Media |
+| Threat intel feed poisoning con PII | Baja | Media | Provenance tracking, schema validation, source scoring, quarantine automático | Baja |
+
+---
+
+## 5. Matriz de Visibilidad: Qué Ve vs No Ve Cada Sensor
+
+| Sensor | Qué VE (In Scope) | Qué NO VE (Blind Spots) | Limitaciones Conocidas |
+|--------|-------------------|-------------------------|------------------------|
+| **Engine (AF_XDP/eBPF)** | All L2-L4: Ethernet, IP, TCP, UDP, ICMP. L7 parsers: DNS, HTTP, TLS (SNI, JA3, cert), DHCP, ARP, NDP, mDNS. Flow records (5-tuple + bytes/pkts + timestamps) | Payload TLS 1.3 (cifrado). Payload HTTP/2+ cifrado. Contenido DNS over HTTPS/TLS. Tráfico encriptado no estándar (VPN, Tor, QUIC) | Requiere NIC compatible AF_XDP / XDP. Kernel >= 5.10. Root/CAP_SYS_ADMIN. Performance: >10Gbps line rate |
+| **Endpoint Agent (eBPF)** | Syscalls: execve, open, connect, sendmsg, ptrace, memfd_create. Process tree, args (opt-in), env (redacted). Network per-process (socket ↔ PID). File ops (canary access). LSASS/credential access. DLL injection (ld_preload, CreateRemoteThread) | Kernel-level rootkits (pre-agent load). Hypervisor/VM escape. Firmware/UEFI compromise. Encrypted memory (SGX/SEV). User-mode only malware (no syscalls) | Linux: kernel >= 5.10, BTF. Windows: eBPF for Windows (preview). macOS: limitado (no eBPF nativo, usa EndpointSecurity framework). Overhead <3% CPU |
+| **WiFi Module (Monitor)** | 802.11 management/control/data frames. Beacons, probes, auth, assoc, deauth, EAPOL (PMKID). Channel info, signal strength, rates. Client fingerprinting (OUI, seq nums, capabilities) | Handshakes completos (4-way) por defecto (privacy). Contenido data frames cifrados (WPA2/3). Tráfico 60 GHz (802.11ad/ay). Bluetooth/BLE | Requiere driver compatible monitor mode + injection (mt76, ath9k/10k/11k, iwlwifi, rtl88xx). Regulatory domain compliance (ETSI/FCC/IC). DFS/TPC support variable |
+| **Local Hardening (eBPF)** | ARP/NDP spoofing (gratuitous, reply mismatches). DHCP rogue server (OFFER/ACK no autorizados). mDNS poisoning. SMB/NetBIOS enumeration, admin share access. Kerberos AS-REQ/AS-REP anomalies. Canary token access (file, cred, port, honey-service) | Encrypted SMB3 signing traffic (metadata only). Kerberos AES encrypted payloads. Lateral movement via legit admin tools (PSExec, WMI, WinRM) sin anomalies | XDP para ARP/NDP (early drop). TC para DHCP. kprobe/uprobe para syscalls. Windows: WinPcap/Npcap + ETW. macOS: Network Extension + EndpointSecurity |
+
+### Resumen Puntos Ciegos Críticos (Acceptados MVP)
+
+1. **TLS 1.3 Payload** — Por diseño (privacy). Mitigación: JA3/SNI/anomaly detection en handshakes
+2. **Kernel Rootkits Pre-Agent** — Mitigación: Secure Boot + Measured Boot + TPM attestation en enrollment
+3. **Encrypted Lateral Movement (SMB3 Signing, Kerberos AES)** — Mitigación: Behavioral baselining, canaries, privilege use anomalies
+4. **WiFi 6E/7 (6 GHz)** — Driver support inmaduro. Roadmap v1.1
+5. **macOS eBPF nativo** — Usa EndpointSecurity framework. Feature parity ~80% Linux. Roadmap v1.2
+
+---
+
+## 6. Criterios de Salida MVP (Exit Criteria)
+
+| # | Criterio | Definición de Hecho | Validación |
+|---|----------|---------------------|------------|
+| **1** | **1 Sensor Tipo Operativo** | Engine (AF_XDP) capturando + parseando + detectando en lab y 1 sitio piloto | PCAP replay: 10Gbps sustained, 0 packet loss, <1% CPU overhead |
+| **2** | **5 Detecciones Prioritarias Validadas** | Cada una con: regla Sigma/DSL, test unitario, PCAP de prueba, métrica FP/FN en lab | 1. ARP Spoofing (T1557.001)<br>2. DNS Tunneling (T1071.004)<br>3. Lateral Movement SMB (T1021.002)<br>4. WiFi Evil Twin (T1203)<br>5. Credential Access LSASS (T1003.001) |
+| **3** | **Deploy/Actualización Segura** | Agent enrollment mTLS + TPM attestation. OTA updates firmados (cosign). Rollback automático en health check fail | Red-team exercise: intentar enroll rogue agent → bloqueado. Update corrupto → rollback <5min |
+| **4** | **Control Plane Mínimo** | Controller HA (2+ nodos), RBAC 3 roles, MFA admin, audit log inmutable, config versionado | Chaos test: kill leader → failover <30s. Config drift detectado <1min |
+| **5** | **Dashboard Funcional** | Topología real-time, alert timeline con MITRE tags, threat hunt básico, export STIX | UX test: analyst completa hunt en <10min. Accessibility WCAG 2.1 AA |
+| **6** | **Privacidad Validada** | PIA completado, DSR API funcionando, retención automática, MAC hashing opcional | Audit externo: 0 hallazgos críticos/altos. GDPR Art. 25 compliance evidence |
+| **7** | **Documentación Mínima** | Quickstart Docker (5 min), OpenWrt (opkg), binary. API OpenAPI 3.1. Rule writing guide | External reviewer: deploy from docs only en <30min sin ayuda |
+
+### Métricas de Calidad (Quality Gates)
+
+| Métrica | Target MVP | Medición |
+|---------|------------|----------|
+| **False Positive Rate** | <0.1% por tipo de alerta | Weekly measurement en pilot (denominador: alertas totales, periodo: 7d, validation set: labeled) |
+| **Packet Loss** | 0% a 10Gbps line rate | MoonGen / pktgen replay, commodity NIC (Intel X710/Ice Lake) |
+| **Detection Latency** | p50 <100ms, p95 <500ms, p99 <1s | Engine ingestion → alert emitted (excluye enrichment) |
+| **Agent CPU Overhead** | <3% idle, <10% under load | eBPF programs + telemetry export (OTel) |
+| **Agent Memory** | <100MB RSS | Incluyendo ring buffers, maps eBPF, cache rules |
+| **Controller API Latency** | p99 <200ms | gRPC/REST bajo carga (10k agents) |
+| **MTTR (Mean Time to Respond)** | <15min para playbook disruptivo aprobado | Alert → approval → action executed |
+
+---
+
+## 7. Dependencias y Riesgos Críticos
+
+| Riesgo | Probabilidad | Impacto | Mitigación MVP | Owner |
+|--------|--------------|---------|----------------|-------|
+| **eBPF Kernel Compatibility** | Alta | Alto | Matrix testing: kernel 5.10-6.12, distros (Ubuntu 20.04+, RHEL 9+, Debian 12+, Arch). BTF CO-RE. Fallback: kprobe/uprobe | Engine Team |
+| **WiFi Driver Fragmentation** | Alta | Medio | Hardware qualification list (HQL): 10+ NICs validadas. Driver version pinning. Regulatory domain tests (ETSI/FCC/IC) | WiFi Team |
+| **FP Rate Inaceptable** | Media | Alto | Baseliner + FP tuner desde día 1. Rule linting + unit tests obligatorios. Shadow mode (solo observación) por defecto | Detection Team |
+| **TLS Visibility Limitada** | Cierta | Medio | Documentación clara: qué se ve/no ve. JA3/SNI/anomaly como compensación. No prometer DPI | Product |
+| **Supply Chain Compromise** | Baja | Crítico | SLSA L2, SBOM CycloneDX, reproducible builds, cosign, pinned deps, Trivy/Grype en CI | Platform Team |
+| **Controller HA Complexity** | Media | Alto | Raft consensus (hashicorp/raft), simple leader election. Start with 3-node minimum. | Control Plane Team |
+
+---
+
+## 8. Próximos Pasos (Traceability)
+
+| Siguiente Work Item | Inputs desde Product Scope | Entregable Esperado |
+|---------------------|---------------------------|---------------------|
+| **strategy-architect** | Stack justification, deployment model, data story, control plane security, anti-tampering, degraded mode | ADR-001 (Stack), ADR-002 (Deployment), ADR-004 (Control Plane Security) |
+| **strategy-planning** | Fases MVP→v1→v2, validation lab, compatibility matrix, risk mitigations, testing plan, SLA | IMPLEMENTATION_PLAN.md, TEST_PLAN.md, RISK_REGISTER.md |
+| **strategy-spec** | User stories medibles, NFRs con condiciones, FPR methodology, metrics, API contracts, threat intel schema | SPEC.md (funcional + no-funcional) |
+
+---
+
+## Anexos
+
+### A. Glosario de Términos
+
+| Término | Definición |
+|---------|------------|
+| **AF_XDP** | AF_XDP (XDP sockets) — high-performance packet processing en userspace, zero-copy |
+| **CO-RE** | Compile Once, Run Everywhere — eBPF portability via BTF (BPF Type Format) |
+| **DSR** | Data Subject Request — derechos RGPD (acceso, rectificación, supresión, portabilidad) |
+| **eBPF** | extended Berkeley Packet Filter — kernel virtual machine para programas sandboxed |
+| **FPR** | False Positive Rate — tasa de falsos positivos |
+| **JA3** | TLS fingerprinting method (Client Hello) |
+| **mTLS** | Mutual TLS — autenticación bidireccional con certificados |
+| **NDP** | Neighbor Discovery Protocol — IPv6 equivalent de ARP |
+| **PMKID** | Pairwise Master Key Identifier — WPA2/3 roaming cache, exploitable sin handshake completo |
+| **SPIFFE/SPIRE** | Secure Production Identity Framework For Everyone / SPIFFE Runtime Environment |
+| **STIX/TAXII** | Structured Threat Information Expression / Trusted Automated eXchange of Indicator Information |
+| **XDP** | eXpress Data Path — eBPF program type que corre en driver NIC (pre-stack) |
+
+### B. Referencias
+
+- THREAT_MODEL.md — Threat modeling completo (STRIDE/PASTA/Zero Trust)
+- ADR/003-zero-trust-architecture.md — Arquitectura Zero Trust (NIST SP 800-207)
+- MITRE ATT&CK v16 Enterprise Matrix
+- NIST SP 800-207: Zero Trust Architecture
+- GDPR Art. 25 (Data Protection by Design and by Default)
+- ISO 27001:2022 Annex A controls

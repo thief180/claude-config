@@ -1,0 +1,201 @@
+//! Telemetry integration for detection engine
+
+use anyhow::Result;
+use netsword_telemetry::{TelemetryModule, types::TelemetryConfig};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Detection telemetry wrapper
+#[derive(Clone)]
+pub struct DetectionTelemetry {
+    module: Option<Arc<TelemetryModule>>,
+    last_export: Instant,
+    export_interval: Duration,
+}
+
+impl DetectionTelemetry {
+    /// Create new detection telemetry (returns None if telemetry not configured)
+    pub async fn new(config: &TelemetryConfig) -> Result<Option<Self>> {
+        if !config.metrics.enabled {
+            return Ok(None);
+        }
+
+        let module = Arc::new(TelemetryModule::new(config.clone()).await?);
+        Ok(Some(Self {
+            module: Some(module),
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(config.metrics.interval_seconds),
+        }))
+    }
+
+    /// Create disabled telemetry (no-op)
+    pub fn disabled() -> Self {
+        Self {
+            module: None,
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(60),
+        }
+    }
+
+    /// Record Sigma rule match
+    pub fn record_sigma_match(&self, rule_id: &str, severity: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.sigma.matches",
+                1.0,
+                vec![
+                    ("rule_id".into(), rule_id.to_string()),
+                    ("severity".into(), severity.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record DSL rule match
+    pub fn record_dsl_match(&self, rule_id: &str, severity: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.dsl.matches",
+                1.0,
+                vec![
+                    ("rule_id".into(), rule_id.to_string()),
+                    ("severity".into(), severity.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record WASM plugin match
+    pub fn record_wasm_match(&self, plugin_name: &str, severity: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.wasm.matches",
+                1.0,
+                vec![
+                    ("plugin".into(), plugin_name.to_string()),
+                    ("severity".into(), severity.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record detection latency
+    pub fn record_latency(&self, latency_us: f64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.latency.microseconds",
+                latency_us,
+                vec![],
+            );
+        }
+    }
+
+    /// Record rule reload
+    pub fn record_rule_reload(&self, rule_type: &str, count: usize, duration_ms: u64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.rules.reload",
+                1.0,
+                vec![
+                    ("rule_type".into(), rule_type.to_string()),
+                    ("count".into(), count.to_string()),
+                ],
+            );
+            module.record_metric(
+                "detection.rules.reload.duration_ms",
+                duration_ms as f64,
+                vec![
+                    ("rule_type".into(), rule_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record rule load failure
+    pub fn record_rule_load_error(&self, rule_type: &str, error: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.rules.load_errors",
+                1.0,
+                vec![
+                    ("rule_type".into(), rule_type.to_string()),
+                    ("error".into(), error.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record rate limited events
+    pub fn record_rate_limited(&self, count: u64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.rate_limited",
+                count as f64,
+                vec![],
+            );
+        }
+    }
+
+    /// Record events processed
+    pub fn record_events_processed(&self, count: u64, alerts_generated: u64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.events.processed",
+                count as f64,
+                vec![],
+            );
+            module.record_metric(
+                "detection.alerts.generated",
+                alerts_generated as f64,
+                vec![],
+            );
+        }
+    }
+
+    /// Record false positive feedback
+    pub fn record_false_positive(&self, rule_id: &str, rule_type: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.false_positives",
+                1.0,
+                vec![
+                    ("rule_id".into(), rule_id.to_string()),
+                    ("rule_type".into(), rule_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record true positive feedback
+    pub fn record_true_positive(&self, rule_id: &str, rule_type: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.true_positives",
+                1.0,
+                vec![
+                    ("rule_id".into(), rule_id.to_string()),
+                    ("rule_type".into(), rule_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record detection error
+    pub fn record_error(&self, component: &str, error_type: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "detection.errors",
+                1.0,
+                vec![
+                    ("component".into(), component.to_string()),
+                    ("error_type".into(), error_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Check if telemetry is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.module.is_some()
+    }
+}

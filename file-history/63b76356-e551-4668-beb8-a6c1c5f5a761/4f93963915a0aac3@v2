@@ -1,0 +1,5 @@
+import { initSchema } from '../db.js';
+
+console.log('Inicializando base de datos...');
+initSchema();
+console.log('✅ Base de datos inicializada correctamente');

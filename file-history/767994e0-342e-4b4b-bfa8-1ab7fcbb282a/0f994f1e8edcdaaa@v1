@@ -1,0 +1,215 @@
+export const meta = {
+  name: 'lol-coach-project-bootstrap',
+  description: 'Crear estructura completa de proyecto LoL Coach adaptada del plan Red Team',
+  phases: [
+    { title: 'Analyze', detail: 'Analizar estructura base y mapear a dominio LoL' },
+    { title: 'Design', detail: 'Diseñar estructura de carpetas, agentes, hooks, schemas para LoL' },
+    { title: 'Generate', detail: 'Generar todos los archivos del proyecto' },
+    { title: 'Validate', detail: 'Validar completitud y coherencia' }
+  ]
+}
+
+phase('Analyze')
+
+const analysis = await agent(`
+Analiza la estructura de Red Team/Pentesting proporcionada y crea un mapeo completo al dominio de League of Legends Coaching.
+
+El usuario quiere un sistema de coaching que cubra:
+- Skills/mecánicas de juego (last hitting, trading, wave management, vision, etc.)
+- Itemización completa (builds por campeón, situacionales, mythic/runes)
+- Macro play (rotaciones, objetivos, shotcalling)
+- Análisis de replays/VODs
+- Preparación para ranked/clash/torneos
+- Mental game, tilt management
+- Draft/pick-ban strategy
+- Matchup knowledge
+- Jungle tracking, timer management
+
+Mapea cada sección del plan original (§1-13) al equivalente en LoL Coaching:
+
+1. Estructura de repositorio → Estructura proyecto LoL Coach
+2. CLAUDE.md → Contrato de ingeniería para coaching
+3. settings.json → Hooks para validación (ej. no spoilers, solo champions en scope)
+4. Hooks críticos → Validaciones automáticas (build validity, patch version, scope champions)
+5. Subagentes → Coaches especializados (Early Game, Macro, Itemization, Mental, Draft, VOD Review)
+6. scope.txt → Lista de campeones, roles, elos, parches permitidos
+7. Fases metodológicas → Fases de coaching (Assessment, Fundamentals, Advanced, Peak Performance)
+8. Reporting schema → Schema de hallazgos/feedback de coaching
+9. Infraestructura → Herramientas (LCU API, Porofessor, OP.GG, replays)
+10. Quick-start → Checklist inicio sesión coaching
+11. Runbook → Procedimientos de sesión, emergencias (tilt, disconnect)
+12. Matriz mejora → Comparativa coaching básico vs. sistema estructurado
+13. Bootstrap → Pasos inmediatos
+
+Entrega un JSON con el mapeo completo y decisiones de diseño.
+`, {
+  label: 'domain-mapper',
+  phase: 'Analyze',
+  schema: {
+    type: 'object',
+    properties: {
+      repository_structure: { type: 'object' },
+      claude_md_sections: { type: 'array', items: { type: 'string' } },
+      hooks_design: { type: 'array', items: { type: 'object' } },
+      subagents: { type: 'array', items: { type: 'object' } },
+      scope_format: { type: 'object' },
+      phases: { type: 'array', items: { type: 'object' } },
+      finding_schema: { type: 'object' },
+      infrastructure: { type: 'object' },
+      quickstart: { type: 'array', items: { type: 'string' } },
+      runbook_sections: { type: 'array', items: { type: 'string' } },
+      improvement_matrix: { type: 'array', items: { type: 'object' } },
+      bootstrap_steps: { type: 'array', items: { type: 'string' } }
+    },
+    required: ['repository_structure', 'claude_md_sections', 'hooks_design', 'subagents', 'scope_format', 'phases', 'finding_schema', 'infrastructure', 'quickstart', 'runbook_sections', 'improvement_matrix', 'bootstrap_steps']
+  }
+})
+
+phase('Design')
+
+const design = await agent(`
+Basado en el análisis, diseña la implementación completa y detallada de TODOS los archivos del proyecto LoL Coach.
+
+Genera el contenido EXACTO para cada archivo. Incluye:
+
+1. **Estructura de carpetas completa** (árbol de directorios)
+2. **`.claude/CLAUDE.md`** - Contrato completo con:
+   - Stack: Python/TypeScript, SQLite para findings, LCU API, Replay parsing
+   - REGLAS CRÍTICAS: Solo champions en scope, patch actual, no spoilers pro play sin permiso
+   - Estándares código: Ruff + MyPy + Pytest, JSONL output
+   - Flujo diario: /clear, fase en ENV, commit por sesión
+3. **`.claude/settings.json`** - Hooks completos:
+   - validate_scope.py: valida champion/role/patch en scope.txt
+   - validate_patch.py: bloquea builds de parches viejos
+   - validate_spoilers.py: detecta info pro play no pública
+   - log_session.py: JSONL con timestamp, coach, fase, technique, champion, elo
+   - validate_opsec_output.py: defanga summoner names, IPs, account IDs
+4. **4 Hooks Python** - Código completo y funcional
+5. **6 Subagentes especializados** (Markdown con frontmatter):
+   - early-game-coach: Laning, trading, wave mgmt, level powerspikes
+   - macro-coach: Rotaciones, objetivos, vision, shotcalling, side laning
+   - itemization-coach: Builds óptimos, situacionales, mythic/runes, gold efficiency
+   - mental-coach: Tilt management, focus, review mindset, pressure handling
+   - draft-coach: Pick/ban, counterpicks, flex picks, comfort picks
+   - vod-review-coach: Análisis replays, mistake categorization, actionable feedback
+6. **scope/scope.txt** - Formato estricto con champions, roles, elos, patches, exclusiones
+7. **docs/** - architecture.md, methodology.md, threat_model.md (matchup threats), runbook.md
+8. **schemas/finding.json** - JSON Schema para feedback/coaching points con:
+   - id, title, category (mechanics/macro/itemization/mental/draft), severity
+   - champion, role, patch, elo_range
+   - description, reproduction (situación en game), evidence_refs (timestamp replay)
+   - impact (lp_gain, winrate_delta), remediation (drill, concept, build_change)
+   - framework_refs (ej. "WAVE_MGMT_01", "VISION_03")
+9. **infrastructure/** - Dockerfiles para LCU proxy, replay parser, tool configs
+10. **tools/** - Scripts: parse_replay.py, fetch_opgg.py, build_optimizer.py, matchup_db.py
+11. **reports/templates/** - session_summary.md, progress_report.md, peak_performance_plan.md
+12. **Quick-start checklist** y **Runbook** completo
+
+Entrega TODO como un objeto JSON masivo con cada archivo como clave -> contenido.
+`, {
+  label: 'designer',
+  phase: 'Design',
+  schema: {
+    type: 'object',
+    properties: {
+      directory_tree: { type: 'string' },
+      claude_md: { type: 'string' },
+      settings_json: { type: 'string' },
+      hooks: { type: 'object' },
+      subagents: { type: 'object' },
+      scope_txt: { type: 'string' },
+      docs: { type: 'object' },
+      finding_schema: { type: 'string' },
+      infrastructure: { type: 'object' },
+      tools: { type: 'object' },
+      report_templates: { type: 'object' },
+      quickstart: { type: 'string' },
+      runbook: { type: 'string' }
+    },
+    required: ['directory_tree', 'claude_md', 'settings_json', 'hooks', 'subagents', 'scope_txt', 'docs', 'finding_schema', 'infrastructure', 'tools', 'report_templates', 'quickstart', 'runbook']
+  }
+})
+
+phase('Generate')
+
+const generated = await agent(`
+Toma el diseño completo y escribe TODOS los archivos al filesystem en c:\\projects\\lol\\lol-coach/
+
+Crea la estructura completa de directorios y escribe cada archivo con su contenido exacto.
+
+Archivos a crear:
+1. Estructura de directorios completa
+2. .claude/CLAUDE.md
+3. .claude/settings.json
+4. .claude/hooks/validate_scope.py
+5. .claude/hooks/validate_patch.py
+6. .claude/hooks/validate_spoilers.py
+7. .claude/hooks/log_session.py
+8. .claude/hooks/validate_opsec_output.py
+9. .claude/agents/early-game-coach.md
+10. .claude/agents/macro-coach.md
+11. .claude/agents/itemization-coach.md
+12. .claude/agents/mental-coach.md
+13. .claude/agents/draft-coach.md
+14. .claude/agents/vod-review-coach.md
+15. scope/scope.txt
+16. docs/architecture.md
+17. docs/methodology.md
+18. docs/threat_model.md
+19. docs/runbook.md
+20. schemas/finding.json
+21. infrastructure/docker/lcu-proxy/Dockerfile
+22. infrastructure/docker/replay-parser/Dockerfile
+23. infrastructure/configs/lcu-proxy.yaml
+24. tools/scripts/parse_replay.py
+25. tools/scripts/fetch_opgg.py
+26. tools/scripts/build_optimizer.py
+27. tools/scripts/matchup_db.py
+28. tools/wordlists/champions.txt
+29. tools/wordlists/items.txt
+30. tools/wordlists/runes.txt
+31. reports/templates/session_summary.md
+32. reports/templates/progress_report.md
+33. reports/templates/peak_performance_plan.md
+34. baseline/sample_session.jsonl
+35. README.md
+
+Usa Write tool para cada archivo. Confirma cada escritura.
+`, {
+  label: 'generator',
+  phase: 'Generate'
+})
+
+phase('Validate')
+
+const validation = await agent(`
+Valida que el proyecto generado esté completo y coherente:
+
+1. Verifica que todos los 35+ archivos existan
+2. Verifica que CLAUDE.md referencie correctamente hooks y agentes
+3. Verifica que settings.json apunte a hooks existentes
+4. Verifica que scope.txt tenga formato válido (champions, roles, patches, exclusiones)
+5. Verifica que finding.json sea JSON Schema válido
+6. Verifica que cada subagente tenga frontmatter válido y referencie herramientas reales
+7. Verifica que hooks tengan lógica coherente (validate_scope bloquea out-of-scope)
+8. Verifica que runbook tenga contactos, emergencias, playbooks
+9. Verifica que quickstart sea accionable
+
+Reporta: archivos faltantes, inconsistencias, errores de referencia.
+`, {
+  label: 'validator',
+  phase: 'Validate',
+  schema: {
+    type: 'object',
+    properties: {
+      complete: { type: 'boolean' },
+      missing_files: { type: 'array', items: { type: 'string' } },
+      inconsistencies: { type: 'array', items: { type: 'string' } },
+      reference_errors: { type: 'array', items: { type: 'string' } },
+      summary: { type: 'string' }
+    },
+    required: ['complete', 'missing_files', 'inconsistencies', 'reference_errors', 'summary']
+  }
+})
+
+return { analysis, design, generated, validation }

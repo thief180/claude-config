@@ -1,0 +1,120 @@
+#!/bin/bash
+# Test rate limit empirically for fcc-claude / Nemotron free tier
+# Run from C:/projects/netshield
+
+set -euo pipefail
+
+echo "========================================="
+echo "Rate Limit Probe for fcc-claude (Nemotron)"
+echo "========================================="
+echo ""
+
+# Function to make a single test call
+test_call() {
+    local start=$(date +%s%3N)  # milliseconds
+    local output
+    output=$(fcc-claude --print "ping" 2>&1)
+    local exit_code=$?
+    local end=$(date +%s%3N)
+    local duration_ms=$((end - start))
+    local duration_sec=$(echo "scale=3; $duration_ms / 1000" | awk '{print $1}')
+
+    if echo "$output" | grep -q "429"; then
+        echo "429,$duration_ms,$output"
+    elif [ $exit_code -eq 0 ]; then
+        echo "OK,$duration_ms,$output"
+    else
+        echo "ERR,$duration_ms,$output"
+    fi
+}
+
+# Test at different rates (using integer seconds for sleep)
+test_rate() {
+    local rpm=$1
+    local count=$2
+    local interval=$((60 / rpm))  # integer seconds
+
+    if [ $interval -lt 1 ]; then
+        interval=1
+    fi
+
+    echo ""
+    echo "--- Testing $rpm RPM (${interval}s interval) for $count calls ---"
+
+    local success=0
+    local rate_limited=0
+    local errors=0
+    local total_ms=0
+
+    for i in $(seq 1 $count); do
+        echo -n "Call $i: "
+        result=$(test_call)
+        status=$(echo "$result" | cut -d',' -f1)
+        dur_ms=$(echo "$result" | cut -d',' -f2)
+        total_ms=$((total_ms + dur_ms))
+
+        case $status in
+            OK)
+                echo "OK (${dur_ms}ms)"
+                ((success++))
+                ;;
+            429)
+                echo "429 RATE LIMITED (${dur_ms}ms)"
+                ((rate_limited++))
+                ;;
+            *)
+                echo "ERROR (${dur_ms}ms)"
+                ((errors++))
+                ;;
+        esac
+
+        if [ $i -lt $count ]; then
+            sleep $interval
+        fi
+    done
+
+    local total_sec=$((total_ms / 1000))
+    local actual_rpm=0
+    if [ $total_sec -gt 0 ]; then
+        actual_rpm=$((count * 60 / total_sec))
+    fi
+    local avg_ms=$((total_ms / count))
+
+    echo "Results: OK=$success, 429=$rate_limited, ERR=$errors, Actual RPM=$actual_rpm, Avg latency=${avg_ms}ms"
+    echo "$rpm,$success,$rate_limited,$errors,$actual_rpm"
+}
+
+# Main test sequence
+echo "Starting rate limit discovery..."
+echo "Will test: 1, 2, 3, 4, 5, 6, 8, 10, 12 RPM"
+echo ""
+
+results=()
+for rpm in 1 2 3 4 5 6 8 10 12; do
+    result=$(test_rate $rpm 10)
+    results+=("$result")
+
+    # Check if we hit rate limiting
+    rate_limited=$(echo "$result" | cut -d',' -f3)
+    if [ "$rate_limited" -gt 1 ]; then
+        echo ""
+        echo "WARNING: Significant rate limiting at $rpm RPM, stopping."
+        break
+    fi
+
+    echo "Waiting 10s before next test..."
+    sleep 10
+done
+
+echo ""
+echo "========================================="
+echo "SUMMARY"
+echo "========================================="
+printf "%-10s %-6s %-6s %-6s %-12s\n" "Target RPM" "OK" "429" "ERR" "Actual RPM"
+for r in "${results[@]}"; do
+    printf "%-10s %-6s %-6s %-6s %-12s\n" $(echo "$r" | tr ',' ' ')
+done
+
+echo ""
+echo "Recommendation: Use the highest RPM with 0-1 429s as your safe limit."
+echo "Add ~20% safety margin for production."

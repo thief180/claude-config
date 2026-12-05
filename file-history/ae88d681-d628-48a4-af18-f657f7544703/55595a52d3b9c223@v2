@@ -1,0 +1,64 @@
+{
+  "job_search": {
+    "results_container": "[data-job-id]",
+    "job_card": ".job-card-container, .jobs-search-results__list-item",
+    "title": ".job-card-list__title, .job-title, h3 a",
+    "company": ".job-card-container__company-name, .artdeco-entity-lockup__subtitle",
+    "location": ".job-card-container__metadata-item, .job-search-card__location",
+    "job_id_attr": "data-job-id",
+    "apply_button": "button:has-text('Easy Apply'), button:has-text('Aplicar fácilmente')",
+    "external_link": "a:has-text('Apply'), a:has-text('Aplicar')"
+  },
+  "job_detail": {
+    "description": ".jobs-description__content, .show-more-less-html__markup, #job-details",
+    "description_text": ".jobs-description__content *",
+    "skills": ".jobs-unified-top-card__job-insight, .job-criteria__text",
+    "seniority": ".jobs-unified-top-card__job-insight:has-text('Seniority')",
+    "employment_type": ".jobs-unified-top-card__job-insight:has-text('Employment')",
+    "posted_date": ".jobs-unified-top-card__posted-date, .posted-time-ago__text",
+    "applications_count": ".jobs-unified-top-card__applicant-count",
+    "company_name": ".jobs-unified-top-card__company-name a",
+    "company_link": ".jobs-unified-top-card__company-name a@href",
+    "location": ".jobs-unified-top-card__bullet, .jobs-unified-top-card__location"
+  },
+  "easy_apply": {
+    "modal": ".jobs-easy-apply-modal, [role='dialog']",
+    "next_button": "button:has-text('Next'), button:has-text('Siguiente'), button[aria-label='Continue to next step']",
+    "review_button": "button:has-text('Review'), button:has-text('Revisar')",
+    "submit_button": "button:has-text('Submit application'), button:has-text('Enviar solicitud')",
+    "file_input": "input[type='file']",
+    "resume_input": "input[name='resume'], input[accept*='pdf']",
+    "cover_letter_input": "textarea[name='coverLetter'], textarea[placeholder*='cover']",
+    "confirmation": ".jobs-easy-apply-confirmation, .artdeco-toast-item:has-text('Application sent')",
+    "application_id": "[data-application-id]"
+  },
+  "messages": {
+    "thread_list": ".msg-conversation-listitem",
+    "thread_item": ".msg-conversation-card",
+    "unread_indicator": ".msg-conversation-card__unread-count",
+    "sender_name": ".msg-conversation-card__participant-names",
+    "subject": ".msg-conversation-card__subject",
+    "preview": ".msg-conversation-card__message-snippet",
+    "timestamp": ".msg-conversation-card__timestamp",
+    "open_thread": ".msg-conversation-card__link"
+  },
+  "message_thread": {
+    "messages_container": ".msg-s-message-list",
+    "message": ".msg-s-message-list__event",
+    "sender": ".msg-s-message-group__name",
+    "content": ".msg-s-event-listitem__body",
+    "timestamp": ".msg-s-message-group__timestamp",
+    "composer": ".msg-form__contenteditable, .msg-form__textarea",
+    "send_button": "button[type='submit']:has-text('Send'), button:has-text('Enviar')"
+  },
+  "profile": {
+    "name": ".pv-top-card--list .text-heading-xlarge",
+    "headline": ".pv-top-card--list .text-body-medium",
+    "location": ".pv-top-card--list .text-body-small",
+    "connections": ".pv-top-card--list .t-bold",
+    "about": ".pv-shared-text-with-see-more .visually-hidden",
+    "experience_section": "#experience",
+    "education_section": "#education",
+    "skills_section": "#skills"
+  }
+}

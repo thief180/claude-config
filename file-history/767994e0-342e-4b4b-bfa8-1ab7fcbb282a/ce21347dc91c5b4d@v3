@@ -1,0 +1,222 @@
+﻿#!/usr/bin/env python3
+"""
+validate_scope.py - Champion/Role/Elo/Patch Scope Enforcement
+
+PreToolUse hook that validates all coaching targets against scope/scope.txt
+Exit codes: 0 = allowed, 2 = blocked (with stderr message)
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+SCOPE_FILE = Path(__file__).parent.parent.parent / "scope" / "scope.txt"
+
+
+class ScopeValidator:
+    def __init__(self) -> None:
+        self.champions: set[str] = set()
+        self.roles: set[str] = set()
+        self.elos: set[str] = set()
+        self.patches: set[str] = set()
+        self.exclusions: set[str] = set()
+        self.opt_in_required: set[str] = set()
+        self.current_patch: str = ""
+        self._load_scope()
+
+    def _load_scope(self) -> None:
+        if not SCOPE_FILE.exists():
+            sys.stderr.write(f"ERROR: Scope file not found: {SCOPE_FILE}\n")
+            sys.exit(2)
+
+        current_section = ""
+        with open(SCOPE_FILE) as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+
+                # Track section headers
+                if line.startswith("[") and line.endswith("]"):
+                    current_section = line[1:-1].lower()
+                    continue
+
+                # Champion:Role entries (in [champions] section)
+                if current_section == "champions" and ":" in line:
+                    champ_role = line.split("#")[0].strip()
+                    if champ_role:
+                        self.champions.add(champ_role.lower())
+                        parts = champ_role.split(":")
+                        expected_parts = 2
+                        if len(parts) == expected_parts:
+                            self.roles.add(parts[1].lower())
+
+                # Exclusions (in [exclusions] section)
+                elif current_section == "exclusions" and ":" in line:
+                    excl = line.split("#")[0].strip().lower()
+                    self.exclusions.add(excl)
+
+                # Roles (in [roles] section)
+                elif current_section == "roles":
+                    self.roles.add(line.lower())
+
+                # Elo range (in [elos] section)
+                elif current_section == "elos":
+                    self.elos.add(line.lower())
+
+                # Patches (in [patches] section)
+                elif current_section == "patches":
+                    self.patches.add(line)
+                    if not self.current_patch:
+                        self.current_patch = line
+
+                # Opt-in (in any section)
+                elif "opt_in_for" in line or "require_opt_in_for" in line:
+                    items = line.split(":")[1].strip().split(",")
+                    self.opt_in_required.update(i.strip().lower() for i in items)
+
+                # Legacy format support
+                elif line.startswith("current_patch:"):
+                    self.current_patch = line.split(":")[1].strip()
+                    self.patches.add(self.current_patch)
+                elif line.startswith("allowed_patches:"):
+                    patches = line.split(":")[1].strip().split(",")
+                    self.patches.update(p.strip() for p in patches)
+                elif line.startswith("!"):
+                    excl = line[1:].split("#")[0].strip().lower()
+                    self.exclusions.add(excl)
+
+    def validate_champion_role(self, champion: str, role: str) -> tuple[bool, str]:
+        """Check if champion:role is in scope and not excluded."""
+        key = f"{champion}:{role}".lower()
+
+        # Check exclusions first
+        for excl in self.exclusions:
+            if excl in key or key in excl:
+                return False, f"Champion {champion} ({role}) is excluded from scope"
+
+        # Check if in allowed champions
+        if self.champions and key not in self.champions:
+            # Try partial match (champion only)
+            champ_only = champion.lower()
+            if not any(champ_only in c for c in self.champions):
+                return False, f"Champion {champion} not in scope. Allowed: {', '.join(sorted(self.champions))}"
+
+        return True, "OK"
+
+    def validate_elo(self, elo: str) -> tuple[bool, str]:
+        """Check if elo is within configured range."""
+        if not self.elos:
+            return True, "OK"
+
+        elo_lower = elo.lower()
+        if elo_lower not in self.elos:
+            return False, f"Elo {elo} not in allowed range: {', '.join(sorted(self.elos))}"
+        return True, "OK"
+
+    def validate_patch(self, patch: str) -> tuple[bool, str]:
+        """Check if patch is allowed."""
+        if not self.patches:
+            return True, "OK"
+
+        if patch not in self.patches:
+            return False, f"Patch {patch} not allowed. Current: {self.current_patch}, Allowed: {', '.join(sorted(self.patches))}"
+        return True, "OK"
+
+    def check_opt_in(self, feature: str) -> tuple[bool, str]:
+        """Check if feature requires opt-in."""
+        if feature.lower() in self.opt_in_required:
+            return False, f"Feature '{feature}' requires explicit opt-in (not configured in scope)"
+        return True, "OK"
+
+
+def extract_targets_from_input(tool_input: dict[str, Any]) -> dict[str, Any]:
+    """Extract champion, role, elo, patch from various tool input formats."""
+    targets = {}
+
+    # Direct fields
+    for field in ["champion", "role", "elo", "patch", "feature"]:
+        if field in tool_input:
+            targets[field] = tool_input[field]
+
+    # From command string (Bash tool)
+    if "command" in tool_input:
+        cmd = tool_input["command"]
+        # Patterns like --champion Jinx --role ADC --elo Diamond --patch 14.23
+        for field in ["champion", "role", "elo", "patch"]:
+            match = re.search(rf"--{field}\s+(\S+)", cmd)
+            if match:
+                targets[field] = match.group(1)
+
+    # From subagent invocation
+    if "subagent" in tool_input:
+        subagent = tool_input["subagent"]
+        for field in ["champion", "role", "elo", "patch"]:
+            if field in subagent:
+                targets[field] = subagent[field]
+
+    return targets
+
+
+def main() -> None:
+    # Support --help flag for testing
+    if len(sys.argv) > 1 and sys.argv[1] in ["--help", "-h"]:
+        print("validate_scope.py - Scope Validation Hook")  # noqa: T201
+        print("Usage: echo '{\"champion\": \"Jinx\", \"role\": \"ADC\"}' | python validate_scope.py")  # noqa: T201
+        print("Validates: champion:role pairs, elo range, patch version, opt-in features")  # noqa: T201
+        print("Exit codes: 0 = allowed, 2 = blocked")  # noqa: T201
+        sys.exit(0)
+
+    try:
+        # Read tool input from stdin
+        input_data = json.load(sys.stdin)
+
+        # Extract targets
+        targets = extract_targets_from_input(input_data)
+
+        # If no relevant targets, allow
+        if not any(k in targets for k in ["champion", "role", "elo", "patch"]):
+            sys.exit(0)
+
+        validator = ScopeValidator()
+        errors = []
+
+        # Validate each target
+        if "champion" in targets and "role" in targets:
+            ok, msg = validator.validate_champion_role(targets["champion"], targets["role"])
+            if not ok:
+                errors.append(msg)
+
+        if "elo" in targets:
+            ok, msg = validator.validate_elo(targets["elo"])
+            if not ok:
+                errors.append(msg)
+
+        if "patch" in targets:
+            ok, msg = validator.validate_patch(targets["patch"])
+            if not ok:
+                errors.append(msg)
+
+        if "feature" in targets:
+            ok, msg = validator.check_opt_in(targets["feature"])
+            if not ok:
+                errors.append(msg)
+
+        if errors:
+            print("SCOPE VIOLATION:", "; ".join(errors), file=sys.stderr)  # noqa: T201
+            sys.exit(2)
+
+        sys.exit(0)
+
+    except json.JSONDecodeError:
+        # Not JSON input, allow
+        sys.exit(0)
+    except Exception as e:
+        print(f"Scope validation error: {e}", file=sys.stderr)  # noqa: T201
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

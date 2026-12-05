@@ -1,0 +1,410 @@
+//! DHCP parser
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+/// DHCP message types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum DhcpMessageType {
+    Discover = 1,
+    Offer = 2,
+    Request = 3,
+    Decline = 4,
+    Ack = 5,
+    Nak = 6,
+    Release = 7,
+    Inform = 8,
+    ForceRenew = 9,
+    LeaseQuery = 10,
+    LeaseQueryReply = 11,
+    LeaseQueryDone = 12,
+    ActiveLeaseQuery = 13,
+    LeaseQueryStatus = 14,
+    TLS = 15,
+}
+
+impl DhcpMessageType {
+    pub fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            1 => Some(Self::Discover),
+            2 => Some(Self::Offer),
+            3 => Some(Self::Request),
+            4 => Some(Self::Decline),
+            5 => Some(Self::Ack),
+            6 => Some(Self::Nak),
+            7 => Some(Self::Release),
+            8 => Some(Self::Inform),
+            9 => Some(Self::ForceRenew),
+            10 => Some(Self::LeaseQuery),
+            11 => Some(Self::LeaseQueryReply),
+            12 => Some(Self::LeaseQueryDone),
+            13 => Some(Self::ActiveLeaseQuery),
+            14 => Some(Self::LeaseQueryStatus),
+            15 => Some(Self::TLS),
+            _ => None,
+        }
+    }
+}
+
+/// DHCP options
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum DhcpOption {
+    SubnetMask = 1,
+    TimeOffset = 2,
+    Router = 3,
+    TimeServer = 4,
+    NameServer = 5,
+    DomainNameServer = 6,
+    LogServer = 7,
+    CookieServer = 8,
+    LprServer = 9,
+    ImpressServer = 10,
+    ResourceLocationServer = 11,
+    HostName = 12,
+    BootFileSize = 13,
+    MeritDumpFile = 14,
+    DomainName = 15,
+    SwapServer = 16,
+    RootPath = 17,
+    ExtensionsPath = 18,
+    IPForwarding = 19,
+    NonLocalSourceRouting = 20,
+    PolicyFilter = 21,
+    MaxDgramReassembly = 22,
+    DefaultIPTTL = 23,
+    PathMTUAgingTimeout = 24,
+    PathMTUPlateauTable = 25,
+    InterfaceMTU = 26,
+    AllSubnetsLocal = 27,
+    BroadcastAddress = 28,
+    PerformMaskDiscovery = 29,
+    MaskSupplier = 30,
+    PerformRouterDiscovery = 31,
+    RouterSolicitationAddress = 32,
+    StaticRoute = 33,
+    TrailerEncapsulation = 34,
+    ARPCacheTimeout = 35,
+    EthernetEncapsulation = 36,
+    TCPDefaultTTL = 37,
+    TCPKeepaliveInterval = 38,
+    TCPKeepaliveGarbage = 39,
+    NISDomain = 40,
+    NISServers = 41,
+    NTPServers = 42,
+    VendorSpecific = 43,
+    NetBIOSNameServer = 44,
+    NetBIOSDistServer = 45,
+    NetBIOSNodeType = 46,
+    NetBIOSScope = 47,
+    XFontServer = 48,
+    XDisplayManager = 49,
+    RequestedIP = 50,
+    IPAddressLeaseTime = 51,
+    OptionOverload = 52,
+    MessageType = 53,
+    ServerIdentifier = 54,
+    ParameterRequestList = 55,
+    Message = 56,
+    MaxMessageSize = 57,
+    RenewalTime = 58,
+    RebindingTime = 59,
+    VendorClassIdentifier = 60,
+    ClientIdentifier = 61,
+    TFTPServerName = 66,
+    BootfileName = 67,
+    MobileIPHomeAgent = 68,
+    SMTPServer = 69,
+    POP3Server = 70,
+    NNTPServer = 71,
+    DefaultWWWServer = 72,
+    DefaultFingerServer = 73,
+    DefaultIRCServer = 74,
+    StreetTalkServer = 75,
+    STDA Server = 76,
+    UserClass = 77,
+    FQDN = 81,
+    RelayAgentInformation = 82,
+    ClientSystemArchitecture = 93,
+    ClientNetworkInterfaceIdentifier = 94,
+    ClientLastTransactionTime = 95,
+    AssociatedIP = 96,
+    PXEClientNetworkInterface = 97,
+    Authentication = 90,
+    AutoConfigure = 116,
+    NameServiceSearch = 117,
+    SubnetSelection = 118,
+    DomainSearch = 119,
+    SIPServer = 120,
+    ClasslessStaticRoute = 121,
+    CableLabsClientConfiguration = 122,
+    GeoConfCivic = 123,
+    VIVendorClass = 124,
+    VIVendorSpecific = 125,
+    PXESystemType = 126,
+    PXEInterface = 127,
+    End = 255,
+}
+
+/// Parsed DHCP packet
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DhcpPacket {
+    pub op: u8,
+    pub htype: u8,
+    pub hlen: u8,
+    pub hops: u8,
+    pub xid: u32,
+    pub secs: u16,
+    pub flags: u16,
+    pub ciaddr: Ipv4Addr,
+    pub yiaddr: Ipv4Addr,
+    pub siaddr: Ipv4Addr,
+    pub giaddr: Ipv4Addr,
+    pub chaddr: [u8; 16],
+    pub sname: Vec<u8>,
+    pub file: Vec<u8>,
+    pub magic_cookie: u32,
+    pub options: HashMap<DhcpOption, Vec<u8>>,
+    pub message_type: Option<DhcpMessageType>,
+    pub server_id: Option<Ipv4Addr>,
+    pub requested_ip: Option<Ipv4Addr>,
+    pub lease_time: Option<u32>,
+    pub hostname: Option<String>,
+    pub vendor_class: Option<String>,
+    pub client_id: Option<Vec<u8>>,
+    pub parameter_request_list: Vec<u8>,
+    pub relay_agent_info: Option<RelayAgentInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayAgentInfo {
+    pub circuit_id: Option<Vec<u8>>,
+    pub remote_id: Option<Vec<u8>>,
+    pub link_selection: Option<Ipv4Addr>,
+    pub server_id_override: Option<Ipv4Addr>,
+    pub vpn_id: Option<Vec<u8>>,
+}
+
+/// Parse DHCP packet
+pub fn parse(data: &[u8]) -> Result<DhcpPacket> {
+    if data.len() < 240 {
+        anyhow::bail!("DHCP packet too short");
+    }
+
+    let op = data[0];
+    let htype = data[1];
+    let hlen = data[2];
+    let hops = data[3];
+    let xid = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+    let secs = u16::from_be_bytes([data[8], data[9]]);
+    let flags = u16::from_be_bytes([data[10], data[11]]);
+    let ciaddr = Ipv4Addr::from([data[12], data[13], data[14], data[15]]);
+    let yiaddr = Ipv4Addr::from([data[16], data[17], data[18], data[19]]);
+    let siaddr = Ipv4Addr::from([data[20], data[21], data[22], data[23]]);
+    let giaddr = Ipv4Addr::from([data[24], data[25], data[26], data[27]]);
+    let chaddr = data[28..44].try_into().unwrap();
+
+    let sname = data[44..108].to_vec();
+    let file = data[108..236].to_vec();
+
+    let magic_cookie = u32::from_be_bytes([data[236], data[237], data[238], data[239]]);
+
+    if magic_cookie != 0x63825363 {
+        anyhow::bail!("Invalid DHCP magic cookie");
+    }
+
+    let mut options = HashMap::new();
+    let mut offset = 240;
+    let mut message_type = None;
+    let mut server_id = None;
+    let mut requested_ip = None;
+    let mut lease_time = None;
+    let mut hostname = None;
+    let mut vendor_class = None;
+    let mut client_id = None;
+    let mut parameter_request_list = Vec::new();
+    let mut relay_agent_info = None;
+
+    while offset < data.len() {
+        let opt_code = data[offset];
+        if opt_code == 255 { // End
+            break;
+        }
+        if opt_code == 0 { // Pad
+            offset += 1;
+            continue;
+        }
+
+        if offset + 1 >= data.len() {
+            break;
+        }
+        let opt_len = data[offset + 1] as usize;
+        if offset + 2 + opt_len > data.len() {
+            break;
+        }
+
+        let opt_data = data[offset + 2..offset + 2 + opt_len].to_vec();
+
+        if let Some(opt) = DhcpOption::from_u8(opt_code) {
+            options.insert(opt, opt_data.clone());
+
+            match opt {
+                DhcpOption::MessageType => {
+                    if opt_len >= 1 {
+                        message_type = DhcpMessageType::from_u8(opt_data[0]);
+                    }
+                }
+                DhcpOption::ServerIdentifier => {
+                    if opt_len >= 4 {
+                        server_id = Some(Ipv4Addr::from([
+                            opt_data[0], opt_data[1], opt_data[2], opt_data[3],
+                        ]));
+                    }
+                }
+                DhcpOption::RequestedIP => {
+                    if opt_len >= 4 {
+                        requested_ip = Some(Ipv4Addr::from([
+                            opt_data[0], opt_data[1], opt_data[2], opt_data[3],
+                        ]));
+                    }
+                }
+                DhcpOption::IPAddressLeaseTime => {
+                    if opt_len >= 4 {
+                        lease_time = Some(u32::from_be_bytes([
+                            opt_data[0], opt_data[1], opt_data[2], opt_data[3],
+                        ]));
+                    }
+                }
+                DhcpOption::HostName => {
+                    hostname = String::from_utf8(opt_data).ok();
+                }
+                DhcpOption::VendorClassIdentifier => {
+                    vendor_class = String::from_utf8(opt_data).ok();
+                }
+                DhcpOption::ClientIdentifier => {
+                    client_id = Some(opt_data);
+                }
+                DhcpOption::ParameterRequestList => {
+                    parameter_request_list = opt_data;
+                }
+                DhcpOption::RelayAgentInformation => {
+                    relay_agent_info = parse_relay_agent_info(&opt_data);
+                }
+                _ => {}
+            }
+        }
+
+        offset += 2 + opt_len;
+    }
+
+    Ok(DhcpPacket {
+        op,
+        htype,
+        hlen,
+        hops,
+        xid,
+        secs,
+        flags,
+        ciaddr,
+        yiaddr,
+        siaddr,
+        giaddr,
+        chaddr,
+        sname,
+        file,
+        magic_cookie,
+        options,
+        message_type,
+        server_id,
+        requested_ip,
+        lease_time,
+        hostname,
+        vendor_class,
+        client_id,
+        parameter_request_list,
+        relay_agent_info,
+    })
+}
+
+fn parse_relay_agent_info(data: &[u8]) -> Option<RelayAgentInfo> {
+    let mut info = RelayAgentInfo {
+        circuit_id: None,
+        remote_id: None,
+        link_selection: None,
+        server_id_override: None,
+        vpn_id: None,
+    };
+
+    let mut offset = 0;
+    while offset + 2 <= data.len() {
+        let sub_opt = data[offset];
+        let sub_len = data[offset + 1] as usize;
+        if offset + 2 + sub_len > data.len() {
+            break;
+        }
+        let sub_data = data[offset + 2..offset + 2 + sub_len].to_vec();
+
+        match sub_opt {
+            1 => info.circuit_id = Some(sub_data),      // Circuit ID
+            2 => info.remote_id = Some(sub_data),       // Remote ID
+            5 => {                                       // Link Selection
+                if sub_len >= 4 {
+                    info.link_selection = Some(Ipv4Addr::from([
+                        sub_data[0], sub_data[1], sub_data[2], sub_data[3],
+                    ]));
+                }
+            }
+            11 => {                                      // Server ID Override
+                if sub_len >= 4 {
+                    info.server_id_override = Some(Ipv4Addr::from([
+                        sub_data[0], sub_data[1], sub_data[2], sub_data[3],
+                    ]));
+                }
+            }
+            12 => info.vpn_id = Some(sub_data),          // VPN ID
+            _ => {}
+        }
+
+        offset += 2 + sub_len;
+    }
+
+    Some(info)
+}
+
+/// Check if this is a rogue DHCP server (unauthorized server responding)
+pub fn is_rogue_server(packet: &DhcpPacket, authorized_servers: &[Ipv4Addr]) -> bool {
+    if let Some(server_id) = packet.server_id {
+        !authorized_servers.contains(&server_id)
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_dhcp_discover() {
+        let mut packet = vec![0u8; 240];
+        packet[0] = 1; // BOOTREQUEST
+        packet[1] = 1; // Ethernet
+        packet[2] = 6; // MAC length
+        packet[4..8].copy_from_slice(&0x12345678u32.to_be_bytes()); // xid
+        packet[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // Broadcast flag
+        packet[28..34].copy_from_slice(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]); // chaddr
+        packet[236..240].copy_from_slice(&0x63825363u32.to_be_bytes()); // Magic cookie
+
+        // Options: Message Type = Discover (1)
+        packet.push(53); // Message Type
+        packet.push(1);  // Length
+        packet.push(1);  // Discover
+        packet.push(255); // End
+
+        let dhcp = parse(&packet).unwrap();
+        assert_eq!(dhcp.message_type, Some(DhcpMessageType::Discover));
+        assert_eq!(dhcp.xid, 0x12345678);
+    }
+}

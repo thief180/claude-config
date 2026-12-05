@@ -1,0 +1,3344 @@
+error[E0583]: file not found for module `ipv6`
+ --> crates/parsers/src/lib.rs:5:1
+  |
+5 | pub mod ipv6;
+  | ^^^^^^^^^^^^^
+  |
+  = help: to create the module `ipv6`, create file "crates/parsers/src/ipv6.rs" or "crates/parsers/src/ipv6/mod.rs"
+  = note: if there is a `mod ipv6` elsewhere in the crate already, import it with `use crate::...` instead
+
+error: expected one of `(`, `,`, `=`, `{`, or `}`, found `Server`
+   --> crates/parsers/src/dhcp.rs:126:10
+    |
+126 |     STDA Server = 76,
+    |         -^^^^^^ expected one of `(`, `,`, `=`, `{`, or `}`
+    |         |
+    |         help: missing `,`
+
+error[E0255]: the name `DnsPacket` is defined multiple times
+  --> crates/parsers/src/dns.rs:10:1
+   |
+ 4 | use dns_parser::{Packet as DnsPacket, QueryClass, QueryType, RData};
+   |                  ------------------- previous import of the type `DnsPacket` here
+...
+10 | pub struct DnsPacket {
+   | ^^^^^^^^^^^^^^^^^^^^ `DnsPacket` redefined here
+   |
+   = note: `DnsPacket` must be defined only once in the type namespace of this module
+help: you can use `as` to change the binding name of the import
+   |
+ 4 | use dns_parser::{Packet as OtherDnsPacket, QueryClass, QueryType, RData};
+   |                            +++++
+
+error: expected `,`
+   --> crates/parsers/src/dhcp.rs:126:10
+    |
+126 |     STDA Server = 76,
+    |          ^^^^^^
+
+error[E0432]: unresolved imports `nix::sys::socket`, `xdp::Socket`, `xdp::SocketConfig`, `xdp::UmemConfig`
+   --> crates/capture/src/xdp.rs:8:15
+    |
+  8 |     nix::sys::socket::{socket, AddressFamily, SockType, SockFlag},
+    |               ^^^^^^ could not find `socket` in `sys`
+...
+ 12 |     xdp::{Socket, SocketConfig, UmemConfig},
+    |           ^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^ no `UmemConfig` in the root
+    |           |       |
+    |           |       no `SocketConfig` in the root
+    |           no `Socket` in the root
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+help: a similar name exists in the module (notice the capitalization)
+    |
+ 12 -     xdp::{Socket, SocketConfig, UmemConfig},
+ 12 +     xdp::{socket, SocketConfig, UmemConfig},
+    |
+
+error[E0432]: unresolved imports `aya::maps::AsyncPerfEventArray`, `aya::programs::XdpFlags`, `nix::sys::socket`
+   --> crates/capture/src/ebpf.rs:7:16
+    |
+  7 |         maps::{AsyncPerfEventArray, MapData, PerfEventArray},
+    |                ^^^^^^^^^^^^^^^^^^^ no `AsyncPerfEventArray` in `maps`
+  8 |         programs::{Xdp, XdpFlags},
+    |                         ^^^^^^^^ no `XdpFlags` in `programs`
+...
+ 14 |     nix::sys::socket::{socket, AddressFamily, SockType, SockFlag},
+    |               ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+help: a similar name exists in the module
+    |
+  7 -         maps::{AsyncPerfEventArray, MapData, PerfEventArray},
+  7 +         maps::{PerfEventArray, MapData, PerfEventArray},
+    |
+
+error[E0432]: unresolved import `nix::sys::socket`
+   --> crates/capture/src/afpacket.rs:6:15
+    |
+  6 | use nix::sys::socket::{socket, bind, AddressFamily, SockType, SockFlag, SockaddrLike};
+    |               ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0432]: unresolved import `nix::sys::socket`
+   --> crates/capture/src/afpacket.rs:7:15
+    |
+  7 | use nix::sys::socket::sockaddr_ll;
+    |               ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0432]: unresolved import `crate::Umem`
+  --> crates/capture/src/xdp.rs:13:65
+   |
+13 |     crate::{CaptureBackend, PacketMeta, PacketDesc, PacketRing, Umem},
+   |                                                                 ^^^^ no `Umem` in the root
+   |
+   = help: consider importing this struct instead:
+           crate::ring::Umem
+
+error[E0432]: unresolved import `serde`
+ --> crates/capture/src/stats.rs:3:5
+  |
+3 | use serde::{Deserialize, Serialize};
+  |     ^^^^^ use of unresolved module or unlinked crate `serde`
+  |
+  = help: if you wanted to use a crate named `serde`, use `cargo add serde` to add it to your `Cargo.toml`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+  --> crates/capture/src/xdp.rs:64:3
+   |
+64 | #[async_trait::async_trait]
+   |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+  --> crates/capture/src/ebpf.rs:46:3
+   |
+46 | #[async_trait::async_trait]
+   |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+  --> crates/capture/src/afpacket.rs:32:3
+   |
+32 | #[async_trait::async_trait]
+   |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+  --> crates/capture/src/lib.rs:36:3
+   |
+36 | #[async_trait::async_trait]
+   |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error: cannot find macro `include_bytes_aligned` in this scope
+  --> crates/capture/src/ebpf.rs:50:33
+   |
+50 |         let mut bpf = Bpf::load(include_bytes_aligned!("../../../../ebpf/capture.o"))?;
+   |                                 ^^^^^^^^^^^^^^^^^^^^^
+
+   Compiling netsword-telemetry v0.1.0 (/mnt/c/projects/net/engine/crates/telemetry)
+error[E0432]: unresolved imports `crate::types::FirewallRule`, `crate::types::FirewallAction`, `crate::types::FirewallDirection`
+  --> crates/response/src/firewall.rs:11:53
+   |
+11 | use crate::types::{FirewallBackend, FirewallConfig, FirewallRule, FirewallAction, FirewallDirection, FirewallRuleHandle};
+   |                                                     ^^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^ no `FirewallDirection` in `types`
+   |                                                     |             |
+   |                                                     |             no `FirewallAction` in `types`
+   |                                                     no `FirewallRule` in `types`
+   |
+   = help: consider importing one of these items instead:
+           crate::actions::FirewallRule
+           crate::types::ActionHandle::FirewallRule
+   = help: consider importing this enum instead:
+           crate::actions::FirewallAction
+   = help: consider importing this enum instead:
+           crate::actions::FirewallDirection
+
+error[E0432]: unresolved import `hmac`
+   --> crates/response/src/approval.rs:289:13
+    |
+289 |         use hmac::{Hmac, Mac};
+    |             ^^^^ use of unresolved module or unlinked crate `hmac`
+    |
+    = help: if you wanted to use a crate named `hmac`, use `cargo add hmac` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved import `sha2`
+   --> crates/response/src/approval.rs:290:13
+    |
+290 |         use sha2::Sha256;
+    |             ^^^^ use of unresolved module or unlinked crate `sha2`
+    |
+    = help: if you wanted to use a crate named `sha2`, use `cargo add sha2` to add it to your `Cargo.toml`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/approval.rs:207:3
+    |
+207 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/approval.rs:219:3
+    |
+219 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/approval.rs:266:3
+    |
+266 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/firewall.rs:160:3
+    |
+160 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/firewall.rs:186:3
+    |
+186 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/firewall.rs:289:3
+    |
+289 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `tokio` in this scope
+  --> crates/parsers/src/lib.rs:26:5
+   |
+26 | use tokio::sync::Mutex;
+   |     ^^^^^ use of unresolved module or unlinked crate `tokio`
+   |
+   = help: if you wanted to use a crate named `tokio`, use `cargo add tokio` to add it to your `Cargo.toml`
+
+error[E0432]: unresolved imports `rustls::ClientHello`, `rustls::ServerName`
+ --> crates/parsers/src/tls.rs:4:14
+  |
+4 | use rustls::{ClientHello, ServerName};
+  |              ^^^^^^^^^^^  ^^^^^^^^^^ no `ServerName` in the root
+  |              |
+  |              no `ClientHello` in the root
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/firewall.rs:386:3
+    |
+386 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/firewall.rs:414:3
+    |
+414 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0726]: implicit elided lifetime not allowed here
+  --> crates/parsers/src/dns.rs:10:12
+   |
+ 9 | #[derive(Debug, Clone, Serialize, Deserialize)]
+   |          ----- in this derive macro expansion
+10 | pub struct DnsPacket {
+   |            ^^^^^^^^^ expected lifetime parameter
+   |
+help: indicate the anonymous lifetime
+   |
+10 | pub struct DnsPacket<'_> {
+   |                     ++++
+
+error[E0726]: implicit elided lifetime not allowed here
+  --> crates/parsers/src/dns.rs:10:12
+   |
+ 9 | #[derive(Debug, Clone, Serialize, Deserialize)]
+   |                 ----- in this derive macro expansion
+10 | pub struct DnsPacket {
+   |            ^^^^^^^^^ expected lifetime parameter
+   |
+help: indicate the anonymous lifetime
+   |
+10 | pub struct DnsPacket<'_> {
+   |                     ++++
+
+error[E0726]: implicit elided lifetime not allowed here
+  --> crates/parsers/src/dns.rs:10:12
+   |
+10 | pub struct DnsPacket {
+   |            ^^^^^^^^^ expected lifetime parameter
+   |
+help: indicate the anonymous lifetime
+   |
+10 | pub struct DnsPacket<'_> {
+   |                     ++++
+
+error[E0106]: missing lifetime specifier
+  --> crates/parsers/src/dns.rs:10:12
+   |
+10 | pub struct DnsPacket {
+   |            ^^^^^^^^^ expected named lifetime parameter
+   |
+help: consider using the `'de` lifetime
+   |
+10 | pub struct DnsPacket<'de> {
+   |                     +++++
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/quarantine.rs:154:3
+    |
+154 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/quarantine.rs:161:3
+    |
+161 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/quarantine.rs:178:3
+    |
+178 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/quarantine.rs:213:3
+    |
+213 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/quarantine.rs:243:3
+    |
+243 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find module or crate `async_trait` in this scope
+   --> crates/response/src/quarantine.rs:269:3
+    |
+269 | #[async_trait::async_trait]
+    |   ^^^^^^^^^^^ use of unresolved module or unlinked crate `async_trait`
+
+error[E0433]: cannot find `packet` in `sys`
+  --> crates/capture/src/afpacket.rs:46:23
+   |
+46 |             nix::sys::packet::PacketType::Host,
+   |                       ^^^^^^ could not find `packet` in `sys`
+
+error[E0433]: cannot find `PacketFlags` in `dns_parser`
+   --> crates/parsers/src/dns.rs:131:56
+    |
+131 |         is_response: packet.flags.contains(dns_parser::PacketFlags::RESPONSE),
+    |                                                        ^^^^^^^^^^^ could not find `PacketFlags` in `dns_parser`
+
+error: cannot find derive macro `Serialize` in this scope
+   --> crates/response/src/actions.rs:531:24
+    |
+531 | #[derive(Debug, Clone, Serialize, Deserialize)]
+    |                        ^^^^^^^^^
+
+error[E0433]: cannot find `socket` in `sys`
+   --> crates/capture/src/afpacket.rs:53:19
+    |
+ 53 |         nix::sys::socket::setsockopt(&sock, nix::sys::socket::sockopt::ReceiveBuffer, &buf_size)?;
+    |                   ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0433]: cannot find `OpCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:133:25
+    |
+133 |             dns_parser::OpCode::Query => DnsOpcode::Query,
+    |                         ^^^^^^ could not find `OpCode` in `dns_parser`
+    |
+help: an enum with a similar name exists (notice the capitalization)
+    |
+133 -             dns_parser::OpCode::Query => DnsOpcode::Query,
+133 +             dns_parser::Opcode::Query => DnsOpcode::Query,
+    |
+
+error: cannot find derive macro `Deserialize` in this scope
+   --> crates/response/src/actions.rs:531:35
+    |
+531 | #[derive(Debug, Clone, Serialize, Deserialize)]
+    |                                   ^^^^^^^^^^^
+
+error[E0433]: cannot find `socket` in `sys`
+   --> crates/capture/src/afpacket.rs:53:55
+    |
+ 53 |         nix::sys::socket::setsockopt(&sock, nix::sys::socket::sockopt::ReceiveBuffer, &buf_size)?;
+    |                                                       ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0433]: cannot find `OpCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:134:25
+    |
+134 |             dns_parser::OpCode::InverseQuery => DnsOpcode::InverseQuery,
+    |                         ^^^^^^ could not find `OpCode` in `dns_parser`
+    |
+help: an enum with a similar name exists (notice the capitalization)
+    |
+134 -             dns_parser::OpCode::InverseQuery => DnsOpcode::InverseQuery,
+134 +             dns_parser::Opcode::InverseQuery => DnsOpcode::InverseQuery,
+    |
+
+error[E0433]: cannot find `socket` in `sys`
+   --> crates/capture/src/afpacket.rs:56:19
+    |
+ 56 |         nix::sys::socket::setsockopt(&sock, nix::sys::socket::sockopt::Timestamp, &true)?;
+    |                   ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0433]: cannot find `OpCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:135:25
+    |
+135 |             dns_parser::OpCode::Status => DnsOpcode::Status,
+    |                         ^^^^^^ could not find `OpCode` in `dns_parser`
+    |
+help: an enum with a similar name exists (notice the capitalization)
+    |
+135 -             dns_parser::OpCode::Status => DnsOpcode::Status,
+135 +             dns_parser::Opcode::Status => DnsOpcode::Status,
+    |
+
+error: cannot find derive macro `Serialize` in this scope
+   --> crates/response/src/actions.rs:543:45
+    |
+543 | #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    |                                             ^^^^^^^^^
+
+error[E0433]: cannot find `socket` in `sys`
+   --> crates/capture/src/afpacket.rs:56:55
+    |
+ 56 |         nix::sys::socket::setsockopt(&sock, nix::sys::socket::sockopt::Timestamp, &true)?;
+    |                                                       ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0433]: cannot find `OpCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:136:25
+    |
+136 |             dns_parser::OpCode::Notify => DnsOpcode::Notify,
+    |                         ^^^^^^ could not find `OpCode` in `dns_parser`
+    |
+help: an enum with a similar name exists (notice the capitalization)
+    |
+136 -             dns_parser::OpCode::Notify => DnsOpcode::Notify,
+136 +             dns_parser::Opcode::Notify => DnsOpcode::Notify,
+    |
+
+error: cannot find derive macro `Deserialize` in this scope
+   --> crates/response/src/actions.rs:543:56
+    |
+543 | #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    |                                                        ^^^^^^^^^^^
+
+error[E0433]: cannot find `socket` in `sys`
+   --> crates/capture/src/afpacket.rs:82:29
+    |
+ 82 |             match nix::sys::socket::recv(fd.as_raw_fd(), &mut buf, nix::sys::socket::MsgFlags::empty()) {
+    |                             ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0433]: cannot find `OpCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:137:25
+    |
+137 |             dns_parser::OpCode::Update => DnsOpcode::Update,
+    |                         ^^^^^^ could not find `OpCode` in `dns_parser`
+    |
+help: an enum with a similar name exists (notice the capitalization)
+    |
+137 -             dns_parser::OpCode::Update => DnsOpcode::Update,
+137 +             dns_parser::Opcode::Update => DnsOpcode::Update,
+    |
+
+error[E0433]: cannot find `socket` in `sys`
+   --> crates/capture/src/afpacket.rs:82:78
+    |
+ 82 |             match nix::sys::socket::recv(fd.as_raw_fd(), &mut buf, nix::sys::socket::MsgFlags::empty()) {
+    |                                                                              ^^^^^^ could not find `socket` in `sys`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/nix-0.28.0/src/sys/mod.rs:122:13
+    |
+120 |     #![feature = "socket"]
+    |        ------------------ the item is gated behind the `socket` feature
+121 |     #[allow(missing_docs)]
+122 |     pub mod socket;
+    |             ^^^^^^
+
+error[E0425]: cannot find type `FillRing` in the crate root
+   --> crates/capture/src/xdp.rs:162:61
+    |
+162 | fn refill_fill_ring(umem: &mut Umem, fill_ring: &mut crate::FillRing) {
+    |                                                             ^^^^^^^^ not found in the crate root
+    |
+help: consider importing this struct
+    |
+  3 + use crate::ring::FillRing;
+    |
+help: if you import `FillRing`, refer to it directly
+    |
+162 - fn refill_fill_ring(umem: &mut Umem, fill_ring: &mut crate::FillRing) {
+162 + fn refill_fill_ring(umem: &mut Umem, fill_ring: &mut FillRing) {
+    |
+
+warning: unused imports: `PacketMeta`, `std::os::fd::AsRawFd`, `std::sync::Arc`, and `tokio::sync::mpsc`
+  --> crates/capture/src/xdp.rs:9:5
+   |
+ 9 |     std::os::fd::AsRawFd,
+   |     ^^^^^^^^^^^^^^^^^^^^
+10 |     std::sync::Arc,
+   |     ^^^^^^^^^^^^^^
+11 |     tokio::sync::mpsc,
+   |     ^^^^^^^^^^^^^^^^^
+12 |     xdp::{Socket, SocketConfig, UmemConfig},
+13 |     crate::{CaptureBackend, PacketMeta, PacketDesc, PacketRing, Umem},
+   |                             ^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `PacketMeta`, `PerfEventArray`, `std::os::fd::AsRawFd`, `std::sync::Arc`, `std::time::Duration`, and `tokio::sync::mpsc`
+  --> crates/capture/src/ebpf.rs:7:46
+   |
+ 7 |         maps::{AsyncPerfEventArray, MapData, PerfEventArray},
+   |                                              ^^^^^^^^^^^^^^
+...
+16 |     std::os::fd::AsRawFd,
+   |     ^^^^^^^^^^^^^^^^^^^^
+17 |     std::sync::Arc,
+   |     ^^^^^^^^^^^^^^
+18 |     std::time::Duration,
+   |     ^^^^^^^^^^^^^^^^^^^
+19 |     tokio::sync::mpsc,
+   |     ^^^^^^^^^^^^^^^^^
+20 |     crate::{CaptureBackend, PacketMeta},
+   |                             ^^^^^^^^^^
+
+warning: unused import: `std::sync::Arc`
+ --> crates/capture/src/afpacket.rs:9:5
+  |
+9 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+
+warning: unused import: `PacketMeta`
+  --> crates/capture/src/afpacket.rs:10:29
+   |
+10 | use crate::{CaptureBackend, PacketMeta};
+   |                             ^^^^^^^^^^
+
+warning: unused import: `std::mem`
+ --> crates/capture/src/ring.rs:5:5
+  |
+5 | use std::mem;
+  |     ^^^^^^^^
+
+warning: unused imports: `Duration` and `Instant`
+ --> crates/capture/src/stats.rs:5:17
+  |
+5 | use std::time::{Duration, Instant};
+  |                 ^^^^^^^^  ^^^^^^^
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:140:25
+    |
+140 |             dns_parser::RCode::NoError => DnsRcode::NoError,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+warning: use of deprecated type alias `aya::Bpf`: use `Ebpf` instead
+ --> crates/capture/src/ebpf.rs:9:9
+  |
+9 |         Bpf,
+  |         ^^^
+  |
+  = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated type alias `aya::Bpf`: use `Ebpf` instead
+  --> crates/capture/src/ebpf.rs:25:17
+   |
+25 |     bpf: Option<Bpf>,
+   |                 ^^^
+
+warning: use of deprecated type alias `aya::Bpf`: use `Ebpf` instead
+  --> crates/capture/src/ebpf.rs:50:23
+   |
+50 |         let mut bpf = Bpf::load(include_bytes_aligned!("../../../../ebpf/capture.o"))?;
+   |                       ^^^
+
+error[E0277]: the trait bound `ring::RxRing: std::default::Default` is not satisfied
+   --> crates/capture/src/xdp.rs:81:32
+    |
+ 81 |             rx: std::mem::take(&mut socket.rx),
+    |                 -------------- ^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `ring::RxRing`
+    |                 |
+    |                 required by a bound introduced by this call
+    |
+note: required by a bound in `std::mem::take`
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/mem/mod.rs:896:0
+help: consider annotating `ring::RxRing` with `#[derive(Default)]`
+   --> crates/capture/src/ring.rs:171:1
+    |
+171 + #[derive(Default)]
+172 | pub struct RxRing {
+    |
+
+error[E0277]: the trait bound `ring::TxRing: std::default::Default` is not satisfied
+   --> crates/capture/src/xdp.rs:82:32
+    |
+ 82 |             tx: std::mem::take(&mut socket.tx),
+    |                 -------------- ^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `ring::TxRing`
+    |                 |
+    |                 required by a bound introduced by this call
+    |
+note: required by a bound in `std::mem::take`
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/mem/mod.rs:896:0
+help: consider annotating `ring::TxRing` with `#[derive(Default)]`
+   --> crates/capture/src/ring.rs:217:1
+    |
+217 + #[derive(Default)]
+218 | pub struct TxRing {
+    |
+
+error[E0277]: the trait bound `ring::FillRing: std::default::Default` is not satisfied
+  --> crates/capture/src/xdp.rs:83:34
+   |
+83 |             fill: std::mem::take(&mut socket.fill_ring),
+   |                   -------------- ^^^^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `ring::FillRing`
+   |                   |
+   |                   required by a bound introduced by this call
+   |
+note: required by a bound in `std::mem::take`
+  --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/mem/mod.rs:896:0
+help: consider annotating `ring::FillRing` with `#[derive(Default)]`
+  --> crates/capture/src/ring.rs:87:1
+   |
+87 + #[derive(Default)]
+88 | pub struct FillRing {
+   |
+
+error[E0277]: the trait bound `ring::CompletionRing: std::default::Default` is not satisfied
+   --> crates/capture/src/xdp.rs:84:34
+    |
+ 84 |             comp: std::mem::take(&mut socket.comp_ring),
+    |                   -------------- ^^^^^^^^^^^^^^^^^^^^^ the trait `std::default::Default` is not implemented for `ring::CompletionRing`
+    |                   |
+    |                   required by a bound introduced by this call
+    |
+note: required by a bound in `std::mem::take`
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/mem/mod.rs:896:0
+help: consider annotating `ring::CompletionRing` with `#[derive(Default)]`
+   --> crates/capture/src/ring.rs:132:1
+    |
+132 + #[derive(Default)]
+133 | pub struct CompletionRing {
+    |
+
+error: cannot find derive macro `Serialize` in this scope
+   --> crates/response/src/actions.rs:551:45
+    |
+551 | #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    |                                             ^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> crates/capture/src/ebpf.rs:86:20
+   |
+86 |             if let Ok(program) = bpf.program("xdp_capture") {
+   |                    ^^^^^^^^^^^   -------------------------- this expression has type `Option<&Program>`
+   |                    |
+   |                    expected `Option<&Program>`, found `Result<_, _>`
+   |
+   = note: expected enum `Option<&Program>`
+              found enum `Result<_, _>`
+
+error[E0433]: cannot find module or crate `num_cpus` in this scope
+   --> crates/capture/src/ebpf.rs:101:26
+    |
+101 |         for cpu_id in 0..num_cpus::get() {
+    |                          ^^^^^^^^ use of unresolved module or unlinked crate `num_cpus`
+    |
+    = help: if you wanted to use a crate named `num_cpus`, use `cargo add num_cpus` to add it to your `Cargo.toml`
+
+error[E0609]: no field `batch_size` on type `CaptureConfig`
+  --> crates/capture/src/lib.rs:85:58
+   |
+85 |         let mut buffers: Vec<BytesMut> = (0..self.config.batch_size)
+   |                                                          ^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `mode`, `interface`, `queue_id`, `frame_size`, `num_frames` ... and 4 others
+
+error[E0609]: no field `batch_timeout_ms` on type `CaptureConfig`
+  --> crates/capture/src/lib.rs:93:81
+   |
+93 |                 tokio::time::sleep(std::time::Duration::from_millis(self.config.batch_timeout_ms)).await;
+   |                                                                                 ^^^^^^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `mode`, `interface`, `queue_id`, `frame_size`, `num_frames` ... and 4 others
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:141:25
+    |
+141 |             dns_parser::RCode::FormatError => DnsRcode::FormatError,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0038]: the trait `CaptureBackend` is not dyn compatible
+  --> crates/capture/src/lib.rs:47:18
+   |
+47 |     backend: Box<dyn CaptureBackend>,
+   |                  ^^^^^^^^^^^^^^^^^^ `CaptureBackend` is not dyn compatible
+   |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+  --> crates/capture/src/lib.rs:38:14
+   |
+37 | pub trait CaptureBackend: Send + Sync {
+   |           -------------- this trait is not dyn compatible...
+38 |     async fn start(&mut self) -> Result<()>;
+   |              ^^^^^ ...because method `start` is `async`
+39 |     async fn stop(&mut self) -> Result<()>;
+   |              ^^^^ ...because method `stop` is `async`
+40 |     async fn receive(&mut self, buffer: &mut [BytesMut]) -> Result<usize>;
+   |              ^^^^^^^ ...because method `receive` is `async`
+   = help: consider moving `start` to another trait
+   = help: consider moving `stop` to another trait
+   = help: consider moving `receive` to another trait
+   = help: the following types implement `CaptureBackend`:
+             xdp::XdpBackend
+             ebpf::EbpfBackend
+             afpacket::AfPacketBackend
+           consider defining an enum where each variant holds one of these types,
+           implementing `CaptureBackend` for this new enum and using it instead
+   = note: `CaptureBackend` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `CaptureBackend` is not dyn compatible
+  --> crates/capture/src/lib.rs:58:30
+   |
+58 |         let backend: Box<dyn CaptureBackend> = match config.mode {
+   |                              ^^^^^^^^^^^^^^ `CaptureBackend` is not dyn compatible
+   |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+  --> crates/capture/src/lib.rs:38:14
+   |
+37 | pub trait CaptureBackend: Send + Sync {
+   |           -------------- this trait is not dyn compatible...
+38 |     async fn start(&mut self) -> Result<()>;
+   |              ^^^^^ ...because method `start` is `async`
+39 |     async fn stop(&mut self) -> Result<()>;
+   |              ^^^^ ...because method `stop` is `async`
+40 |     async fn receive(&mut self, buffer: &mut [BytesMut]) -> Result<usize>;
+   |              ^^^^^^^ ...because method `receive` is `async`
+   = help: consider moving `start` to another trait
+   = help: consider moving `stop` to another trait
+   = help: consider moving `receive` to another trait
+   = help: the following types implement `CaptureBackend`:
+             xdp::XdpBackend
+             ebpf::EbpfBackend
+             afpacket::AfPacketBackend
+           consider defining an enum where each variant holds one of these types,
+           implementing `CaptureBackend` for this new enum and using it instead
+   = note: `CaptureBackend` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `CaptureBackend` is not dyn compatible
+  --> crates/capture/src/lib.rs:75:13
+   |
+75 |             backend,
+   |             ^^^^^^^ `CaptureBackend` is not dyn compatible
+   |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+  --> crates/capture/src/lib.rs:38:14
+   |
+37 | pub trait CaptureBackend: Send + Sync {
+   |           -------------- this trait is not dyn compatible...
+38 |     async fn start(&mut self) -> Result<()>;
+   |              ^^^^^ ...because method `start` is `async`
+39 |     async fn stop(&mut self) -> Result<()>;
+   |              ^^^^ ...because method `stop` is `async`
+40 |     async fn receive(&mut self, buffer: &mut [BytesMut]) -> Result<usize>;
+   |              ^^^^^^^ ...because method `receive` is `async`
+   = help: consider moving `start` to another trait
+   = help: consider moving `stop` to another trait
+   = help: consider moving `receive` to another trait
+   = help: the following types implement `CaptureBackend`:
+             xdp::XdpBackend
+             ebpf::EbpfBackend
+             afpacket::AfPacketBackend
+           consider defining an enum where each variant holds one of these types,
+           implementing `CaptureBackend` for this new enum and using it instead
+   = note: `CaptureBackend` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0507]: cannot move out of `self.stats` which is behind a shared reference
+   --> crates/capture/src/afpacket.rs:102:9
+    |
+102 |         self.stats
+    |         ^^^^^^^^^^ move occurs because `self.stats` has type `CaptureStats`, which does not implement the `Copy` trait
+    |
+help: consider cloning the value if the performance cost is acceptable
+    |
+102 |         self.stats.clone()
+    |                   ++++++++
+
+error: cannot find derive macro `Deserialize` in this scope
+   --> crates/response/src/actions.rs:551:56
+    |
+551 | #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    |                                                        ^^^^^^^^^^^
+
+warning: unused variable: `i`
+  --> crates/capture/src/ring.rs:38:13
+   |
+38 |         for i in 0..num_frames {
+   |             ^ help: if this is intentional, prefix it with an underscore: `_i`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+error[E0596]: cannot borrow `self.entries` as mutable, as it is behind a `&` reference
+   --> crates/capture/src/ring.rs:115:13
+    |
+115 |             self.entries[(prod & self.mask) as usize] = addr;
+    |             ^^^^^^^^^^^^ `self` is a `&` reference, so it cannot be borrowed as mutable
+    |
+help: consider changing this to be a mutable reference
+    |
+105 |     pub fn produce(&mut self, addrs: &[u64]) -> usize {
+    |                     +++
+
+error[E0596]: cannot borrow `self.descs` as mutable, as it is behind a `&` reference
+   --> crates/capture/src/ring.rs:245:13
+    |
+245 |             self.descs[(prod & self.mask) as usize] = desc;
+    |             ^^^^^^^^^^ `self` is a `&` reference, so it cannot be borrowed as mutable
+    |
+help: consider changing this to be a mutable reference
+    |
+235 |     pub fn produce(&mut self, descs: &[PacketDesc]) -> usize {
+    |                     +++
+
+Some errors have detailed explanations: E0038, E0277, E0308, E0425, E0432, E0433, E0507, E0596, E0609.
+For more information about an error, try `rustc --explain E0038`.
+warning: `netsword-capture` (lib) generated 10 warnings
+error: could not compile `netsword-capture` (lib) due to 33 previous errors; 10 warnings emitted
+warning: build failed, waiting for other jobs to finish...
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:142:25
+    |
+142 |             dns_parser::RCode::ServerFailure => DnsRcode::ServerFailure,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:143:25
+    |
+143 |             dns_parser::RCode::NameError => DnsRcode::NameError,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:144:25
+    |
+144 |             dns_parser::RCode::NotImplemented => DnsRcode::NotImplemented,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:145:25
+    |
+145 |             dns_parser::RCode::Refused => DnsRcode::Refused,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find module or crate `reqwest` in this scope
+   --> crates/response/src/approval.rs:259:21
+    |
+259 |             client: reqwest::Client::new(),
+    |                     ^^^^^^^ use of unresolved module or unlinked crate `reqwest`
+    |
+    = help: if you wanted to use a crate named `reqwest`, use `cargo add reqwest` to add it to your `Cargo.toml`
+
+error[E0407]: method `sign_payload` is not a member of trait `ApprovalUi`
+   --> crates/response/src/approval.rs:288:5
+    |
+288 | /     fn sign_payload(&self, payload: &serde_json::Value) -> Result<String> {
+289 | |         use hmac::{Hmac, Mac};
+290 | |         use sha2::Sha256;
+...   |
+294 | |         Ok(hex::encode(mac.finalize().into_bytes()))
+295 | |     }
+    | |_____^ not a member of trait `ApprovalUi`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:146:25
+    |
+146 |             dns_parser::RCode::YXDomain => DnsRcode::YXDomain,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:147:25
+    |
+147 |             dns_parser::RCode::YXRRSet => DnsRcode::YXRRSet,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:148:25
+    |
+148 |             dns_parser::RCode::NXRRSet => DnsRcode::NXRRSet,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:149:25
+    |
+149 |             dns_parser::RCode::NotAuth => DnsRcode::NotAuth,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `RCode` in `dns_parser`
+   --> crates/parsers/src/dns.rs:150:25
+    |
+150 |             dns_parser::RCode::NotZone => DnsRcode::NotZone,
+    |                         ^^^^^ could not find `RCode` in `dns_parser`
+
+error[E0433]: cannot find `PacketFlags` in `dns_parser`
+   --> crates/parsers/src/mdns.rs:100:56
+    |
+100 |         is_response: packet.flags.contains(dns_parser::PacketFlags::RESPONSE),
+    |                                                        ^^^^^^^^^^^ could not find `PacketFlags` in `dns_parser`
+
+error[E0106]: missing lifetime specifier
+  --> crates/parsers/src/lib.rs:39:26
+   |
+39 |     pub dns: Option<dns::DnsPacket>,
+   |                          ^^^^^^^^^ expected named lifetime parameter
+   |
+help: consider introducing a named lifetime parameter
+   |
+30 ~ pub struct ParsedPacket<'a> {
+31 |     pub ethernet: Option<ethernet::EthernetHeader>,
+...
+38 |     pub ndp: Option<ndp::NdpPacket>,
+39 ~     pub dns: Option<dns::DnsPacket<'a>>,
+   |
+
+error[E0433]: cannot find `capture` in the crate root
+   --> crates/parsers/src/lib.rs:101:58
+    |
+101 |     pub async fn parse(&self, data: &[u8], meta: &crate::capture::PacketMeta) -> Result<ParsedPacket> {
+    |                                                          ^^^^^^^ could not find `capture` in the crate root
+
+error[E0603]: struct import `DnsPacket` is private
+  --> crates/parsers/src/lib.rs:39:26
+   |
+39 |     pub dns: Option<dns::DnsPacket>,
+   |                          ^^^^^^^^^ private struct import
+   |
+note: the struct import `DnsPacket` is defined here...
+  --> crates/parsers/src/dns.rs:4:18
+   |
+ 4 | use dns_parser::{Packet as DnsPacket, QueryClass, QueryType, RData};
+   |                  ^^^^^^^^^^^^^^^^^^^
+note: ...and refers to the struct `Packet` which is defined here
+  --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/dns-parser-0.8.0/src/lib.rs:34:45
+   |
+34 | pub use structs::{Question, ResourceRecord, Packet};
+   |                                             ^^^^^^ you could import this directly
+help: import `DnsPacket` directly
+   |
+39 |     pub dns: Option<dns_parser::DnsPacket>,
+   |                        +++++++
+
+Some errors have detailed explanations: E0106, E0255, E0432, E0433, E0583, E0603, E0726.
+For more information about an error, try `rustc --explain E0106`.
+error: could not compile `netsword-parsers` (lib) due to 31 previous errors
+error[E0433]: cannot find module or crate `reqwest` in this scope
+   --> crates/response/src/quarantine.rs:273:22
+    |
+273 |         let client = reqwest::Client::new();
+    |                      ^^^^^^^ use of unresolved module or unlinked crate `reqwest`
+    |
+    = help: if you wanted to use a crate named `reqwest`, use `cargo add reqwest` to add it to your `Cargo.toml`
+
+error[E0433]: cannot find module or crate `reqwest` in this scope
+   --> crates/response/src/quarantine.rs:288:22
+    |
+288 |         let client = reqwest::Client::new();
+    |                      ^^^^^^^ use of unresolved module or unlinked crate `reqwest`
+    |
+    = help: if you wanted to use a crate named `reqwest`, use `cargo add reqwest` to add it to your `Cargo.toml`
+
+error[E0433]: cannot find module or crate `reqwest` in this scope
+   --> crates/response/src/quarantine.rs:311:22
+    |
+311 |         let client = reqwest::Client::new();
+    |                      ^^^^^^^ use of unresolved module or unlinked crate `reqwest`
+    |
+    = help: if you wanted to use a crate named `reqwest`, use `cargo add reqwest` to add it to your `Cargo.toml`
+
+error[E0433]: cannot find module or crate `reqwest` in this scope
+   --> crates/response/src/quarantine.rs:326:22
+    |
+326 |         let client = reqwest::Client::new();
+    |                      ^^^^^^^ use of unresolved module or unlinked crate `reqwest`
+    |
+    = help: if you wanted to use a crate named `reqwest`, use `cargo add reqwest` to add it to your `Cargo.toml`
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:190:50
+    |
+190 |         let mut cmd = format!("add rule {} {} ", config.table_name, config.chain_name);
+    |                                                  ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:190:69
+    |
+190 |         let mut cmd = format!("add rule {} {} ", config.table_name, config.chain_name);
+    |                                                                     ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:248:58
+    |
+248 |         let cmd = format!("delete rule {} {} handle {}", config.table_name, config.chain_name, handle);
+    |                                                          ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:248:77
+    |
+248 |         let cmd = format!("delete rule {} {} handle {}", config.table_name, config.chain_name, handle);
+    |                                                                             ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:265:13
+    |
+265 |             config.table_name, config.chain_name, ip, uuid::Uuid::new_v4(), rate_pps
+    |             ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:265:32
+    |
+265 |             config.table_name, config.chain_name, ip, uuid::Uuid::new_v4(), rate_pps
+    |                                ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:292:36
+    |
+292 |         let mut args = vec!["-A", &config.chain_name];
+    |                                    ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:330:27
+    |
+330 |             .args(["-D", &config.chain_name, &handle.to_string()])
+    |                           ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:340:20
+    |
+340 |             "-A", &config.chain_name,
+    |                    ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `config` in this scope
+   --> crates/response/src/firewall.rs:356:20
+    |
+356 |             "-A", &config.chain_name,
+    |                    ^^^^^^ not found in this scope
+
+error[E0603]: struct import `ApprovalRequest` is private
+   --> crates/response/src/engine.rs:11:62
+    |
+ 11 | use crate::approval::{ApprovalManager, ApprovalNotification, ApprovalRequest};
+    |                                                              ^^^^^^^^^^^^^^^ private struct import
+    |
+note: the struct import `ApprovalRequest` is defined here...
+   --> crates/response/src/approval.rs:11:36
+    |
+ 11 | use crate::types::{ApprovalConfig, ApprovalRequest, Approval, ApprovalStatus, ResponseAction, ActionStatus};
+    |                                    ^^^^^^^^^^^^^^^
+note: ...and refers to the struct `ApprovalRequest` which is defined here
+   --> crates/response/src/types.rs:294:1
+    |
+294 | pub struct ApprovalRequest {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^ you could import this directly
+
+error[E0603]: struct import `ActiveAction` is private
+   --> crates/response/src/engine.rs:296:67
+    |
+296 |     pub async fn get_active_actions(&self) -> Vec<crate::actions::ActiveAction> {
+    |                                                                   ^^^^^^^^^^^^ private struct import
+    |
+note: the struct import `ActiveAction` is defined here...
+   --> crates/response/src/actions.rs:11:5
+    |
+ 11 | use crate::types::*;
+    |     ^^^^^^^^^^^^^^^
+note: ...and refers to the struct `ActiveAction` which is defined here
+   --> crates/response/src/types.rs:326:1
+    |
+326 | pub struct ActiveAction {
+    | ^^^^^^^^^^^^^^^^^^^^^^^ you could import this directly
+help: consider importing this struct instead
+    |
+296 -     pub async fn get_active_actions(&self) -> Vec<crate::actions::ActiveAction> {
+296 +     pub async fn get_active_actions(&self) -> Vec<crate::types::ActiveAction> {
+    |
+
+warning: unused import: `Ipv4Addr`
+ --> crates/response/src/actions.rs:5:24
+  |
+5 | use std::net::{IpAddr, Ipv4Addr};
+  |                        ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `pnet::packet::ip::IpNextHeaderProtocols`
+   --> crates/response/src/actions.rs:432:13
+    |
+432 |         use pnet::packet::ip::IpNextHeaderProtocols;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `MutableTcpPacket`, `TcpFlags`, and `TcpOption`
+   --> crates/response/src/actions.rs:433:33
+    |
+433 |         use pnet::packet::tcp::{MutableTcpPacket, TcpFlags, TcpOption};
+    |                                 ^^^^^^^^^^^^^^^^  ^^^^^^^^  ^^^^^^^^^
+
+warning: unused import: `pnet::packet::ipv4::MutableIpv4Packet`
+   --> crates/response/src/actions.rs:434:13
+    |
+434 |         use pnet::packet::ipv4::MutableIpv4Packet;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `pnet::packet::Packet`
+   --> crates/response/src/actions.rs:435:13
+    |
+435 |         use pnet::packet::Packet;
+    |             ^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `TransportChannelType::Layer4`, `TransportProtocol::Ipv4`, and `transport_channel`
+   --> crates/response/src/actions.rs:436:31
+    |
+436 |         use pnet::transport::{transport_channel, TransportChannelType::Layer4, TransportProtocol::Ipv4};
+    |                               ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::net::Ipv4Addr`
+   --> crates/response/src/actions.rs:437:13
+    |
+437 |         use std::net::Ipv4Addr;
+    |             ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `debug`
+ --> crates/response/src/approval.rs:8:15
+  |
+8 | use tracing::{debug, info, warn};
+  |               ^^^^^
+
+warning: unused import: `uuid::Uuid`
+ --> crates/response/src/approval.rs:9:5
+  |
+9 | use uuid::Uuid;
+  |     ^^^^^^^^^^
+
+warning: unused import: `ActionStatus`
+  --> crates/response/src/approval.rs:11:95
+   |
+11 | use crate::types::{ApprovalConfig, ApprovalRequest, Approval, ApprovalStatus, ResponseAction, ActionStatus};
+   |                                                                                               ^^^^^^^^^^^^
+
+warning: unused import: `debug`
+ --> crates/response/src/engine.rs:8:15
+  |
+8 | use tracing::{debug, info, warn, error};
+  |               ^^^^^
+
+warning: unused import: `Context`
+ --> crates/response/src/firewall.rs:3:22
+  |
+3 | use anyhow::{Result, Context};
+  |                      ^^^^^^^
+
+warning: unused imports: `Ipv4Addr` and `Ipv6Addr`
+ --> crates/response/src/firewall.rs:5:24
+  |
+5 | use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+  |                        ^^^^^^^^  ^^^^^^^^
+
+warning: unused imports: `debug`, `error`, and `warn`
+ --> crates/response/src/firewall.rs:9:15
+  |
+9 | use tracing::{debug, info, warn, error};
+  |               ^^^^^        ^^^^  ^^^^^
+
+warning: unused import: `Context`
+ --> crates/response/src/quarantine.rs:3:22
+  |
+3 | use anyhow::{Result, Context};
+  |                      ^^^^^^^
+
+warning: unused import: `Ipv4Addr`
+ --> crates/response/src/quarantine.rs:5:24
+  |
+5 | use std::net::{IpAddr, Ipv4Addr};
+  |                        ^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+ --> crates/response/src/quarantine.rs:7:5
+  |
+7 | use std::time::Duration;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `debug`, `error`, and `warn`
+ --> crates/response/src/quarantine.rs:9:15
+  |
+9 | use tracing::{debug, info, warn, error};
+  |               ^^^^^        ^^^^  ^^^^^
+
+warning: unused import: `ActionTarget`
+  --> crates/response/src/quarantine.rs:11:56
+   |
+11 | use crate::types::{QuarantineConfig, QuarantineHandle, ActionTarget};
+   |                                                        ^^^^^^^^^^^^
+
+warning: unused import: `anyhow::Result`
+ --> crates/response/src/types.rs:3:5
+  |
+3 | use anyhow::Result;
+  |     ^^^^^^^^^^^^^^
+
+warning: unused imports: `Ipv4Addr` and `Ipv6Addr`
+ --> crates/response/src/types.rs:6:24
+  |
+6 | use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+  |                        ^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `std::sync::Arc`
+ --> crates/response/src/types.rs:7:5
+  |
+7 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+
+error[E0277]: the `?` operator can only be used in an async function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> crates/response/src/actions.rs:298:60
+    |
+296 |       async fn execute_modify_firewall(&self, action: &ResponseAction) -> ExecutionResult {
+    |  _________________________________________________________________________________________-
+297 | |         let rule_json = action.parameters.get("rule")
+298 | |             .context("Missing firewall rule in parameters")?;
+    | |                                                            ^ cannot use the `?` operator in an async function that returns `types::ExecutionResult`
+...   |
+313 | |     }
+    | |_____- this function should return `Result` or `Option` to accept `?`
+
+error[E0277]: the `?` operator can only be used in an async function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> crates/response/src/actions.rs:301:53
+    |
+296 |       async fn execute_modify_firewall(&self, action: &ResponseAction) -> ExecutionResult {
+    |  _________________________________________________________________________________________-
+297 | |         let rule_json = action.parameters.get("rule")
+298 | |             .context("Missing firewall rule in parameters")?;
+...   |
+301 | |             .context("Invalid firewall rule format")?;
+    | |                                                     ^ cannot use the `?` operator in an async function that returns `types::ExecutionResult`
+...   |
+313 | |     }
+    | |_____- this function should return `Result` or `Option` to accept `?`
+
+error[E0277]: the trait bound `FirewallRule: serde::de::DeserializeOwned` is not satisfied
+    --> crates/response/src/actions.rs:300:34
+     |
+ 300 |         let rule: FirewallRule = serde_json::from_value(rule_json.clone())
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+     |
+help: the trait `for<'de> Deserialize<'de>` is not implemented for `FirewallRule`
+    --> crates/response/src/actions.rs:532:1
+     |
+ 532 | pub struct FirewallRule {
+     | ^^^^^^^^^^^^^^^^^^^^^^^
+     = help: the following other types implement trait `Deserialize<'de>`:
+               &'a Path
+               &'a [u8]
+               &'a str
+               ()
+               (T,)
+               (T0, T1)
+               (T0, T1, T2)
+               (T0, T1, T2, T3)
+             and 297 others
+     = note: required for `FirewallRule` to implement `DeserializeOwned`
+note: required by a bound in `from_value`
+    --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/mod.rs:1039:8
+     |
+1037 | pub fn from_value<T>(value: Value) -> Result<T, Error>
+1038 | where
+1039 |     T: DeserializeOwned,
+     |        ^^^^^^^^^^^^^^^^ required by this bound in `from_value`
+
+error[E0277]: the `?` operator can only be used in an async function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> crates/response/src/actions.rs:350:49
+    |
+347 |       async fn execute_script(&self, action: &ResponseAction) -> ExecutionResult {
+    |  ________________________________________________________________________________-
+348 | |         let script = action.parameters.get("script")
+349 | |             .and_then(|v| v.as_str())
+350 | |             .context("Missing script parameter")?;
+    | |                                                 ^ cannot use the `?` operator in an async function that returns `types::ExecutionResult`
+...   |
+366 | |         ExecutionResult::success_with_handle(action.id.clone(), "Script executed".to_string(), handle, None)
+367 | |     }
+    | |_____- this function should return `Result` or `Option` to accept `?`
+
+error[E0277]: the `?` operator can only be used in an async function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> crates/response/src/actions.rs:363:47
+    |
+347 |       async fn execute_script(&self, action: &ResponseAction) -> ExecutionResult {
+    |  ________________________________________________________________________________-
+348 | |         let script = action.parameters.get("script")
+349 | |             .and_then(|v| v.as_str())
+350 | |             .context("Missing script parameter")?;
+...   |
+363 | |             .context("Failed to spawn script")?;
+    | |                                               ^ cannot use the `?` operator in an async function that returns `types::ExecutionResult`
+...   |
+366 | |         ExecutionResult::success_with_handle(action.id.clone(), "Script executed".to_string(), handle, None)
+367 | |     }
+    | |_____- this function should return `Result` or `Option` to accept `?`
+
+error[E0277]: the `?` operator can only be used in an async function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> crates/response/src/actions.rs:373:55
+    |
+370 |       async fn execute_rollback(&self, action: &ResponseAction) -> ExecutionResult {
+    |  __________________________________________________________________________________-
+371 | |         let action_id = action.parameters.get("action_id")
+372 | |             .and_then(|v| v.as_str())
+373 | |             .context("Missing action_id for rollback")?;
+    | |                                                       ^ cannot use the `?` operator in an async function that returns `types::ExecutionResult`
+374 | |
+375 | |         self.rollback_action(action_id).await
+376 | |     }
+    | |_____- this function should return `Result` or `Option` to accept `?`
+
+error[E0277]: the `?` operator can only be used in an async function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> crates/response/src/actions.rs:407:61
+    |
+403 |       async fn perform_rollback(&self, rollback: &RollbackInfo) -> ExecutionResult {
+    |  __________________________________________________________________________________-
+404 | |         match rollback.action_type {
+405 | |             ActionType::BlockIp | ActionType::BlockFlow | ActionType::RateLimit => {
+406 | |                 if let ActionHandle::FirewallRule(handle) = self.deserialize_handle(&rollback.previous_state) {
+407 | |                     self.firewall.remove_rule(&handle).await?;
+    | |                                                             ^ cannot use the `?` operator in an async function that returns `types::ExecutionResult`
+...   |
+423 | |     }
+    | |_____- this function should return `Result` or `Option` to accept `?`
+
+error[E0277]: the `?` operator can only be used in an async function that returns `Result` or `Option` (or another type that implements `FromResidual`)
+   --> crates/response/src/actions.rs:415:64
+    |
+403 |       async fn perform_rollback(&self, rollback: &RollbackInfo) -> ExecutionResult {
+    |  __________________________________________________________________________________-
+404 | |         match rollback.action_type {
+405 | |             ActionType::BlockIp | ActionType::BlockFlow | ActionType::RateLimit => {
+406 | |                 if let ActionHandle::FirewallRule(handle) = self.deserialize_handle(&rollback.previous_state) {
+...   |
+415 | |                     self.quarantine.release_host(&handle).await?;
+    | |                                                                ^ cannot use the `?` operator in an async function that returns `types::ExecutionResult`
+...   |
+423 | |     }
+    | |_____- this function should return `Result` or `Option` to accept `?`
+
+error[E0277]: `types::ActionType` doesn't implement `std::fmt::Display`
+   --> crates/response/src/approval.rs:61:61
+    |
+ 61 |         info!("Approval requested for action: {} (ID: {})", request.action.action_type, request_id);
+    |                                               --            ^^^^^^^^^^^^^^^^^^^^^^^^^^ `types::ActionType` cannot be formatted with the default formatter
+    |                                               |
+    |                                               required by this formatting parameter
+    |
+help: the trait `std::fmt::Display` is not implemented for `types::ActionType`
+   --> crates/response/src/types.rs:213:1
+    |
+213 | pub enum ActionType {
+    | ^^^^^^^^^^^^^^^^^^^
+    = note: in format strings you may be able to use `{:?}` (or `{:#?}` for pretty-print) instead
+    = note: this error originates in the macro `$crate::__macro_support::format_args` which comes from the expansion of the macro `info` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: no method named `sign_payload` found for reference `&WebhookApprovalUi` in the current scope
+   --> crates/response/src/approval.rs:277:50
+    |
+277 |             .header("X-Netsword-Signature", self.sign_payload(&payload)?);
+    |                                                  ^^^^^^^^^^^^ method not found in `&WebhookApprovalUi`
+
+error[E0609]: no field `action` on type `types::ExecutionResult`
+  --> crates/response/src/engine.rs:87:50
+   |
+87 |                     executed_actions.push(result.action);
+   |                                                  ^^^^^^ unknown field
+   |
+   = note: available fields are: `action_id`, `success`, `message`, `handle`, `rollback_info` ... and 2 others
+
+error[E0432]: unresolved imports `opentelemetry_sdk::metrics::AggregationSelector`, `opentelemetry_sdk::metrics::View`
+ --> crates/telemetry/src/metrics.rs:7:81
+  |
+7 | use opentelemetry_sdk::metrics::{SdkMeterProvider, PeriodicReader, Aggregation, AggregationSelector, View};
+  |                                                                                 ^^^^^^^^^^^^^^^^^^^  ^^^^ no `View` in `metrics`
+  |                                                                                 |
+  |                                                                                 no `AggregationSelector` in `metrics`
+  |
+help: a similar name exists in the module (notice the capitalization)
+  |
+7 - use opentelemetry_sdk::metrics::{SdkMeterProvider, PeriodicReader, Aggregation, AggregationSelector, View};
+7 + use opentelemetry_sdk::metrics::{SdkMeterProvider, PeriodicReader, Aggregation, AggregationSelector, view};
+  |
+
+error[E0624]: associated function `failure` is private
+   --> crates/response/src/engine.rs:247:56
+    |
+247 |                 let _ = callback.send(ExecutionResult::failure(
+    |                                                        ^^^^^^^ private associated function
+    |
+   ::: crates/response/src/actions.rs:517:5
+    |
+517 |     fn failure(action_id: String, message: String) -> Self {
+    |     ------------------------------------------------------ private associated function defined here
+
+error[E0624]: associated function `failure` is private
+   --> crates/response/src/engine.rs:259:56
+    |
+259 |                 let _ = callback.send(ExecutionResult::failure(
+    |                                                        ^^^^^^^ private associated function
+    |
+   ::: crates/response/src/actions.rs:517:5
+    |
+517 |     fn failure(action_id: String, message: String) -> Self {
+    |     ------------------------------------------------------ private associated function defined here
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:55:13
+    |
+ 55 |             vlan_mgr.get_host_vlan(ip).await?
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:68:13
+    |
+ 68 |             vlan_mgr.move_host_to_vlan(ip, quarantine_vlan).await?;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `DhcpManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:73:18
+    |
+ 73 |             Some(dhcp_mgr.renew_lease(ip, &self.config.quarantine_network).await?)
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DhcpManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:163:14
+    |
+162 | pub trait DhcpManager {
+    |           ----------- this trait is not dyn compatible...
+163 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    |              ^^^^^^^^^^^ ...because method `renew_lease` is `async`
+164 |     async fn release_lease(&self, lease_id: &str) -> Result<()>;
+    |              ^^^^^^^^^^^^^ ...because method `release_lease` is `async`
+    = help: consider moving `renew_lease` to another trait
+    = help: consider moving `release_lease` to another trait
+    = help: the following types implement `DhcpManager`:
+              quarantine::IscDhcpManager
+              quarantine::KeaDhcpManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `DhcpManager` for this new enum and using it instead
+    = note: `DhcpManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0432]: unresolved imports `opentelemetry_sdk::logs::BatchLogRecordProcessor`, `opentelemetry_sdk::logs::Config`
+ --> crates/telemetry/src/logs.rs:5:50
+  |
+5 | use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogRecordProcessor, Config as LogConfig};
+  |                                                  ^^^^^^^^^^^^^^^^^^^^^^^  ------^^^^^^^^^^^^^
+  |                                                  |                        |
+  |                                                  |                        no `Config` in `logs`
+  |                                                  no `BatchLogRecordProcessor` in `logs`
+  |
+help: a similar name exists in the module
+  |
+5 - use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogRecordProcessor, Config as LogConfig};
+5 + use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogProcessor, Config as LogConfig};
+  |
+
+error[E0432]: unresolved import `opentelemetry_sdk::logs::BatchLogRecordProcessor`
+  --> crates/telemetry/src/exporters.rs:11:50
+   |
+11 | use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogRecordProcessor};
+   |                                                  ^^^^^^^^^^^^^^^^^^^^^^^ no `BatchLogRecordProcessor` in `logs`
+   |
+help: a similar name exists in the module
+   |
+11 - use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogRecordProcessor};
+11 + use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogProcessor};
+   |
+
+error[E0308]: mismatched types
+   --> crates/response/src/engine.rs:302:9
+    |
+302 |         self.action_executor.rollback_action(action_id).await
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Result<ExecutionResult, Error>`, found `ExecutionResult`
+    |
+    = note: expected enum `Result<ExecutionResult, anyhow::Error>`
+             found struct `ExecutionResult`
+help: try wrapping the expression in `Ok`
+    |
+302 |         Ok(self.action_executor.rollback_action(action_id).await)
+    |         +++                                                     +
+
+error[E0507]: cannot move out of `*tx` which is behind a shared reference
+   --> crates/response/src/engine.rs:336:21
+    |
+336 |             let _ = tx.send(());
+    |                     ^^ -------- `*tx` moved due to this method call
+    |                     |
+    |                     move occurs because `*tx` has type `tokio::sync::oneshot::Sender<()>`, which does not implement the `Copy` trait
+    |
+note: `tokio::sync::oneshot::Sender::<T>::send` takes ownership of the receiver `self`, which moves `*tx`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/oneshot.rs:622:21
+    |
+622 |     pub fn send(mut self, t: T) -> Result<(), T> {
+    |                     ^^^^
+
+error[E0038]: the trait `FirewallBackendTrait` is not dyn compatible
+   --> crates/response/src/firewall.rs:22:30
+    |
+ 22 |         let backend: Box<dyn FirewallBackendTrait + Send + Sync> = match config.backend {
+    |                              ^^^^^^^^^^^^^^^^^^^^ `FirewallBackendTrait` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/firewall.rs:162:14
+    |
+161 | trait FirewallBackendTrait {
+    |       -------------------- this trait is not dyn compatible...
+162 |     async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle>;
+    |              ^^^^^^^^ ...because method `add_rule` is `async`
+163 |     async fn remove_rule(&self, handle: u64) -> Result<()>;
+    |              ^^^^^^^^^^^ ...because method `remove_rule` is `async`
+164 |     async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle>;
+    |              ^^^^^^^^^^ ...because method `rate_limit` is `async`
+    = help: consider moving `remove_rule` to another trait
+    = help: consider moving `add_rule` to another trait
+    = help: consider moving `rate_limit` to another trait
+    = help: the following types implement `FirewallBackendTrait`:
+              firewall::NftablesBackend
+              firewall::IptablesBackend
+              firewall::EbpfBackend
+              firewall::WfpBackend
+            consider defining an enum where each variant holds one of these types,
+            implementing `FirewallBackendTrait` for this new enum and using it instead
+
+error[E0038]: the trait `FirewallBackendTrait` is not dyn compatible
+   --> crates/response/src/firewall.rs:31:13
+    |
+ 31 |             backend,
+    |             ^^^^^^^ `FirewallBackendTrait` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/firewall.rs:162:14
+    |
+161 | trait FirewallBackendTrait {
+    |       -------------------- this trait is not dyn compatible...
+162 |     async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle>;
+    |              ^^^^^^^^ ...because method `add_rule` is `async`
+163 |     async fn remove_rule(&self, handle: u64) -> Result<()>;
+    |              ^^^^^^^^^^^ ...because method `remove_rule` is `async`
+164 |     async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle>;
+    |              ^^^^^^^^^^ ...because method `rate_limit` is `async`
+    = help: consider moving `remove_rule` to another trait
+    = help: consider moving `add_rule` to another trait
+    = help: consider moving `rate_limit` to another trait
+    = help: the following types implement `FirewallBackendTrait`:
+              firewall::NftablesBackend
+              firewall::IptablesBackend
+              firewall::EbpfBackend
+              firewall::WfpBackend
+            consider defining an enum where each variant holds one of these types,
+            implementing `FirewallBackendTrait` for this new enum and using it instead
+
+error: cannot find derive macro `Serialize` in this scope
+   --> crates/telemetry/src/redaction.rs:243:24
+    |
+243 | #[derive(Debug, Clone, Serialize, Deserialize)]
+    |                        ^^^^^^^^^
+
+error[E0599]: no method named `write_all` found for mutable reference `&mut tokio::process::ChildStdin` in the current scope
+   --> crates/response/src/firewall.rs:239:14
+    |
+230 |         let output = tokio::process::Command::new("nft")
+231 |             .args(["-f", "-"])
+232 |             .stdin(std::process::Stdio::piped())
+233 |             .stdout(std::process::Stdio::piped())
+234 |             .stderr(std::process::Stdio::piped())
+235 |             .spawn()?
+236 |             .stdin
+237 |             .as_mut()
+238 |             .unwrap()
+239 |             .write_all(cmd.as_bytes())
+    |              ^^^^^^^^^
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `AsyncWriteExt` which provides `write_all` is implemented but not in scope; perhaps you want to import it
+    |
+  3 + use tokio::io::AsyncWriteExt;
+    |
+help: there is a method `write` with a similar name
+    |
+239 -             .write_all(cmd.as_bytes())
+239 +             .write(cmd.as_bytes())
+    |
+
+error[E0599]: no method named `write_all` found for mutable reference `&mut tokio::process::ChildStdin` in the current scope
+   --> crates/response/src/firewall.rs:256:14
+    |
+249 |         tokio::process::Command::new("nft")
+250 |             .args(["-f", "-"])
+251 |             .stdin(std::process::Stdio::piped())
+252 |             .spawn()?
+253 |             .stdin
+254 |             .as_mut()
+255 |             .unwrap()
+256 |             .write_all(cmd.as_bytes())
+    |              ^^^^^^^^^
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `AsyncWriteExt` which provides `write_all` is implemented but not in scope; perhaps you want to import it
+    |
+  3 + use tokio::io::AsyncWriteExt;
+    |
+help: there is a method `write` with a similar name
+    |
+256 -             .write_all(cmd.as_bytes())
+256 +             .write(cmd.as_bytes())
+    |
+
+error[E0599]: no method named `write_all` found for mutable reference `&mut tokio::process::ChildStdin` in the current scope
+   --> crates/response/src/firewall.rs:274:14
+    |
+267 |         tokio::process::Command::new("nft")
+268 |             .args(["-f", "-"])
+269 |             .stdin(std::process::Stdio::piped())
+270 |             .spawn()?
+271 |             .stdin
+272 |             .as_mut()
+273 |             .unwrap()
+274 |             .write_all(cmd.as_bytes())
+    |              ^^^^^^^^^
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `AsyncWriteExt` which provides `write_all` is implemented but not in scope; perhaps you want to import it
+    |
+  3 + use tokio::io::AsyncWriteExt;
+    |
+help: there is a method `write` with a similar name
+    |
+274 -             .write_all(cmd.as_bytes())
+274 +             .write(cmd.as_bytes())
+    |
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:96:13
+    |
+ 96 |             vlan_mgr.move_host_to_vlan(ip, original_vlan).await?;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `DhcpManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:101:13
+    |
+101 |             dhcp_mgr.release_lease(lease_id).await?;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DhcpManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:163:14
+    |
+162 | pub trait DhcpManager {
+    |           ----------- this trait is not dyn compatible...
+163 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    |              ^^^^^^^^^^^ ...because method `renew_lease` is `async`
+164 |     async fn release_lease(&self, lease_id: &str) -> Result<()>;
+    |              ^^^^^^^^^^^^^ ...because method `release_lease` is `async`
+    = help: consider moving `renew_lease` to another trait
+    = help: consider moving `release_lease` to another trait
+    = help: the following types implement `DhcpManager`:
+              quarantine::IscDhcpManager
+              quarantine::KeaDhcpManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `DhcpManager` for this new enum and using it instead
+    = note: `DhcpManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error: cannot find derive macro `Deserialize` in this scope
+   --> crates/telemetry/src/redaction.rs:243:35
+    |
+243 | #[derive(Debug, Clone, Serialize, Deserialize)]
+    |                                   ^^^^^^^^^^^
+
+warning: method call on a diverging inference variable
+   --> crates/response/src/quarantine.rs:283:50
+    |
+283 |         let result: serde_json::Value = response.json().await?;
+    |                                                  ^^^^
+    |
+    = help: consider providing a type annotation
+    = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+    = note: for more information, see issue #156047 <https://github.com/rust-lang/rust/issues/156047>
+    = note: `#[warn(method_call_on_diverging_infer_var)]` (part of `#[warn(future_incompatible)]`) on by default
+
+error[E0599]: no method named `json` found for type `!` in the current scope
+   --> crates/response/src/quarantine.rs:283:50
+    |
+283 |         let result: serde_json::Value = response.json().await?;
+    |                                                  ^^^^ method not found in `!`
+
+error[E0038]: the trait `FirewallBackendTrait` is not dyn compatible
+   --> crates/response/src/firewall.rs:16:18
+    |
+ 16 |     backend: Box<dyn FirewallBackendTrait + Send + Sync>,
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `FirewallBackendTrait` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/firewall.rs:162:14
+    |
+161 | trait FirewallBackendTrait {
+    |       -------------------- this trait is not dyn compatible...
+162 |     async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle>;
+    |              ^^^^^^^^ ...because method `add_rule` is `async`
+163 |     async fn remove_rule(&self, handle: u64) -> Result<()>;
+    |              ^^^^^^^^^^^ ...because method `remove_rule` is `async`
+164 |     async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle>;
+    |              ^^^^^^^^^^ ...because method `rate_limit` is `async`
+    = help: consider moving `remove_rule` to another trait
+    = help: consider moving `add_rule` to another trait
+    = help: consider moving `rate_limit` to another trait
+    = help: the following types implement `FirewallBackendTrait`:
+              firewall::NftablesBackend
+              firewall::IptablesBackend
+              firewall::EbpfBackend
+              firewall::WfpBackend
+            consider defining an enum where each variant holds one of these types,
+            implementing `FirewallBackendTrait` for this new enum and using it instead
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:17:30
+    |
+ 17 |     vlan_manager: Option<Arc<dyn VlanManager + Send + Sync>>,
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `DhcpManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:18:30
+    |
+ 18 |     dhcp_manager: Option<Arc<dyn DhcpManager + Send + Sync>>,
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DhcpManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:163:14
+    |
+162 | pub trait DhcpManager {
+    |           ----------- this trait is not dyn compatible...
+163 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    |              ^^^^^^^^^^^ ...because method `renew_lease` is `async`
+164 |     async fn release_lease(&self, lease_id: &str) -> Result<()>;
+    |              ^^^^^^^^^^^^^ ...because method `release_lease` is `async`
+    = help: consider moving `renew_lease` to another trait
+    = help: consider moving `release_lease` to another trait
+    = help: the following types implement `DhcpManager`:
+              quarantine::IscDhcpManager
+              quarantine::KeaDhcpManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `DhcpManager` for this new enum and using it instead
+    = note: `DhcpManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:31:50
+    |
+ 31 |     pub fn with_vlan_manager(mut self, vlan: Arc<dyn VlanManager + Send + Sync>) -> Self {
+    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+help: you might have meant to use `Self` to refer to the implementing type
+    |
+ 31 -     pub fn with_vlan_manager(mut self, vlan: Arc<dyn VlanManager + Send + Sync>) -> Self {
+ 31 +     pub fn with_vlan_manager(mut self, vlan: Arc<Self>) -> Self {
+    |
+
+error[E0038]: the trait `DhcpManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:36:50
+    |
+ 36 |     pub fn with_dhcp_manager(mut self, dhcp: Arc<dyn DhcpManager + Send + Sync>) -> Self {
+    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DhcpManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:163:14
+    |
+162 | pub trait DhcpManager {
+    |           ----------- this trait is not dyn compatible...
+163 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    |              ^^^^^^^^^^^ ...because method `renew_lease` is `async`
+164 |     async fn release_lease(&self, lease_id: &str) -> Result<()>;
+    |              ^^^^^^^^^^^^^ ...because method `release_lease` is `async`
+    = help: consider moving `renew_lease` to another trait
+    = help: consider moving `release_lease` to another trait
+    = help: the following types implement `DhcpManager`:
+              quarantine::IscDhcpManager
+              quarantine::KeaDhcpManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `DhcpManager` for this new enum and using it instead
+    = note: `DhcpManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+help: you might have meant to use `Self` to refer to the implementing type
+    |
+ 36 -     pub fn with_dhcp_manager(mut self, dhcp: Arc<dyn DhcpManager + Send + Sync>) -> Self {
+ 36 +     pub fn with_dhcp_manager(mut self, dhcp: Arc<Self>) -> Self {
+    |
+
+error[E0433]: cannot find module or crate `hex` in this scope
+   --> crates/response/src/approval.rs:294:12
+    |
+294 |         Ok(hex::encode(mac.finalize().into_bytes()))
+    |            ^^^ use of unresolved module or unlinked crate `hex`
+    |
+    = help: if you wanted to use a crate named `hex`, use `cargo add hex` to add it to your `Cargo.toml`
+
+error[E0277]: the trait bound `tokio::sync::oneshot::Sender<types::ExecutionResult>: Clone` is not satisfied
+  --> crates/response/src/engine.rs:34:5
+   |
+29 | #[derive(Debug, Clone)]
+   |                 ----- in this derive macro expansion
+...
+34 |     callback: Option<tokio::sync::oneshot::Sender<ExecutionResult>>,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `tokio::sync::oneshot::Sender<types::ExecutionResult>`
+   |
+   = note: required for `std::option::Option<tokio::sync::oneshot::Sender<types::ExecutionResult>>` to implement `Clone`
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:26:27
+    |
+ 26 |             vlan_manager: None,
+    |                           ^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `DhcpManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:27:27
+    |
+ 27 |             dhcp_manager: None,
+    |                           ^^^^ `DhcpManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:163:14
+    |
+162 | pub trait DhcpManager {
+    |           ----------- this trait is not dyn compatible...
+163 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    |              ^^^^^^^^^^^ ...because method `renew_lease` is `async`
+164 |     async fn release_lease(&self, lease_id: &str) -> Result<()>;
+    |              ^^^^^^^^^^^^^ ...because method `release_lease` is `async`
+    = help: consider moving `renew_lease` to another trait
+    = help: consider moving `release_lease` to another trait
+    = help: the following types implement `DhcpManager`:
+              quarantine::IscDhcpManager
+              quarantine::KeaDhcpManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `DhcpManager` for this new enum and using it instead
+    = note: `DhcpManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:32:29
+    |
+ 32 |         self.vlan_manager = Some(vlan);
+    |                             ^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `VlanManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:32:29
+    |
+ 32 |         self.vlan_manager = Some(vlan);
+    |                             ^^^^^^^^^^ `VlanManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:156:14
+    |
+155 | pub trait VlanManager {
+    |           ----------- this trait is not dyn compatible...
+156 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    |              ^^^^^^^^^^^^^ ...because method `get_host_vlan` is `async`
+157 |     async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+    |              ^^^^^^^^^^^^^^^^^ ...because method `move_host_to_vlan` is `async`
+    = help: consider moving `get_host_vlan` to another trait
+    = help: consider moving `move_host_to_vlan` to another trait
+    = help: the following types implement `VlanManager`:
+              quarantine::OvsVlanManager
+              quarantine::BridgeVlanManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `VlanManager` for this new enum and using it instead
+    = note: `VlanManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `DhcpManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:37:29
+    |
+ 37 |         self.dhcp_manager = Some(dhcp);
+    |                             ^^^^ `DhcpManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:163:14
+    |
+162 | pub trait DhcpManager {
+    |           ----------- this trait is not dyn compatible...
+163 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    |              ^^^^^^^^^^^ ...because method `renew_lease` is `async`
+164 |     async fn release_lease(&self, lease_id: &str) -> Result<()>;
+    |              ^^^^^^^^^^^^^ ...because method `release_lease` is `async`
+    = help: consider moving `renew_lease` to another trait
+    = help: consider moving `release_lease` to another trait
+    = help: the following types implement `DhcpManager`:
+              quarantine::IscDhcpManager
+              quarantine::KeaDhcpManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `DhcpManager` for this new enum and using it instead
+    = note: `DhcpManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0038]: the trait `DhcpManager` is not dyn compatible
+   --> crates/response/src/quarantine.rs:37:29
+    |
+ 37 |         self.dhcp_manager = Some(dhcp);
+    |                             ^^^^^^^^^^ `DhcpManager` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> crates/response/src/quarantine.rs:163:14
+    |
+162 | pub trait DhcpManager {
+    |           ----------- this trait is not dyn compatible...
+163 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    |              ^^^^^^^^^^^ ...because method `renew_lease` is `async`
+164 |     async fn release_lease(&self, lease_id: &str) -> Result<()>;
+    |              ^^^^^^^^^^^^^ ...because method `release_lease` is `async`
+    = help: consider moving `renew_lease` to another trait
+    = help: consider moving `release_lease` to another trait
+    = help: the following types implement `DhcpManager`:
+              quarantine::IscDhcpManager
+              quarantine::KeaDhcpManager
+            consider defining an enum where each variant holds one of these types,
+            implementing `DhcpManager` for this new enum and using it instead
+    = note: `DhcpManager` may be implemented in other crates; if you want to support your users passing their own types here, you can't refer to a specific type
+
+error[E0433]: cannot find `LogRecordExporter` in `logs`
+  --> crates/telemetry/src/logs.rs:44:71
+   |
+44 |             BatchLogRecordProcessor::builder(opentelemetry_sdk::logs::LogRecordExporter::new(std::io::sink()))
+   |                                                                       ^^^^^^^^^^^^^^^^^ could not find `LogRecordExporter` in `logs`
+
+error[E0277]: the trait bound `tokio::process::Child: Clone` is not satisfied
+   --> crates/response/src/types.rs:339:19
+    |
+333 | #[derive(Debug, Clone)]
+    |                 ----- in this derive macro expansion
+...
+339 |     ScriptProcess(tokio::process::Child),
+    |                   ^^^^^^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `tokio::process::Child`
+
+error[E0277]: the trait bound `dyn Any + Send + Sync: Clone` is not satisfied
+   --> crates/response/src/types.rs:340:12
+    |
+333 | #[derive(Debug, Clone)]
+    |                 ----- in this derive macro expansion
+...
+340 |     Custom(Box<dyn std::any::Any + Send + Sync>),
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Clone` is not implemented for `dyn Any + Send + Sync`
+    |
+    = note: required for `Box<dyn Any + Send + Sync>` to implement `Clone`
+
+error[E0277]: the trait bound `types::ActionHandle: serde::Serialize` is not satisfied
+    --> crates/response/src/types.rs:393:24
+     |
+ 393 | #[derive(Debug, Clone, Serialize, Deserialize)]
+     |                        ^^^^^^^^^ unsatisfied trait bound
+...
+ 398 |     pub handle: Option<ActionHandle>,
+     |     --- required by a bound introduced by this call
+     |
+help: the trait `Serialize` is not implemented for `types::ActionHandle`
+    --> crates/response/src/types.rs:334:1
+     |
+ 334 | pub enum ActionHandle {
+     | ^^^^^^^^^^^^^^^^^^^^^
+     = note: for local types consider adding `#[derive(serde::Serialize)]` to your `types::ActionHandle` type
+     = note: for types from other crates check whether the crate offers a `serde` feature flag
+     = help: the following other types implement trait `Serialize`:
+               &'a T
+               &'a mut T
+               ()
+               (T,)
+               (T0, T1)
+               (T0, T1, T2)
+               (T0, T1, T2, T3)
+               (T0, T1, T2, T3, T4)
+             and 285 others
+     = note: required for `std::option::Option<types::ActionHandle>` to implement `Serialize`
+note: required by a bound in `quarantine::_::_serde::ser::SerializeStruct::serialize_field`
+    --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/ser/mod.rs:1917:21
+     |
+1907 | pub trait SerializeStruct {
+...
+1915 |     fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error>
+1916 |     where
+1917 |         T: ?Sized + Serialize;
+     |                     ^^^^^^^^^ required by this bound in `SerializeStruct::serialize_field`
+     = note: this error originates in the derive macro `Serialize` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `types::ActionHandle: serde::Deserialize<'de>` is not satisfied
+    --> crates/response/src/types.rs:398:17
+     |
+ 398 |     pub handle: Option<ActionHandle>,
+     |                 ^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+     |
+help: the trait `Deserialize<'_>` is not implemented for `types::ActionHandle`
+    --> crates/response/src/types.rs:334:1
+     |
+ 334 | pub enum ActionHandle {
+     | ^^^^^^^^^^^^^^^^^^^^^
+     = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `types::ActionHandle` type
+     = note: for types from other crates check whether the crate offers a `serde` feature flag
+     = help: the following other types implement trait `Deserialize<'de>`:
+               &'a Path
+               &'a [u8]
+               &'a str
+               ()
+               (T,)
+               (T0, T1)
+               (T0, T1, T2)
+               (T0, T1, T2, T3)
+             and 323 others
+     = note: required for `std::option::Option<types::ActionHandle>` to implement `Deserialize<'_>`
+note: required by a bound in `next_element`
+    --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/de/mod.rs:1771:12
+     |
+1749 | pub trait SeqAccess<'de> {
+...
+1769 |     fn next_element<T>(&mut self) -> Result<Option<T>, Self::Error>
+1770 |     where
+1771 |         T: Deserialize<'de>,
+     |            ^^^^^^^^^^^^^^^^ required by this bound in `SeqAccess::next_element`
+
+error[E0277]: the trait bound `types::ActionHandle: serde::Deserialize<'de>` is not satisfied
+    --> crates/response/src/types.rs:398:17
+     |
+ 398 |     pub handle: Option<ActionHandle>,
+     |                 ^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+     |
+help: the trait `Deserialize<'_>` is not implemented for `types::ActionHandle`
+    --> crates/response/src/types.rs:334:1
+     |
+ 334 | pub enum ActionHandle {
+     | ^^^^^^^^^^^^^^^^^^^^^
+     = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `types::ActionHandle` type
+     = note: for types from other crates check whether the crate offers a `serde` feature flag
+     = help: the following other types implement trait `Deserialize<'de>`:
+               &'a Path
+               &'a [u8]
+               &'a str
+               ()
+               (T,)
+               (T0, T1)
+               (T0, T1, T2)
+               (T0, T1, T2, T3)
+             and 323 others
+     = note: required for `std::option::Option<types::ActionHandle>` to implement `Deserialize<'_>`
+note: required by a bound in `next_value`
+    --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/de/mod.rs:1916:12
+     |
+1837 | pub trait MapAccess<'de> {
+...
+1914 |     fn next_value<V>(&mut self) -> Result<V, Self::Error>
+1915 |     where
+1916 |         V: Deserialize<'de>,
+     |            ^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value`
+
+error[E0277]: the trait bound `types::ActionHandle: serde::Deserialize<'de>` is not satisfied
+   --> crates/response/src/types.rs:393:35
+    |
+393 | #[derive(Debug, Clone, Serialize, Deserialize)]
+    |                                   ^^^^^^^^^^^ unsatisfied trait bound
+    |
+help: the trait `Deserialize<'_>` is not implemented for `types::ActionHandle`
+   --> crates/response/src/types.rs:334:1
+    |
+334 | pub enum ActionHandle {
+    | ^^^^^^^^^^^^^^^^^^^^^
+    = note: for local types consider adding `#[derive(serde::Deserialize)]` to your `types::ActionHandle` type
+    = note: for types from other crates check whether the crate offers a `serde` feature flag
+    = help: the following other types implement trait `Deserialize<'de>`:
+              &'a Path
+              &'a [u8]
+              &'a str
+              ()
+              (T,)
+              (T0, T1)
+              (T0, T1, T2)
+              (T0, T1, T2, T3)
+            and 323 others
+    = note: required for `std::option::Option<types::ActionHandle>` to implement `Deserialize<'_>`
+note: required by a bound in `quarantine::_::_serde::__private229::de::missing_field`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.229/src/private/de.rs:26:8
+    |
+ 24 | pub fn missing_field<'de, V, E>(field: &'static str) -> Result<V, E>
+ 25 | where
+ 26 |     V: Deserialize<'de>,
+    |        ^^^^^^^^^^^^^^^^ required by this bound in `missing_field`
+    = note: this error originates in the derive macro `Deserialize` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: unused variable: `start`
+  --> crates/response/src/actions.rs:43:13
+   |
+43 |         let start = SystemTime::now();
+   |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_start`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `config`
+   --> crates/response/src/approval.rs:173:13
+    |
+173 |         let config = self.config.clone();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `handle`
+   --> crates/response/src/engine.rs:200:25
+    |
+200 |             if let Some(handle) = &result.handle {
+    |                         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_handle`
+
+warning: unused variable: `config`
+   --> crates/response/src/firewall.rs:179:18
+    |
+179 |     async fn new(config: &FirewallConfig) -> Result<Self> {
+    |                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `config`
+   --> crates/response/src/firewall.rs:284:18
+    |
+284 |     async fn new(config: &FirewallConfig) -> Result<Self> {
+    |                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `config`
+   --> crates/response/src/firewall.rs:380:18
+    |
+380 |     async fn new(config: &FirewallConfig) -> Result<Self> {
+    |                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `handle`
+   --> crates/response/src/firewall.rs:394:33
+    |
+394 |     async fn remove_rule(&self, handle: u64) -> Result<()> {
+    |                                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_handle`
+
+warning: unused variable: `ip`
+   --> crates/response/src/firewall.rs:399:32
+    |
+399 |     async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+    |                                ^^ help: if this is intentional, prefix it with an underscore: `_ip`
+
+warning: unused variable: `rate_pps`
+   --> crates/response/src/firewall.rs:399:44
+    |
+399 |     async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+    |                                            ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_rate_pps`
+
+warning: unused variable: `config`
+   --> crates/response/src/firewall.rs:409:18
+    |
+409 |     async fn new(config: &FirewallConfig) -> Result<Self> {
+    |                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `handle`
+   --> crates/response/src/firewall.rs:421:33
+    |
+421 |     async fn remove_rule(&self, handle: u64) -> Result<()> {
+    |                                 ^^^^^^ help: if this is intentional, prefix it with an underscore: `_handle`
+
+warning: unused variable: `ip`
+   --> crates/response/src/firewall.rs:425:32
+    |
+425 |     async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+    |                                ^^ help: if this is intentional, prefix it with an underscore: `_ip`
+
+warning: unused variable: `rate_pps`
+   --> crates/response/src/firewall.rs:425:44
+    |
+425 |     async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+    |                                            ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_rate_pps`
+
+warning: unused variable: `output`
+   --> crates/response/src/quarantine.rs:182:13
+    |
+182 |         let output = tokio::process::Command::new("ovs-vsctl")
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_output`
+
+warning: unused variable: `ip`
+   --> crates/response/src/quarantine.rs:215:35
+    |
+215 |     async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>> {
+    |                                   ^^ help: if this is intentional, prefix it with an underscore: `_ip`
+
+warning: unused variable: `network`
+   --> crates/response/src/quarantine.rs:245:45
+    |
+245 |     async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String> {
+    |                                             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_network`
+
+warning: unused variable: `lease_id`
+   --> crates/response/src/quarantine.rs:251:35
+    |
+251 |     async fn release_lease(&self, lease_id: &str) -> Result<()> {
+    |                                   ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_lease_id`
+
+error[E0425]: cannot find value `DEPLOYMENT_ENVIRONMENT` in module `opentelemetry_semantic_conventions::resource`
+   --> crates/telemetry/src/exporters.rs:209:71
+    |
+209 |         .with_attribute(opentelemetry_semantic_conventions::resource::DEPLOYMENT_ENVIRONMENT.string(environment.to_string()))
+    |                                                                       ^^^^^^^^^^^^^^^^^^^^^^ not found in `opentelemetry_semantic_conventions::resource`
+
+error[E0425]: cannot find value `HOST_NAME` in module `opentelemetry_semantic_conventions::resource`
+   --> crates/telemetry/src/exporters.rs:210:71
+    |
+210 |         .with_attribute(opentelemetry_semantic_conventions::resource::HOST_NAME.string(
+    |                                                                       ^^^^^^^^^ not found in `opentelemetry_semantic_conventions::resource`
+    |
+note: found an item that was configured out
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-semantic-conventions-0.28.0/src/resource.rs:246:27
+    |
+245 | #[cfg(feature = "semconv_experimental")]
+    |       -------------------------------- the item is gated behind the `semconv_experimental` feature
+246 | pub use crate::attribute::HOST_NAME;
+    |                           ^^^^^^^^^
+
+warning: unused imports: `Counter`, `Gauge`, `Histogram`, `Key`, `Metadata`, `SharedString`, and `Unit`
+ --> crates/telemetry/src/metrics.rs:4:15
+  |
+4 | use metrics::{Counter, Gauge, Histogram, Key, Unit, Metadata, SharedString};
+  |               ^^^^^^^  ^^^^^  ^^^^^^^^^  ^^^  ^^^^  ^^^^^^^^  ^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Meter`
+ --> crates/telemetry/src/metrics.rs:6:30
+  |
+6 | use opentelemetry::metrics::{Meter, MeterProvider as _};
+  |                              ^^^^^
+
+warning: unused import: `Aggregation`
+ --> crates/telemetry/src/metrics.rs:7:68
+  |
+7 | use opentelemetry_sdk::metrics::{SdkMeterProvider, PeriodicReader, Aggregation, AggregationSelector, View};
+  |                                                                    ^^^^^^^^^^^
+
+warning: unused import: `TelemetryAttributes`
+  --> crates/telemetry/src/metrics.rs:17:35
+   |
+17 | use crate::types::{MetricsConfig, TelemetryAttributes};
+   |                                   ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `Status`
+ --> crates/telemetry/src/traces.rs:4:44
+  |
+4 | use opentelemetry::trace::{Span, SpanKind, Status, Tracer, TracerProvider as _};
+  |                                            ^^^^^^
+
+warning: unused import: `TelemetryAttributes`
+  --> crates/telemetry/src/traces.rs:16:34
+   |
+16 | use crate::types::{TracesConfig, TelemetryAttributes};
+   |                                  ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `TelemetryAttributes`
+  --> crates/telemetry/src/logs.rs:14:32
+   |
+14 | use crate::types::{LogsConfig, TelemetryAttributes};
+   |                                ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::sync::Arc`
+ --> crates/telemetry/src/redaction.rs:7:5
+  |
+7 | use std::sync::Arc;
+  |     ^^^^^^^^^^^^^^
+
+warning: unused imports: `debug` and `warn`
+ --> crates/telemetry/src/redaction.rs:8:15
+  |
+8 | use tracing::{debug, warn};
+  |               ^^^^^  ^^^^
+
+warning: unused import: `RedactionRule`
+  --> crates/telemetry/src/redaction.rs:10:37
+   |
+10 | use crate::types::{RedactionConfig, RedactionRule, IpAnonymizationMode};
+   |                                     ^^^^^^^^^^^^^
+
+warning: unused import: `opentelemetry::metrics::MeterProvider as _`
+ --> crates/telemetry/src/exporters.rs:4:5
+  |
+4 | use opentelemetry::metrics::MeterProvider as _;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `opentelemetry::trace::TracerProvider as _`
+ --> crates/telemetry/src/exporters.rs:5:5
+  |
+5 | use opentelemetry::trace::TracerProvider as _;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `opentelemetry::logs::LoggerProvider as _`
+ --> crates/telemetry/src/exporters.rs:6:5
+  |
+6 | use opentelemetry::logs::LoggerProvider as _;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `PeriodicReader`
+ --> crates/telemetry/src/exporters.rs:9:52
+  |
+9 | use opentelemetry_sdk::metrics::{SdkMeterProvider, PeriodicReader};
+  |                                                    ^^^^^^^^^^^^^^
+
+warning: unused import: `BatchSpanProcessor`
+  --> crates/telemetry/src/exporters.rs:10:51
+   |
+10 | use opentelemetry_sdk::trace::{SdkTracerProvider, BatchSpanProcessor};
+   |                                                   ^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `std::sync::Arc`
+  --> crates/telemetry/src/exporters.rs:14:5
+   |
+14 | use std::sync::Arc;
+   |     ^^^^^^^^^^^^^^
+
+warning: unused import: `PrometheusConfig`
+  --> crates/telemetry/src/exporters.rs:18:80
+   |
+18 | use crate::types::{ExportersConfig, OtlpConfig, OtlpProtocol, OtlpCompression, PrometheusConfig, StdoutConfig, FileConfig, TlsConfig};
+   |                                                                                ^^^^^^^^^^^^^^^^
+
+warning: unused import: `anyhow::Result`
+ --> crates/telemetry/src/types.rs:3:5
+  |
+3 | use anyhow::Result;
+  |     ^^^^^^^^^^^^^^
+
+warning: unused import: `std::time::Duration`
+ --> crates/telemetry/src/types.rs:7:5
+  |
+7 | use std::time::Duration;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+error[E0191]: the value of the associated type `Span` in `opentelemetry::trace::Tracer` must be specified
+  --> crates/telemetry/src/traces.rs:24:21
+   |
+24 |     tracer: Arc<dyn Tracer + Send + Sync>,
+   |                     ^^^^^^
+   |
+help: specify the associated type
+   |
+24 |     tracer: Arc<dyn Tracer<Span = /* Type */> + Send + Sync>,
+   |                           +++++++++++++++++++
+
+error[E0191]: the value of the associated type `Span` in `opentelemetry::trace::Tracer` must be specified
+   --> crates/telemetry/src/traces.rs:120:21
+    |
+120 |     tracer: Arc<dyn Tracer + Send + Sync>,
+    |                     ^^^^^^
+    |
+help: specify the associated type
+    |
+120 |     tracer: Arc<dyn Tracer<Span = /* Type */> + Send + Sync>,
+    |                           +++++++++++++++++++
+
+error[E0191]: the value of the associated type `LogRecord` in `Logger` must be specified
+  --> crates/telemetry/src/logs.rs:22:21
+   |
+22 |     logger: Arc<dyn Logger + Send + Sync>,
+   |                     ^^^^^^
+   |
+help: specify the associated type
+   |
+22 |     logger: Arc<dyn Logger<LogRecord = /* Type */> + Send + Sync>,
+   |                           ++++++++++++++++++++++++
+
+error[E0191]: the value of the associated type `Span` in `opentelemetry::trace::Tracer` must be specified
+   --> crates/telemetry/src/traces.rs:128:32
+    |
+128 |     pub fn new(tracer: Arc<dyn Tracer + Send + Sync>, name: impl Into<String>) -> Self {
+    |                                ^^^^^^
+    |
+help: specify the associated type
+    |
+128 |     pub fn new(tracer: Arc<dyn Tracer<Span = /* Type */> + Send + Sync>, name: impl Into<String>) -> Self {
+    |                                      +++++++++++++++++++
+
+error[E0038]: the trait `opentelemetry::trace::Span` is not dyn compatible
+   --> crates/telemetry/src/traces.rs:84:14
+    |
+ 84 |     ) -> Box<dyn Span> {
+    |              ^^^^^^^^ `opentelemetry::trace::Span` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.28.0/src/trace/span.rs:59:8
+    |
+ 59 |     fn add_event<T>(&mut self, name: T, attributes: Vec<KeyValue>)
+    |        ^^^^^^^^^ the trait is not dyn compatible because method `add_event` has generic type parameters
+...
+ 87 |     fn add_event_with_timestamp<T>(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^ the trait is not dyn compatible because method `add_event_with_timestamp` has generic type parameters
+...
+136 |     fn set_attributes(&mut self, attributes: impl IntoIterator<Item = KeyValue>) {
+    |        ^^^^^^^^^^^^^^ the trait is not dyn compatible because method `set_attributes` has generic type parameters
+...
+153 |     fn update_name<T>(&mut self, new_name: T)
+    |        ^^^^^^^^^^^ the trait is not dyn compatible because method `update_name` has generic type parameters
+    = help: the following types implement `opentelemetry::trace::Span`:
+              opentelemetry::global::BoxedSpan
+              opentelemetry::trace::noop::NoopSpan
+              opentelemetry_sdk::trace::Span
+            consider defining an enum where each variant holds one of these types,
+            implementing `opentelemetry::trace::Span` for this new enum and using it instead
+help: you might have meant to use `Self` to refer to the implementing type
+    |
+ 84 -     ) -> Box<dyn Span> {
+ 84 +     ) -> Box<Self> {
+    |
+
+error[E0191]: the value of the associated type `Span` in `opentelemetry::trace::Tracer` must be specified
+   --> crates/telemetry/src/traces.rs:106:37
+    |
+106 |     pub fn tracer(&self) -> Arc<dyn Tracer + Send + Sync> {
+    |                                     ^^^^^^
+    |
+help: specify the associated type
+    |
+106 |     pub fn tracer(&self) -> Arc<dyn Tracer<Span = /* Type */> + Send + Sync> {
+    |                                           +++++++++++++++++++
+
+error[E0038]: the trait `opentelemetry::trace::Span` is not dyn compatible
+   --> crates/telemetry/src/traces.rs:153:31
+    |
+153 |     pub fn start(self) -> Box<dyn Span> {
+    |                               ^^^^^^^^ `opentelemetry::trace::Span` is not dyn compatible
+    |
+note: for a trait to be dyn compatible it needs to allow building a vtable
+      for more information, visit <https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility>
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.28.0/src/trace/span.rs:59:8
+    |
+ 59 |     fn add_event<T>(&mut self, name: T, attributes: Vec<KeyValue>)
+    |        ^^^^^^^^^ the trait is not dyn compatible because method `add_event` has generic type parameters
+...
+ 87 |     fn add_event_with_timestamp<T>(
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^ the trait is not dyn compatible because method `add_event_with_timestamp` has generic type parameters
+...
+136 |     fn set_attributes(&mut self, attributes: impl IntoIterator<Item = KeyValue>) {
+    |        ^^^^^^^^^^^^^^ the trait is not dyn compatible because method `set_attributes` has generic type parameters
+...
+153 |     fn update_name<T>(&mut self, new_name: T)
+    |        ^^^^^^^^^^^ the trait is not dyn compatible because method `update_name` has generic type parameters
+    = help: the following types implement `opentelemetry::trace::Span`:
+              opentelemetry::global::BoxedSpan
+              opentelemetry::trace::noop::NoopSpan
+              opentelemetry_sdk::trace::Span
+            consider defining an enum where each variant holds one of these types,
+            implementing `opentelemetry::trace::Span` for this new enum and using it instead
+help: you might have meant to use `Self` to refer to the implementing type
+    |
+153 -     pub fn start(self) -> Box<dyn Span> {
+153 +     pub fn start(self) -> Box<Self> {
+    |
+
+error[E0191]: the value of the associated type `LogRecord` in `Logger` must be specified
+   --> crates/telemetry/src/logs.rs:129:37
+    |
+129 |     pub fn logger(&self) -> Arc<dyn Logger + Send + Sync> {
+    |                                     ^^^^^^
+    |
+help: specify the associated type
+    |
+129 |     pub fn logger(&self) -> Arc<dyn Logger<LogRecord = /* Type */> + Send + Sync> {
+    |                                           ++++++++++++++++++++++++
+
+error[E0433]: cannot find module or crate `reqwest` in this scope
+   --> crates/response/src/approval.rs:251:13
+    |
+251 |     client: reqwest::Client,
+    |             ^^^^^^^ use of unresolved module or unlinked crate `reqwest`
+    |
+    = help: if you wanted to use a crate named `reqwest`, use `cargo add reqwest` to add it to your `Cargo.toml`
+
+Some errors have detailed explanations: E0038, E0277, E0308, E0407, E0425, E0432, E0433, E0507, E0599...
+error[E0599]: no method named `with_tonic` found for struct `opentelemetry_otlp::metric::MetricExporterBuilder<C>` in the current scope
+  --> crates/telemetry/src/exporters.rs:81:14
+   |
+80 |         let mut metric_builder = MetricExporter::builder()
+81 |             .with_tonic()
+   |              ^^^^^^^^^^ method not found in `opentelemetry_otlp::metric::MetricExporterBuilder<NoExporterBuilderSet>`
+
+warning: `netsword-response` (lib) generated 40 warnings
+error: could not compile `netsword-response` (lib) due to 87 previous errors; 41 warnings emitted
+error[E0599]: no method named `with_tonic` found for struct `opentelemetry_otlp::span::SpanExporterBuilder<C>` in the current scope
+  --> crates/telemetry/src/exporters.rs:86:14
+   |
+85 |         let mut trace_builder = SpanExporter::builder()
+86 |             .with_tonic()
+   |              ^^^^^^^^^^ method not found in `opentelemetry_otlp::span::SpanExporterBuilder<NoExporterBuilderSet>`
+
+error[E0599]: no method named `with_tonic` found for struct `opentelemetry_otlp::logs::LogExporterBuilder<C>` in the current scope
+  --> crates/telemetry/src/exporters.rs:91:14
+   |
+90 |         let mut log_builder = LogExporter::builder()
+91 |             .with_tonic()
+   |              ^^^^^^^^^^ method not found in `opentelemetry_otlp::logs::LogExporterBuilder<NoExporterBuilderSet>`
+
+error[E0599]: no method named `string` found for reference `&'static str` in the current scope
+  --> crates/telemetry/src/metrics.rs:42:42
+   |
+42 |             .with_attribute(SERVICE_NAME.string("netsword"))
+   |                                          ^^^^^^
+   |
+help: there is a method `to_string` with a similar name, but with different arguments
+  --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/string.rs:2956:4
+
+error[E0599]: no method named `with_metric_prefix` found for struct `PrometheusBuilder` in the current scope
+  --> crates/telemetry/src/metrics.rs:66:18
+   |
+64 |             let builder = PrometheusBuilder::new()
+65 |                 .with_http_listener(exporters.prometheus_bind_address().parse().unwrap())
+66 |                 .with_metric_prefix("netsword")
+   |                  ^^^^^^^^^^^^^^^^^^ method not found in `PrometheusBuilder`
+
+error[E0599]: no method named `init` found for struct `InstrumentBuilder<'a, T>` in the current scope
+   --> crates/telemetry/src/metrics.rs:100:52
+    |
+100 |         let counter = self.meter.f64_counter(name).init();
+    |                                                    ^^^^ method not found in `InstrumentBuilder<'_, opentelemetry::metrics::Counter<f64>>`
+
+error[E0599]: no method named `un_or` found for enum `std::option::Option<T>` in the current scope
+   --> crates/telemetry/src/metrics.rs:109:29
+    |
+109 |             .with_unit(unit.un_or(""))
+    |                             ^^^^^
+    |
+help: there is a method `unwrap_or` with a similar name
+    |
+109 |             .with_unit(unit.unwrap_or(""))
+    |                               ++++
+
+error[E0599]: no method named `init` found for struct `InstrumentBuilder<'a, T>` in the current scope
+   --> crates/telemetry/src/metrics.rs:110:14
+    |
+106 |         let counter = self.meter
+107 |             .f64_counter(name)
+108 |             .with_description(description)
+109 |             .with_unit(unit.un_or(""))
+110 |             .init();
+    |              ^^^^ method not found in `InstrumentBuilder<'_, opentelemetry::metrics::Counter<f64>>`
+
+error[E0599]: no method named `un_or` found for enum `std::option::Option<T>` in the current scope
+   --> crates/telemetry/src/metrics.rs:119:29
+    |
+119 |             .with_unit(unit.un_or(""))
+    |                             ^^^^^
+    |
+help: there is a method `unwrap_or` with a similar name
+    |
+119 |             .with_unit(unit.unwrap_or(""))
+    |                               ++++
+
+error[E0599]: no method named `init` found for struct `InstrumentBuilder<'a, T>` in the current scope
+   --> crates/telemetry/src/metrics.rs:120:14
+    |
+116 |         let gauge = self.meter
+117 |             .f64_gauge(name)
+118 |             .with_description(description)
+119 |             .with_unit(unit.un_or(""))
+120 |             .init();
+    |              ^^^^ method not found in `InstrumentBuilder<'_, opentelemetry::metrics::Gauge<f64>>`
+
+error[E0599]: no method named `un_or` found for enum `std::option::Option<T>` in the current scope
+   --> crates/telemetry/src/metrics.rs:129:29
+    |
+129 |             .with_unit(unit.un_or(""))
+    |                             ^^^^^
+    |
+help: there is a method `unwrap_or` with a similar name
+    |
+129 |             .with_unit(unit.unwrap_or(""))
+    |                               ++++
+
+error[E0599]: no method named `init` found for struct `HistogramBuilder<'a, T>` in the current scope
+   --> crates/telemetry/src/metrics.rs:130:14
+    |
+126 |         let histogram = self.meter
+127 |             .f64_histogram(name)
+128 |             .with_description(description)
+129 |             .with_unit(unit.un_or(""))
+130 |             .init();
+    |              ^^^^ method not found in `HistogramBuilder<'_, opentelemetry::metrics::Histogram<f64>>`
+
+error[E0599]: no method named `string` found for reference `&'static str` in the current scope
+  --> crates/telemetry/src/traces.rs:35:42
+   |
+35 |             .with_attribute(SERVICE_NAME.string("netsword"))
+   |                                          ^^^^^^
+   |
+help: there is a method `to_string` with a similar name, but with different arguments
+  --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/string.rs:2956:4
+
+error[E0599]: no method named `with_batch_timeout` found for struct `BatchSpanProcessorBuilder<E>` in the current scope
+  --> crates/telemetry/src/traces.rs:41:18
+   |
+40 |             BatchSpanProcessor::builder(otlp_exporter)
+41 |                 .with_batch_timeout(Duration::from_secs(5))
+   |                  ^^^^^^^^^^^^^^^^^^ method not found in `BatchSpanProcessorBuilder<opentelemetry_otlp::SpanExporter>`
+
+error[E0782]: expected a type, found a trait
+  --> crates/telemetry/src/traces.rs:46:41
+   |
+46 |             BatchSpanProcessor::builder(opentelemetry_sdk::trace::SpanExporter::new(std::io::sink()))
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  --- not an associated item of trait `SpanExporter`, so `SpanExporter` is interpreted as a type
+   |
+help: you can add the `dyn` keyword if you want a trait object
+   |
+46 |             BatchSpanProcessor::builder(<dyn opentelemetry_sdk::trace::SpanExporter>::new(std::io::sink()))
+   |                                         ++++                                       +
+
+warning: use of deprecated method `opentelemetry_sdk::trace::TracerProviderBuilder::with_config`: Config is becoming a private type. Use Builder::with_{config_name}(resource) instead. ex: Builder::with_resource(resource)
+  --> crates/telemetry/src/traces.rs:57:14
+   |
+57 |             .with_config(Config::default().with_sampler(sampler))
+   |              ^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `opentelemetry_sdk::trace::Config::with_sampler`: Config is becoming private. Please use Builder::with_sampler(...) instead.
+  --> crates/telemetry/src/traces.rs:57:44
+   |
+57 |             .with_config(Config::default().with_sampler(sampler))
+   |                                            ^^^^^^^^^^^^
+
+error[E0277]: the trait bound `SdkTracer: opentelemetry::trace::tracer::Tracer` is not satisfied
+   --> crates/telemetry/src/traces.rs:102:52
+    |
+102 |         tracing_opentelemetry::layer().with_tracer(self.tracer.clone())
+    |                                        ----------- ^^^^^^^^^^^^^^^^^^^ the trait `opentelemetry::trace::tracer::Tracer` is not implemented for `SdkTracer`
+    |                                        |
+    |                                        required by a bound introduced by this call
+    |
+note: there are multiple different versions of crate `opentelemetry` in the dependency graph
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.26.0/src/trace/tracer.rs:121:1
+    |
+121 | pub trait Tracer {
+    | ^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.28.0/src/trace/tracer.rs:121:1
+    |
+121 | pub trait Tracer {
+    | ---------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `opentelemetry::trace::tracer::Tracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.26.0/src/global/trace.rs:259:1
+    |
+259 | impl trace::Tracer for BoxedTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry::global::trace::BoxedTracer`
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.26.0/src/trace/noop.rs:120:1
+    |
+120 | impl trace::Tracer for NoopTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry::trace::noop::NoopTracer`
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry_sdk-0.26.0/src/trace/tracer.rs:179:1
+    |
+179 | impl opentelemetry::trace::Tracer for Tracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry_sdk::trace::tracer::Tracer`
+    = note: there are multiple different versions of crate `opentelemetry_sdk` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-opentelemetry-0.27.0/src/layer.rs:610:17
+    |
+522 | impl<S, T> OpenTelemetryLayer<S, T>
+...
+608 |     pub fn with_tracer<Tracer>(self, tracer: Tracer) -> OpenTelemetryLayer<S, Tracer>
+609 |     where
+610 |         Tracer: otel::Tracer + PreSampledTracer + 'static,
+    |                 ^^^^^^^^^^^^ required by this bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+
+error[E0277]: the trait bound `SdkTracer: PreSampledTracer` is not satisfied
+   --> crates/telemetry/src/traces.rs:102:52
+    |
+102 |         tracing_opentelemetry::layer().with_tracer(self.tracer.clone())
+    |                                        ----------- ^^^^^^^^^^^^^^^^^^^ the trait `PreSampledTracer` is not implemented for `SdkTracer`
+    |                                        |
+    |                                        required by a bound introduced by this call
+    |
+help: the following other types implement trait `PreSampledTracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-opentelemetry-0.27.0/src/tracer.rs:52:1
+    |
+ 52 | impl PreSampledTracer for noop::NoopTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry::trace::noop::NoopTracer`
+...
+ 66 | impl PreSampledTracer for SdkTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry_sdk::trace::tracer::Tracer`
+    = note: there are multiple different versions of crate `opentelemetry_sdk` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-opentelemetry-0.27.0/src/layer.rs:610:32
+    |
+522 | impl<S, T> OpenTelemetryLayer<S, T>
+...
+608 |     pub fn with_tracer<Tracer>(self, tracer: Tracer) -> OpenTelemetryLayer<S, Tracer>
+609 |     where
+610 |         Tracer: otel::Tracer + PreSampledTracer + 'static,
+    |                                ^^^^^^^^^^^^^^^^ required by this bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+
+error[E0599]: no method named `string` found for reference `&'static str` in the current scope
+  --> crates/telemetry/src/logs.rs:33:42
+   |
+33 |             .with_attribute(SERVICE_NAME.string("netsword"))
+   |                                          ^^^^^^
+   |
+help: there is a method `to_string` with a similar name, but with different arguments
+  --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/string.rs:2956:4
+
+error[E0599]: no method named `with_log_record_processor` found for struct `LoggerProviderBuilder` in the current scope
+  --> crates/telemetry/src/logs.rs:51:14
+   |
+49 |         let provider = SdkLoggerProvider::builder()
+50 |             .with_resource(resource)
+51 |             .with_log_record_processor(log_processor)
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: there is a method `with_log_processor` with a similar name
+   |
+51 -             .with_log_record_processor(log_processor)
+51 +             .with_log_processor(log_processor)
+   |
+
+error[E0277]: the trait bound `SdkTracer: opentelemetry::trace::tracer::Tracer` is not satisfied
+   --> crates/telemetry/src/logs.rs:125:52
+    |
+125 |         tracing_opentelemetry::layer().with_tracer(self.exporters.tracer())
+    |                                        ----------- ^^^^^^^^^^^^^^^^^^^^^^^ the trait `opentelemetry::trace::tracer::Tracer` is not implemented for `SdkTracer`
+    |                                        |
+    |                                        required by a bound introduced by this call
+    |
+note: there are multiple different versions of crate `opentelemetry` in the dependency graph
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.26.0/src/trace/tracer.rs:121:1
+    |
+121 | pub trait Tracer {
+    | ^^^^^^^^^^^^^^^^ this is the expected trait
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.28.0/src/trace/tracer.rs:121:1
+    |
+121 | pub trait Tracer {
+    | ---------------- this is the found trait
+    = help: you can use `cargo tree` to explore your dependency tree
+help: the following other types implement trait `opentelemetry::trace::tracer::Tracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.26.0/src/global/trace.rs:259:1
+    |
+259 | impl trace::Tracer for BoxedTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry::global::trace::BoxedTracer`
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-0.26.0/src/trace/noop.rs:120:1
+    |
+120 | impl trace::Tracer for NoopTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry::trace::noop::NoopTracer`
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry_sdk-0.26.0/src/trace/tracer.rs:179:1
+    |
+179 | impl opentelemetry::trace::Tracer for Tracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry_sdk::trace::tracer::Tracer`
+    = note: there are multiple different versions of crate `opentelemetry_sdk` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-opentelemetry-0.27.0/src/layer.rs:610:17
+    |
+522 | impl<S, T> OpenTelemetryLayer<S, T>
+...
+608 |     pub fn with_tracer<Tracer>(self, tracer: Tracer) -> OpenTelemetryLayer<S, Tracer>
+609 |     where
+610 |         Tracer: otel::Tracer + PreSampledTracer + 'static,
+    |                 ^^^^^^^^^^^^ required by this bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+
+error[E0277]: the trait bound `SdkTracer: PreSampledTracer` is not satisfied
+   --> crates/telemetry/src/logs.rs:125:52
+    |
+125 |         tracing_opentelemetry::layer().with_tracer(self.exporters.tracer())
+    |                                        ----------- ^^^^^^^^^^^^^^^^^^^^^^^ the trait `PreSampledTracer` is not implemented for `SdkTracer`
+    |                                        |
+    |                                        required by a bound introduced by this call
+    |
+help: the following other types implement trait `PreSampledTracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-opentelemetry-0.27.0/src/tracer.rs:52:1
+    |
+ 52 | impl PreSampledTracer for noop::NoopTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry::trace::noop::NoopTracer`
+...
+ 66 | impl PreSampledTracer for SdkTracer {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `opentelemetry_sdk::trace::tracer::Tracer`
+    = note: there are multiple different versions of crate `opentelemetry_sdk` in the dependency graph
+    = help: you can use `cargo tree` to explore your dependency tree
+note: required by a bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-opentelemetry-0.27.0/src/layer.rs:610:32
+    |
+522 | impl<S, T> OpenTelemetryLayer<S, T>
+...
+608 |     pub fn with_tracer<Tracer>(self, tracer: Tracer) -> OpenTelemetryLayer<S, Tracer>
+609 |     where
+610 |         Tracer: otel::Tracer + PreSampledTracer + 'static,
+    |                                ^^^^^^^^^^^^^^^^ required by this bound in `OpenTelemetryLayer::<S, T>::with_tracer`
+
+error[E0308]: mismatched types
+   --> crates/telemetry/src/redaction.rs:164:67
+    |
+164 | ...                   let bits_remaining = prefix_len - (i * 16) as u8;
+    |                                                         ^^^^^^^^^^^^^^ expected `usize`, found `u8`
+
+error[E0277]: cannot subtract `u8` from `usize`
+   --> crates/telemetry/src/redaction.rs:164:65
+    |
+164 | ...                   let bits_remaining = prefix_len - (i * 16) as u8;
+    |                                                       ^ no implementation for `usize - u8`
+    |
+    = help: the trait `Sub<u8>` is not implemented for `usize`
+    = help: the following other types implement trait `Sub<Rhs>`:
+              `&usize` implements `Sub<usize>`
+              `&usize` implements `Sub`
+              `usize` implements `Sub<&usize>`
+              `usize` implements `Sub<zerocopy::byteorder::Usize<O>>`
+              `usize` implements `Sub`
+
+error[E0599]: the method `clone` exists for enum `std::option::Option<MetricExporter>`, but its trait bounds were not satisfied
+   --> crates/telemetry/src/exporters.rs:156:35
+    |
+156 |         self.otlp_metric_exporter.clone()
+    |                                   ^^^^^ method cannot be called on `std::option::Option<MetricExporter>` due to unsatisfied trait bounds
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-otlp-0.28.0/src/metric.rs:131:1
+    |
+131 | pub struct MetricExporter {
+    | ------------------------- doesn't satisfy `MetricExporter: Clone`
+    |
+    = note: the following trait bounds were not satisfied:
+            `MetricExporter: Clone`
+            which is required by `std::option::Option<MetricExporter>: Clone`
+
+error[E0599]: the method `clone` exists for enum `std::option::Option<opentelemetry_otlp::SpanExporter>`, but its trait bounds were not satisfied
+   --> crates/telemetry/src/exporters.rs:161:34
+    |
+161 |         self.otlp_trace_exporter.clone()
+    |                                  ^^^^^ method cannot be called due to unsatisfied trait bounds
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-otlp-0.28.0/src/span.rs:111:1
+    |
+111 | pub struct SpanExporter(Box<dyn opentelemetry_sdk::trace::SpanExporter>);
+    | ----------------------- doesn't satisfy `opentelemetry_otlp::SpanExporter: Clone`
+    |
+    = note: the following trait bounds were not satisfied:
+            `opentelemetry_otlp::SpanExporter: Clone`
+            which is required by `std::option::Option<opentelemetry_otlp::SpanExporter>: Clone`
+
+error[E0599]: the method `clone` exists for enum `std::option::Option<opentelemetry_otlp::LogExporter>`, but its trait bounds were not satisfied
+   --> crates/telemetry/src/exporters.rs:166:32
+    |
+166 |         self.otlp_log_exporter.clone()
+    |                                ^^^^^ method cannot be called due to unsatisfied trait bounds
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry-otlp-0.28.0/src/logs.rs:108:1
+    |
+108 | pub struct LogExporter {
+    | ---------------------- doesn't satisfy `opentelemetry_otlp::LogExporter: Clone`
+    |
+    = note: the following trait bounds were not satisfied:
+            `opentelemetry_otlp::LogExporter: Clone`
+            which is required by `std::option::Option<opentelemetry_otlp::LogExporter>: Clone`
+
+error[E0624]: associated function `new` is private
+   --> crates/telemetry/src/exporters.rs:182:43
+    |
+182 |         opentelemetry_sdk::trace::Tracer::new("netsword")
+    |                                           ^^^ private associated function
+    |
+   ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry_sdk-0.28.0/src/trace/tracer.rs:41:5
+    |
+ 41 |     pub(crate) fn new(scope: InstrumentationScope, provider: SdkTracerProvider) -> Self {
+    |     ----------------------------------------------------------------------------------- private associated function defined here
+
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+   --> crates/telemetry/src/exporters.rs:182:9
+    |
+182 |         opentelemetry_sdk::trace::Tracer::new("netsword")
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^------------
+    |                                              ||
+    |                                              |expected `InstrumentationScope`, found `&str`
+    |                                              argument #2 of type `SdkTracerProvider` is missing
+    |
+note: associated function defined here
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/opentelemetry_sdk-0.28.0/src/trace/tracer.rs:41:19
+    |
+ 41 |     pub(crate) fn new(scope: InstrumentationScope, provider: SdkTracerProvider) -> Self {
+    |                   ^^^
+help: provide the argument
+    |
+182 -         opentelemetry_sdk::trace::Tracer::new("netsword")
+182 +         opentelemetry_sdk::trace::Tracer::new(/* InstrumentationScope */, /* SdkTracerProvider */)
+    |
+
+error[E0599]: no method named `string` found for reference `&'static str` in the current scope
+   --> crates/telemetry/src/exporters.rs:207:38
+    |
+207 |         .with_attribute(SERVICE_NAME.string(service_name.to_string()))
+    |                                      ^^^^^^
+    |
+help: there is a method `to_string` with a similar name, but with different arguments
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/string.rs:2956:4
+
+error[E0599]: no method named `string` found for reference `&'static str` in the current scope
+   --> crates/telemetry/src/exporters.rs:208:87
+    |
+208 |         .with_attribute(opentelemetry_semantic_conventions::resource::SERVICE_VERSION.string(service_version.to_string()))
+    |                                                                                       ^^^^^^
+    |
+help: there is a method `to_string` with a similar name, but with different arguments
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/alloc/src/string.rs:2956:4
+
+error[E0433]: cannot find module or crate `hostname` in this scope
+   --> crates/telemetry/src/exporters.rs:211:13
+    |
+211 |             hostname::get().unwrap_or_default().to_string_lossy().to_string()
+    |             ^^^^^^^^ use of unresolved module or unlinked crate `hostname`
+    |
+    = help: if you wanted to use a crate named `hostname`, use `cargo add hostname` to add it to your `Cargo.toml`
+
+error[E0433]: cannot find module or crate `hostname` in this scope
+   --> crates/telemetry/src/types.rs:413:24
+    |
+413 |             host_name: hostname::get().unwrap_or_default().to_string_lossy().to_string(),
+    |                        ^^^^^^^^ use of unresolved module or unlinked crate `hostname`
+    |
+    = help: if you wanted to use a crate named `hostname`, use `cargo add hostname` to add it to your `Cargo.toml`
+
+error[E0277]: the trait bound `OpenTelemetryLayer<Registry, SdkTracer>: Layer<Layered<Layer<_, _, _>, _>>` is not satisfied
+    --> crates/telemetry/src/lib.rs:72:19
+     |
+  72 |             .with(otel_trace_layer)
+     |              ---- ^^^^^^^^^^^^^^^^ unsatisfied trait bound
+     |              |
+     |              required by a bound introduced by this call
+     |
+     = help: the trait `__tracing_subscriber_Layer<Layered<tracing_subscriber::fmt::Layer<Layered<EnvFilter, Registry>, JsonFields, Format<Json>>, Layered<EnvFilter, Registry>>>` is not implemented for `OpenTelemetryLayer<Registry, SdkTracer>`
+help: the trait `__tracing_subscriber_Layer<S>` is implemented for `OpenTelemetryLayer<S, T>`
+    --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-opentelemetry-0.27.0/src/layer.rs:837:1
+     |
+ 837 | / impl<S, T> Layer<S> for OpenTelemetryLayer<S, T>
+ 838 | | where
+ 839 | |     S: Subscriber + for<'span> LookupSpan<'span>,
+ 840 | |     T: otel::Tracer + PreSampledTracer + 'static,
+     | |_________________________________________________^
+note: required by a bound in `with`
+    --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-subscriber-0.3.23/src/layer/mod.rs:1504:12
+     |
+1500 | pub trait SubscriberExt: Subscriber + crate::sealed::Sealed {
+1501 |     /// Wraps `self` with the provided `layer`.
+1502 |     fn with<L>(self, layer: L) -> Layered<L, Self>
+1503 |     where
+1504 |         L: Layer<Self>,
+     |            ^^^^^^^^^^^ required by this bound in `__tracing_subscriber_SubscriberExt::with`
+     = note: the full name for the type has been written to '/mnt/c/projects/net/engine/target/release/build/netsword-telemetry/eef8fc726a48a3d2/out/netsword_telemetry-eef8fc726a48a3d2.long-type-3254301834044476501.txt'
+     = note: consider using `--verbose` to print the full type name to the console
+
+error[E0599]: the method `with` exists for struct `Layered<OpenTelemetryLayer<Registry, SdkTracer>, Layered<Layer<_, _, _>, _>>`, but its trait bounds were not satisfied
+  --> crates/telemetry/src/lib.rs:73:14
+   |
+69 |         tracing_subscriber::registry()
+70 |             .with(filter)
+71 |             .with(fmt_layer)
+72 |             .with(otel_trace_layer)
+73 |             .with(otel_log_layer)
+   |              ^^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-subscriber-0.3.23/src/layer/layered.rs:22:1
+   |
+22 | pub struct Layered<L, I, S = I> {
+   | ------------------------------- doesn't satisfy `_: Subscriber` or `_: __tracing_subscriber_SubscriberExt`
+   |
+   = note: the following trait bounds were not satisfied:
+           `Layered<OpenTelemetryLayer<Registry, SdkTracer>, Layered<tracing_subscriber::fmt::Layer<Layered<EnvFilter, Registry>, JsonFields, Format<Json>>, Layered<EnvFilter, Registry>>>: tracing::Subscriber`
+           which is required by `Layered<OpenTelemetryLayer<Registry, SdkTracer>, Layered<tracing_subscriber::fmt::Layer<Layered<EnvFilter, Registry>, JsonFields, Format<Json>>, Layered<EnvFilter, Registry>>>: SubscriberExt`
+           `&Layered<OpenTelemetryLayer<Registry, SdkTracer>, Layered<tracing_subscriber::fmt::Layer<Layered<EnvFilter, Registry>, JsonFields, Format<Json>>, Layered<EnvFilter, Registry>>>: tracing::Subscriber`
+           which is required by `&Layered<OpenTelemetryLayer<Registry, SdkTracer>, Layered<tracing_subscriber::fmt::Layer<Layered<EnvFilter, Registry>, JsonFields, Format<Json>>, Layered<EnvFilter, Registry>>>: SubscriberExt`
+           `&mut Layered<OpenTelemetryLayer<Registry, SdkTracer>, Layered<tracing_subscriber::fmt::Layer<Layered<EnvFilter, Registry>, JsonFields, Format<Json>>, Layered<EnvFilter, Registry>>>: tracing::Subscriber`
+           which is required by `&mut Layered<OpenTelemetryLayer<Registry, SdkTracer>, Layered<tracing_subscriber::fmt::Layer<Layered<EnvFilter, Registry>, JsonFields, Format<Json>>, Layered<EnvFilter, Registry>>>: SubscriberExt`
+   = note: the full name for the type has been written to '/mnt/c/projects/net/engine/target/release/build/netsword-telemetry/eef8fc726a48a3d2/out/netsword_telemetry-eef8fc726a48a3d2.long-type-3489076860478222357.txt'
+   = note: consider using `--verbose` to print the full type name to the console
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:203:9
+    |
+202 |     pub fn flow_id(id: &str) -> KeyValue {
+    |                    --  - let's call the lifetime of this reference `'1`
+    |                    |
+    |                    `id` is only valid in the function body
+203 |         KeyValue::new("netsword.flow_id", id)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `id` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:207:9
+    |
+206 |     pub fn direction(dir: &str) -> KeyValue {
+    |                      ---  - let's call the lifetime of this reference `'1`
+    |                      |
+    |                      `dir` is only valid in the function body
+207 |         KeyValue::new("network.direction", dir)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `dir` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:224:9
+    |
+223 |     pub fn rule_id(id: &str) -> KeyValue {
+    |                    --  - let's call the lifetime of this reference `'1`
+    |                    |
+    |                    `id` is only valid in the function body
+224 |         KeyValue::new("netsword.rule_id", id)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `id` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:228:9
+    |
+227 |     pub fn rule_type(rule_type: &str) -> KeyValue {
+    |                      ---------  - let's call the lifetime of this reference `'1`
+    |                      |
+    |                      `rule_type` is only valid in the function body
+228 |         KeyValue::new("netsword.rule_type", rule_type)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `rule_type` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:232:9
+    |
+231 |     pub fn severity(severity: &str) -> KeyValue {
+    |                     --------  - let's call the lifetime of this reference `'1`
+    |                     |
+    |                     `severity` is only valid in the function body
+232 |         KeyValue::new("netsword.severity", severity)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `severity` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:236:9
+    |
+235 |     pub fn mitre_technique(technique: &str) -> KeyValue {
+    |                            ---------  - let's call the lifetime of this reference `'1`
+    |                            |
+    |                            `technique` is only valid in the function body
+236 |         KeyValue::new("attack.technique", technique)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `technique` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:240:9
+    |
+239 |     pub fn action_taken(action: &str) -> KeyValue {
+    |                         ------  - let's call the lifetime of this reference `'1`
+    |                         |
+    |                         `action` is only valid in the function body
+240 |         KeyValue::new("netsword.action_taken", action)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `action` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:244:9
+    |
+243 |     pub fn action_status(status: &str) -> KeyValue {
+    |                          ------  - let's call the lifetime of this reference `'1`
+    |                          |
+    |                          `status` is only valid in the function body
+244 |         KeyValue::new("netsword.action_status", status)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `status` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:253:9
+    |
+252 |     pub fn action_type(action: &str) -> KeyValue {
+    |                        ------  - let's call the lifetime of this reference `'1`
+    |                        |
+    |                        `action` is only valid in the function body
+253 |         KeyValue::new("netsword.response.action_type", action)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `action` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:257:9
+    |
+256 |     pub fn target(target: &str) -> KeyValue {
+    |                   ------  - let's call the lifetime of this reference `'1`
+    |                   |
+    |                   `target` is only valid in the function body
+257 |         KeyValue::new("netsword.response.target", target)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `target` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of function
+   --> crates/telemetry/src/traces.rs:265:9
+    |
+264 |     pub fn approval_status(status: &str) -> KeyValue {
+    |                            ------  - let's call the lifetime of this reference `'1`
+    |                            |
+    |                            `status` is only valid in the function body
+265 |         KeyValue::new("netsword.response.approval_status", status)
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |         |
+    |         `status` escapes the function body here
+    |         argument requires that `'1` must outlive `'static`
+
+error[E0596]: cannot borrow `*self` as mutable, as it is behind a `&` reference
+   --> crates/telemetry/src/redaction.rs:113:50
+    |
+113 |         result = ipv4_regex.replace_all(&result, |caps: &regex::Captures| {
+    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^ `self` is a `&` reference, so it cannot be borrowed as mutable
+...
+116 |                 self.anonymize_ip(IpAddr::V4(ip)).to_string()
+    |                 ---- mutable borrow occurs due to use of `*self` in closure
+    |
+help: consider changing this to be a mutable reference
+    |
+100 |     fn redact_ips(&mut self, input: &str) -> String {
+    |                    +++
+
+error[E0596]: cannot borrow `*self` as mutable, as it is behind a `&` reference
+   --> crates/telemetry/src/redaction.rs:123:50
+    |
+123 |         result = ipv6_regex.replace_all(&result, |caps: &regex::Captures| {
+    |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^ `self` is a `&` reference, so it cannot be borrowed as mutable
+...
+126 |                 self.anonymize_ip(IpAddr::V6(ip)).to_string()
+    |                 ---- mutable borrow occurs due to use of `*self` in closure
+    |
+help: consider changing this to be a mutable reference
+    |
+100 |     fn redact_ips(&mut self, input: &str) -> String {
+    |                    +++
+
+Some errors have detailed explanations: E0038, E0061, E0191, E0277, E0308, E0425, E0432, E0433, E0521...
+warning: `netsword-telemetry` (lib) generated 21 warnings
+error: could not compile `netsword-telemetry` (lib) due to 63 previous errors; 21 warnings emitted
+    Building [=======================> ] 574/576: wasmtime

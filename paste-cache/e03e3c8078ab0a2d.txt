@@ -1,0 +1,84 @@
+[9/10] Installing all npm dependencies...
+
+up to date, audited 1385 packages in 1m
+
+271 packages are looking for funding
+  run `npm fund` for details
+
+33 vulnerabilities (1 low, 16 moderate, 12 high, 4 critical)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+npm warn install-scripts 5 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   esbuild@0.18.20 (postinstall: node install.js)
+npm warn install-scripts   msgpackr-extract@3.0.7 (install: node-gyp-build-optional-packages)
+npm warn install-scripts   prisma@5.22.0 (preinstall: node scripts/preinstall-entry.js)
+npm warn install-scripts   @prisma/engines@5.22.0 (postinstall: node scripts/postinstall.js)
+npm warn install-scripts   @prisma/client@5.22.0 (postinstall: node scripts/postinstall.js)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pk
+g>` to allow.
+
+up to date, audited 1385 packages in 5s
+
+271 packages are looking for funding
+  run `npm fund` for details
+
+1 high severity vulnerability
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+npm warn install-scripts 5 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   @prisma/engines@5.22.0 (postinstall: node scripts/postinstall.js)
+npm warn install-scripts   esbuild@0.18.20 (postinstall: node install.js)
+npm warn install-scripts   msgpackr-extract@3.0.7 (install: node-gyp rebuild)
+npm warn install-scripts   prisma@5.22.0 (preinstall: node scripts/preinstall-entry.js)
+npm warn install-scripts   @prisma/client@5.22.0 (postinstall: node scripts/postinstall.js)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pk
+g>` to allow.
+
+up to date, audited 1385 packages in 5s
+
+271 packages are looking for funding
+  run `npm fund` for details
+
+10 vulnerabilities (5 moderate, 3 high, 2 critical)
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+✓ Dependencies installed
+
+[10/10] Starting Docker infrastructure...
+WARN[0000] The "TIKTOK_CLIENT_KEY" variable is not set. Defaulting to a blank string.
+WARN[0000] The "TWITTER_API_KEY" variable is not set. Defaulting to a blank string.
+WARN[0000] The "TWITTER_API_SECRET" variable is not set. Defaulting to a blank string.
+WARN[0000] The "TWITTER_ACCESS_TOKEN" variable is not set. Defaulting to a blank string.
+WARN[0000] The "TWITTER_ACCESS_SECRET" variable is not set. Defaulting to a blank string.
+WARN[0000] The "FACEBOOK_APP_ID" variable is not set. Defaulting to a blank string.
+WARN[0000] The "INSTAGRAM_APP_ID" variable is not set. Defaulting to a blank string.
+WARN[0000] The "INSTAGRAM_APP_SECRET" variable is not set. Defaulting to a blank string.
+WARN[0000] The "TIKTOK_CLIENT_SECRET" variable is not set. Defaulting to a blank string.
+WARN[0000] The "FACEBOOK_APP_SECRET" variable is not set. Defaulting to a blank string.
+WARN[0000] The "TWILIO_ACCOUNT_SID" variable is not set. Defaulting to a blank string.
+WARN[0000] The "TWILIO_AUTH_TOKEN" variable is not set. Defaulting to a blank string.
+WARN[0000] The "SENDGRID_API_KEY" variable is not set. Defaulting to a blank string.
+WARN[0000] C:\Users\Luciano\korean-skincare-dropshipping\packages\devops\docker\docker-compose.max.y
+ml: the attribute `version` is obsolete, it will be ignored, please remove it to avoid potential con
+fusion
+services.deploy.replicas: can't set container_name and worker-social as container name must be uniqu
+e: invalid compose project
+
+What's next:
+    Debug this Compose error with Gordon → docker ai "help me fix this compose error"
+
+Luciano@DESKTOP-LKRTSQV UCRT64 ~/korean-skincare-dropshipping

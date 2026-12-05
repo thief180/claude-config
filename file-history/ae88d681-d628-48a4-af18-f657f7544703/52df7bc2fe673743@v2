@@ -1,0 +1,98 @@
+{
+  "site": "laborum",
+  "base_url": "https://www.laborum.cl",
+  "country": "cl",
+  "notes": "Site has Cloudflare anti-bot protection. Requires Scrapling with Cloudflare solving or Apify actor. Direct Playwright access blocked.",
+  "search": {
+    "url_template": "https://www.laborum.cl/empleos/busqueda?q={keyword}",
+    "method": "GET",
+    "pagination": {
+      "param": "page",
+      "start": 1,
+      "max_pages": 50
+    },
+    "api": {
+      "endpoint": "/api/candidates/fichaAvisoNormalizada/busqueda",
+      "method": "GET",
+      "required_headers": {
+        "x-site-id": "BMCL",
+        "x-session-jwt": "<dynamic_from_browser>",
+        "Accept": "application/json"
+      },
+      "credentials": "include"
+    },
+    "selectors": {
+      "job_cards": "[data-testid*=\"job\"], [data-cy*=\"job\"], [class*=\"job-card\"], [class*=\"vacante\"], [class*=\"aviso\"]",
+      "job_card_link": "a[href*=\"/empleos/\"]",
+      "job_card_title": "[data-testid*=\"title\"], [class*=\"title\"]",
+      "job_card_company": "[data-testid*=\"company\"], [class*=\"company\"]",
+      "job_card_location": "[data-testid*=\"location\"], [class*=\"location\"]",
+      "job_card_salary": "[data-testid*=\"salary\"], [class*=\"salary\"]"
+    }
+  },
+  "job_detail": {
+    "container": "[data-testid*=\"detail\"], [class*=\"job-detail\"], [class*=\"aviso-detalle\"]",
+    "selectors": {
+      "job_id": "[data-job-id]@data-job-id, [data-id]@data-id",
+      "title": "[data-testid*=\"title\"], h1[class*=\"title\"]",
+      "company": "[data-testid*=\"company\"], [class*=\"company-name\"]",
+      "company_logo": "[data-testid*=\"logo\"]@src, img[class*=\"logo\"]@src",
+      "location": "[data-testid*=\"location\"], [class*=\"location\"]",
+      "description": "[data-testid*=\"description\"], [class*=\"description\"]",
+      "requirements": "[data-testid*=\"requirements\"], [class*=\"requirements\"] li",
+      "salary": "[data-testid*=\"salary\"], [class*=\"salary\"]",
+      "posted_date": "[data-testid*=\"date\"], [class*=\"date\"]",
+      "apply_button": "[data-testid*=\"apply\"], button:has-text(\"Postular\"), a:has-text(\"Postular\")",
+      "apply_url": "[data-testid*=\"apply\"]@href, a:has-text(\"Postular\")@href"
+    }
+  },
+  "apply_flow": {
+    "type": "external_redirect",
+    "target_domain": "candidato.laborum.cl",
+    "requires_login": true,
+    "login_url": "https://www.laborum.cl/ingresar",
+    "steps": [
+      "navigate_to_job_detail",
+      "click_apply_button",
+      "handle_external_redirect",
+      "handle_login_if_needed",
+      "fill_application_form",
+      "upload_cv",
+      "submit_application",
+      "capture_confirmation"
+    ]
+  },
+  "auth": {
+    "type": "cookie_based",
+    "cookie_domain": ".laborum.cl",
+    "login_selectors": {
+      "email": "input[type=\"email\"], input[name=\"email\"]",
+      "password": "input[type=\"password\"]",
+      "submit": "button[type=\"submit\"]"
+    }
+  },
+  "rate_limits": {
+    "min_search_interval_sec": 30,
+    "min_detail_interval_sec": 10,
+    "min_apply_interval_sec": 60,
+    "max_searches_per_day": 50,
+    "max_details_per_day": 100,
+    "max_applies_per_day": 10
+  },
+  "anti_bot": {
+    "cloudflare": true,
+    "cloudflare_challenge": "turnstile",
+    "recaptcha": false,
+    "user_agent_rotation": true,
+    "stealth_mode": true,
+    "recommended_approach": "scrapling_with_cloudflare_solver"
+  },
+  "scrapling_config": {
+    "use_stealthy_fetcher": true,
+    "solve_cloudflare": true,
+    "headless": true,
+    "disable_resources": true,
+    "block_ads": true,
+    "timeout": 60000
+  }
+}

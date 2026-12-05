@@ -1,0 +1,310 @@
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { Check, Loader2 } from 'lucide-react';
+
+interface DropdownItem<T> {
+  id: string;
+  label: string;
+  description?: string;
+  icon?: React.ReactNode;
+  disabled?: boolean;
+  data?: T;
+}
+
+interface HoverDropdownProps<T> {
+  trigger?: React.ReactNode;
+  children?: React.ReactNode;
+  items: DropdownItem<T>[];
+  selectedId?: string | null;
+  onSelect: (item: DropdownItem<T>) => void;
+  placement?: 'bottom' | 'bottom-start' | 'bottom-end' | 'top' | 'top-start' | 'top-end';
+  width?: string;
+  maxHeight?: string;
+  showSearch?: boolean;
+  searchPlaceholder?: string;
+  emptyMessage?: string;
+  loadingId?: string | null;
+  className?: string;
+}
+
+export function HoverDropdown<T>({
+  trigger,
+  children,
+  items,
+  selectedId,
+  onSelect,
+  placement = 'bottom-start',
+  width = 'w-64',
+  maxHeight = 'max-h-[300px]',
+  showSearch = false,
+  searchPlaceholder = 'Buscar...',
+  emptyMessage = 'No hay opciones',
+  loadingId,
+  className = '',
+}: HoverDropdownProps<T>) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [hoveredIndex, setHoveredIndex] = useState(-1);
+  const [dropdownPosition, setDropdownPosition] = useState<{ top: number; left: number; transform?: string } | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const triggerContent = trigger ?? children;
+
+  const filteredItems = items.filter(item =>
+    item.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    item.description?.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      switch (e.key) {
+        case 'ArrowDown':
+          e.preventDefault();
+          setHoveredIndex(i => Math.min(i + 1, filteredItems.length - 1));
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          setHoveredIndex(i => Math.max(i - 1, 0));
+          break;
+        case 'Enter':
+          e.preventDefault();
+          if (hoveredIndex >= 0 && filteredItems[hoveredIndex]) {
+            onSelect(filteredItems[hoveredIndex]);
+            setIsOpen(false);
+            setHoveredIndex(-1);
+            setSearchQuery('');
+          }
+          break;
+        case 'Escape':
+          setIsOpen(false);
+          setHoveredIndex(-1);
+          setSearchQuery('');
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, filteredItems, hoveredIndex, onSelect]);
+
+  useEffect(() => {
+    if (isOpen && showSearch && searchInputRef.current) {
+      searchInputRef.current.focus();
+    }
+  }, [isOpen, showSearch]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleClickOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        if (!triggerRef.current || !triggerRef.current.contains(e.target as Node)) {
+          setIsOpen(false);
+          setHoveredIndex(-1);
+          setSearchQuery('');
+        }
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isOpen]);
+
+  const calculatePosition = useCallback(() => {
+    const triggerEl = triggerRef.current;
+    if (!triggerEl) return;
+
+    const rect = triggerEl.getBoundingClientRect();
+    let top = 0;
+    let left = 0;
+
+    let transform = '';
+
+    switch (placement) {
+      case 'bottom':
+        top = rect.bottom + 4;
+        left = rect.left + rect.width / 2;
+        transform = 'translateX(-50%)';
+        break;
+      case 'bottom-start':
+        top = rect.bottom + 4;
+        left = rect.left;
+        break;
+      case 'bottom-end':
+        top = rect.bottom + 4;
+        left = rect.right;
+        transform = 'translateX(-100%)';
+        break;
+      case 'top':
+        top = rect.top - 4;
+        left = rect.left + rect.width / 2;
+        transform = 'translateX(-50%) translateY(-100%)';
+        break;
+      case 'top-start':
+        top = rect.top - 4;
+        left = rect.left;
+        transform = 'translateY(-100%)';
+        break;
+      case 'top-end':
+        top = rect.top - 4;
+        left = rect.right;
+        transform = 'translateX(-100%) translateY(-100%)';
+        break;
+      default:
+        top = rect.bottom + 4;
+        left = rect.left;
+    }
+
+    setDropdownPosition({ top, left, transform });
+  }, [placement]);
+
+  const handleMouseEnter = useCallback(() => {
+    setIsOpen(true);
+    setHoveredIndex(-1);
+    calculatePosition();
+  }, [calculatePosition]);
+
+  const handleMouseLeave = useCallback(() => {
+    setTimeout(() => {
+      const triggerHovered = triggerRef.current?.matches(':hover') ?? false;
+      const dropdownHovered = dropdownRef.current?.matches(':hover') ?? false;
+      if (!triggerHovered && !dropdownHovered) {
+        setIsOpen(false);
+        setHoveredIndex(-1);
+        setSearchQuery('');
+      }
+    }, 50);
+  }, []);
+
+  const handleItemClick = (item: DropdownItem<T>) => {
+    if (!item.disabled) {
+      onSelect(item);
+      setIsOpen(false);
+      setHoveredIndex(-1);
+      setSearchQuery('');
+    }
+  };
+
+  const handleItemMouseEnter = (index: number) => {
+    setHoveredIndex(index);
+  };
+
+  const handleDropdownMouseLeave = () => {
+    setTimeout(() => {
+      const triggerHovered = triggerRef.current?.matches(':hover') ?? false;
+      const dropdownHovered = dropdownRef.current?.matches(':hover') ?? false;
+      if (!triggerHovered && !dropdownHovered) {
+        setIsOpen(false);
+        setHoveredIndex(-1);
+        setSearchQuery('');
+      }
+    }, 50);
+  };
+
+  const renderItems = () => {
+    if (filteredItems.length === 0) {
+      return (
+        <div className="px-3 py-4 text-center text-sm text-[var(--fg-muted)]">
+          {emptyMessage}
+        </div>
+      );
+    }
+
+    return filteredItems.map((item, index) => {
+      const baseClass = 'w-full text-left px-3 py-2 rounded-lg transition-all duration-100 ease-out flex items-center gap-2 group';
+      const selectedClass = item.id === selectedId
+        ? 'bg-[var(--accent-lime)]/10 text-[var(--accent-lime)]'
+        : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]';
+      const hoverClass = hoveredIndex === index ? ' bg-[var(--bg-hover)] text-[var(--fg-primary)]' : '';
+      const disabledClass = item.disabled ? ' opacity-50 cursor-not-allowed' : '';
+      const fullClass = baseClass + ' ' + selectedClass + hoverClass + disabledClass;
+
+      return (
+        <button
+          key={item.id}
+          onClick={() => handleItemClick(item)}
+          onMouseEnter={() => handleItemMouseEnter(index)}
+          disabled={item.disabled || loadingId === item.id}
+          className={fullClass}
+          style={{ animationDelay: (index * 20) + 'ms' }}
+          role="menuitem"
+          aria-selected={item.id === selectedId}
+          aria-disabled={item.disabled || loadingId === item.id}
+        >
+          {item.icon && <span className="flex-shrink-0 text-[var(--fg-muted)]">{item.icon}</span>}
+          <div className="flex-1 min-w-0">
+            <div className="font-medium text-sm truncate">{item.label}</div>
+            {item.description && (
+              <div className="text-xs text-[var(--fg-muted)] truncate">{item.description}</div>
+            )}
+          </div>
+          {item.id === selectedId && !loadingId && <Check className="w-4 h-4 text-[var(--accent-lime)] flex-shrink-0" />}
+          {loadingId === item.id && <Loader2 className="w-4 h-4 text-[var(--accent-cyan)] animate-spin flex-shrink-0" />}
+        </button>
+      );
+    });
+  };
+
+  return (
+    <div className={"relative inline-block " + className}>
+      <div
+        ref={triggerRef}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+      >
+        {triggerContent}
+      </div>
+
+      {isOpen && dropdownPosition && (
+        <div
+          ref={dropdownRef}
+          className={"fixed z-50 " + width}
+          style={{
+            top: dropdownPosition.top,
+            left: dropdownPosition.left,
+            transform: dropdownPosition.transform || 'none',
+          }}
+          onMouseEnter={() => setIsOpen(true)}
+          onMouseLeave={handleDropdownMouseLeave}
+          role="menu"
+        >
+          <div className="animate-slide-down">
+            <div className="glass rounded-xl border border-[var(--border-primary)] shadow-[0_0_40px_rgba(0,0,0,0.6),0_0_0_1px_rgba(0,212,255,0.1)] overflow-hidden">
+            <>
+              {showSearch && (
+                <div className="p-2 border-b border-[var(--border-primary)]">
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    placeholder={searchPlaceholder}
+                    className="w-full px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-primary)] rounded-lg text-[var(--fg-primary)] placeholder-[var(--fg-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--accent-lime)] focus:border-transparent"
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+
+              <div className={maxHeight + " overflow-y-auto p-1"}>
+                {renderItems()}
+              </div>
+            </>
+          </div>
+        </div>
+      </div>
+      )}
+    </div>
+  );
+}
+
+const slideDownStyles = '@keyframes slideDown { 0% { opacity: 0; transform: translateY(-8px); } 100% { opacity: 1; transform: translateY(0); } } .animate-slide-down { animation: slideDown 0.15s var(--ease-out) forwards; }';
+
+if (typeof document !== 'undefined' && !document.getElementById('hover-dropdown-styles')) {
+  const style = document.createElement('style');
+  style.id = 'hover-dropdown-styles';
+  style.textContent = slideDownStyles;
+  document.head.appendChild(style);
+}

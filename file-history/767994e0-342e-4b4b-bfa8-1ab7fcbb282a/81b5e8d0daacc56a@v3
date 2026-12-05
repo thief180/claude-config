@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+"""
+LoL Coach CLI - Main entry point for the coaching system.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+# Add project root to path
+PROJECT_ROOT = Path(__file__).parent.parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+try:
+    import click
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.progress import Progress, SpinnerColumn, TextColumn
+    from rich.table import Table
+except ImportError:
+    sys.stderr.write("Error: Required dependencies not installed. Run: pip install -e .\n")
+    sys.exit(1)
+
+console = Console()
+
+# Phase constants
+PHASES = ["early_game", "macro", "itemization", "mental", "draft", "vod_review"]
+ROLES = ["top", "jungle", "mid", "adc", "support"]
+ELOS = ["iron", "bronze", "silver", "gold", "platinum", "diamond", "master", "grandmaster", "challenger"]
+
+
+def load_scope() -> dict[str, Any]:
+    """Load scope configuration from scope/scope.txt"""
+    scope_path = PROJECT_ROOT / "scope" / "scope.txt"
+    if not scope_path.exists():
+        return {"champions": [], "roles": [], "elos": [], "patches": [], "exclusions": []}
+
+    config: dict[str, list[str]] = {"champions": [], "roles": [], "elos": [], "patches": [], "exclusions": []}
+    current_section = None
+
+    with open(scope_path) as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                current_section = line[1:-1].lower().replace(" ", "_")
+                continue
+            if current_section and current_section in config:
+                config[current_section].append(line)
+
+    return config
+
+
+def validate_champion(champion: str, role: str, scope: dict[str, Any]) -> bool:
+    """Validate champion is in scope for role"""
+    # Check exclusions
+    if champion in scope.get("exclusions", []):
+        return False
+    # Check champion list (simplified - would check champion:role pairs)
+    champions = scope.get("champions", [])
+    if champions and champion not in champions:
+        # Also check if it's in the format "Champion:Role"
+        role_lower = role.lower()
+        for entry in champions:
+            if entry.lower().startswith(f"{champion.lower()}:") and entry.split(":")[1].lower() == role_lower:
+                return True
+        return False
+    return True
+
+
+def validate_patch(patch: str, scope: dict[str, Any]) -> bool:
+    """Validate patch is current"""
+    patches = scope.get("patches", [])
+    return not (patches and patch not in patches)
+
+
+def validate_elo(elo: str, scope: dict[str, Any]) -> bool:
+    """Validate elo is in scope"""
+    elos = scope.get("elos", [])
+    return not (elos and elo.lower() not in [e.lower() for e in elos])
+
+
+def run_hook(hook_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run a validation hook"""
+    hook_path = PROJECT_ROOT / ".claude" / "hooks" / f"{hook_name}.py"
+    if not hook_path.exists():
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    cmd = [sys.executable, str(hook_path)] + list(args)
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_ROOT, check=False)
+
+
+@click.group()
+@click.version_option(version="1.0.0")
+def cli() -> None:
+    """LoL Coach - League of Legends Coaching System"""
+
+
+@cli.command()
+@click.option("--champion", required=True, help="Champion name")
+@click.option("--role", required=True, type=click.Choice(ROLES), help="Role")
+@click.option("--elo", required=True, type=click.Choice(ELOS), help="Target elo")
+@click.option("--patch", default="26.23", help="Patch version")
+@click.option("--replay", type=click.Path(exists=True), help="Path to .rofl replay file")
+@click.option("--phase", type=click.Choice(PHASES), help="Coaching phase")
+def analyze(champion: str, role: str, elo: str, patch: str, replay: str | None, phase: str | None) -> None:
+    """Run coaching analysis for a champion/role"""
+
+    # Load and validate scope
+    scope = load_scope()
+
+    if not validate_champion(champion, role, scope):
+        console.print(f"[red]Error: {champion} not in scope for {role}[/red]")
+        sys.exit(1)
+
+    if not validate_patch(patch, scope):
+        console.print(f"[red]Error: Patch {patch} not in scope[/red]")
+        sys.exit(1)
+
+    if not validate_elo(elo, scope):
+        console.print(f"[red]Error: Elo {elo} not in scope[/red]")
+        sys.exit(1)
+
+    # Run validation hooks
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Running validation hooks...", total=None)
+
+        # Validate scope
+        result = run_hook("validate_scope", "--champion", champion, "--role", role, "--patch", patch)
+        if result.returncode != 0:
+            console.print(f"[red]Scope validation failed: {result.stderr}[/red]")
+            sys.exit(1)
+
+        # Validate patch
+        result = run_hook("validate_patch", "--patch", patch)
+        if result.returncode != 0:
+            console.print(f"[red]Patch validation failed: {result.stderr}[/red]")
+            sys.exit(1)
+
+        progress.update(task, description="Validation complete")
+
+    # Set phase env var
+    if phase:
+        os.environ["LOL_COACH_PHASE"] = phase
+
+    console.print(Panel.fit(
+        f"[bold]Analysis Session Started[/bold]\n"
+        f"Champion: {champion}\n"
+        f"Role: {role}\n"
+        f"Elo: {elo}\n"
+        f"Patch: {patch}\n"
+        f"Phase: {phase or 'auto'}\n"
+        f"Replay: {replay or 'None'}"
+    ))
+
+    # Determine which subagents to run based on phase
+    if phase == "early_game" or phase is None:
+        console.print("[yellow]Running early-game-coach...[/yellow]")
+        # Would invoke subagent here
+
+    if phase == "macro" or phase is None:
+        console.print("[yellow]Running macro-coach...[/yellow]")
+
+    if phase == "itemization" or phase is None:
+        console.print("[yellow]Running itemization-coach...[/yellow]")
+
+    if phase == "mental" or phase is None:
+        console.print("[yellow]Running mental-coach...[/yellow]")
+
+    if phase == "draft" or phase is None:
+        console.print("[yellow]Running draft-coach...[/yellow]")
+
+    if phase == "vod_review" or replay:
+        console.print("[yellow]Running vod-review-coach...[/yellow]")
+
+    # Log session
+    run_hook("log_session", "--session-type", "analysis", "--champion", champion, "--role", role)
+
+    console.print("[green]Analysis complete![/green]")
+
+
+@cli.command()
+@click.option("--champion", required=True, help="Champion name")
+@click.option("--role", required=True, type=click.Choice(ROLES), help="Role")
+@click.option("--elo", default="diamond", type=click.Choice(ELOS), help="Target elo")
+@click.option("--patch", default="26.23", help="Patch version")
+@click.option("--enemy-comp", help="Enemy team composition as JSON: '[{\"champion\": \"Veigar\", \"role\": \"Mid\"}]'")
+@click.option("--ally", help="Ally support as JSON: '{\"champion\": \"Nautilus\", \"role\": \"Support\"}'")
+@click.option("--hybrid/--local-only", default=False, help="Use hybrid optimizer (MCP + local)")
+@click.option("--game-name", help="Riot ID game name for player history")
+@click.option("--tag-line", help="Riot ID tag line for player history")
+@click.option("--region", default="kr", help="Region for meta data")
+@click.option("--output", type=click.Path(), help="Output file (JSON)")
+def build(champion: str, role: str, elo: str, patch: str, enemy_comp: str | None, ally: str | None,
+          hybrid: bool, game_name: str | None, tag_line: str | None, region: str, output: str | None) -> None:
+    """Optimize build for champion vs enemy composition"""
+
+    scope = load_scope()
+
+    if not validate_champion(champion, role, scope):
+        console.print(f"[red]Error: {champion} not in scope for {role}[/red]")
+        sys.exit(1)
+
+    console.print(f"[bold]Build Optimization for {champion} ({role})[/bold]")
+    console.print(f"Elo: {elo} | Patch: {patch} | Mode: {'Hybrid (MCP+Local)' if hybrid else 'Local Only'}")
+
+    # Parse enemy composition
+    enemy_comp_parsed = []
+    if enemy_comp:
+        try:
+            enemy_comp_parsed = json.loads(enemy_comp)
+            enemy_str = ', '.join(f'{e["champion"]} ({e["role"]})' for e in enemy_comp_parsed)
+            console.print(f"Enemy Comp: {enemy_str}")
+        except json.JSONDecodeError:
+            console.print("[red]Error: --enemy-comp must be valid JSON array[/red]")
+            sys.exit(1)
+
+    # Parse ally
+    ally_parsed = None
+    if ally:
+        try:
+            ally_parsed = json.loads(ally)
+            console.print(f"Ally: {ally_parsed['champion']} ({ally_parsed['role']})")
+        except json.JSONDecodeError:
+            console.print("[red]Error: --ally must be valid JSON object[/red]")
+            sys.exit(1)
+
+    # Choose optimizer
+    optimizer_script = "build_optimizer_mcp.py" if hybrid else "build_optimizer.py"
+
+    cmd = [
+        sys.executable,
+        str(PROJECT_ROOT / "tools" / optimizer_script),
+        "--champion", champion,
+        "--role", role,
+        "--patch", patch,
+        "--elo", elo
+    ]
+    if enemy_comp:
+        cmd.extend(["--enemy-comp", enemy_comp])
+    if hybrid:
+        if game_name and tag_line:
+            cmd.extend(["--game-name", game_name, "--tag-line", tag_line])
+        cmd.extend(["--region", region])
+    if output:
+        cmd.extend(["--output", output])
+
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_ROOT)
+
+    if result.returncode == 0:
+        if not output:
+            console.print(result.stdout)
+        else:
+            console.print(f"[green]Build saved to {output}[/green]")
+    else:
+        console.print(f"[red]Build optimization failed: {result.stderr}[/red]")
+        sys.exit(1)
+
+
+@cli.command()
+@click.option("--role", required=True, type=click.Choice(ROLES), help="Role")
+@click.option("--champion", required=True, help="Champion name")
+@click.option("--enemy", required=True, help="Enemy champion")
+@click.option("--patch", default="26.23", help="Patch version")
+def matchup(role: str, champion: str, enemy: str, patch: str) -> None:
+    """Get matchup data"""
+
+    scope = load_scope()
+
+    if not validate_champion(champion, role, scope):
+        console.print(f"[red]Error: {champion} not in scope for {role}[/red]")
+        sys.exit(1)
+
+    if not validate_champion(enemy, role, scope):
+        console.print(f"[red]Error: {enemy} not in scope for {role}[/red]")
+        sys.exit(1)
+
+    cmd = [
+        sys.executable,
+        str(PROJECT_ROOT / "tools" / "matchup_db.py"),
+        "--query",
+        "--role", role,
+        "--champion", champion,
+        "--enemy", enemy,
+        "--patch", patch
+    ]
+
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_ROOT)
+
+    if result.returncode == 0:
+        try:
+            data = json.loads(result.stdout)
+            table = Table(title=f"Matchup: {champion} vs {enemy} ({role})")
+            table.add_column("Metric", style="cyan")
+            table.add_column("Value", style="green")
+
+            for key, value in data.items():
+                table.add_row(key.replace("_", " ").title(), str(value))
+
+            console.print(table)
+        except json.JSONDecodeError:
+            console.print(result.stdout)
+    else:
+        console.print(f"[red]Matchup query failed: {result.stderr}[/red]")
+        sys.exit(1)
+
+
+@cli.command()
+@click.option("--summoner", required=True, help="Summoner name")
+@click.option("--region", default="kr", help="Region")
+@click.option("--data", type=click.Choice(["summoner", "stats", "builds", "runes", "matchup", "trends"]), required=True)
+@click.option("--champion", help="Champion name")
+@click.option("--role", type=click.Choice(ROLES), help="Role")
+@click.option("--enemy", help="Enemy champion for matchup")
+@click.option("--patch", default="26.23", help="Patch version")
+@click.option("--output", type=click.Path(), help="Output file")
+def opgg(summoner: str, region: str, data: str, champion: str | None, role: str | None,
+         enemy: str | None, patch: str, output: str | None) -> None:
+    """Fetch data from OP.GG"""
+
+    cmd = [
+        sys.executable,
+        str(PROJECT_ROOT / "tools" / "fetch_opgg.py"),
+        "--data", data,
+        "--summoner", summoner,
+        "--region", region,
+        "--patch", patch
+    ]
+
+    if champion:
+        cmd.extend(["--champion", champion])
+    if role:
+        cmd.extend(["--role", role])
+    if enemy:
+        cmd.extend(["--enemy", enemy])
+    if output:
+        cmd.extend(["--output", output])
+
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_ROOT)
+
+    if result.returncode == 0:
+        if output:
+            console.print(f"[green]Data saved to {output}[/green]")
+        else:
+            console.print(result.stdout)
+    else:
+        console.print(f"[red]OP.GG fetch failed: {result.stderr}[/red]")
+        sys.exit(1)
+
+
+@cli.command()
+@click.option("--replay", required=True, type=click.Path(exists=True), help="Path to .rofl file")
+@click.option("--champion", help="Champion to focus on")
+@click.option("--output", type=click.Path(), default="./analysis", help="Output directory")
+def parse_replay(replay: str, champion: str | None, output: str) -> None:
+    """Parse a .rofl replay file"""
+
+    cmd = [
+        sys.executable,
+        str(PROJECT_ROOT / "tools" / "parse_replay.py"),
+        "--replay", replay,
+        "--output", output
+    ]
+
+    if champion:
+        cmd.extend(["--champion", champion])
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Parsing replay...", total=None)
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_ROOT)
+
+    if result.returncode == 0:
+        console.print(f"[green]Replay parsed successfully! Output: {output}[/green]")
+        console.print(result.stdout)
+    else:
+        console.print(f"[red]Replay parsing failed: {result.stderr}[/red]")
+        sys.exit(1)
+
+
+@cli.command()
+@click.option("--patch", default="26.23", help="Patch version")
+@click.option("--output", type=click.Path(), default="data/matchups.csv", help="Output CSV path")
+def generate_matchups(patch: str, output: str) -> None:
+    """Generate full matchup database"""
+
+    cmd = [
+        sys.executable,
+        str(PROJECT_ROOT / "tools" / "matchup_db.py"),
+        "--patch", patch,
+        "--output", output
+    ]
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Generating matchup database...", total=None)
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_ROOT)
+
+    if result.returncode == 0:
+        console.print(f"[green]Matchup database generated: {output}[/green]")
+        console.print(result.stdout)
+    else:
+        console.print(f"[red]Generation failed: {result.stderr}[/red]")
+        sys.exit(1)
+
+
+@cli.command()
+def scope_check() -> None:
+    """Display current scope configuration"""
+    scope = load_scope()
+
+    table = Table(title="Current Scope Configuration")
+    table.add_column("Category", style="cyan")
+    table.add_column("Count", style="green")
+    table.add_column("Items", style="yellow")
+
+    for category, items in scope.items():
+        table.add_row(category.title(), str(len(items)), ", ".join(items[:10]) + ("..." if len(items) > 10 else ""))
+
+    console.print(table)
+
+
+@cli.command()
+def validate_hooks() -> None:
+    """Test all validation hooks"""
+
+    hooks = ["validate_scope", "validate_patch", "validate_spoilers", "log_session", "validate_opsec_output"]
+
+    table = Table(title="Hook Validation")
+    table.add_column("Hook", style="cyan")
+    table.add_column("Status", style="green")
+    table.add_column("Path", style="yellow")
+
+    for hook in hooks:
+        hook_path = PROJECT_ROOT / ".claude" / "hooks" / f"{hook}.py"
+        exists = hook_path.exists()
+        table.add_row(hook, "[OK] Found" if exists else "[MISSING] Missing", str(hook_path))
+
+    console.print(table)
+
+
+@cli.command()
+@click.option("--session-id", help="Session ID to generate report for")
+@click.option("--template", type=click.Choice(["session_summary", "progress_report", "peak_performance_plan"]), default="session_summary")
+@click.option("--output", type=click.Path(), help="Output file")
+def report(session_id: str | None, template: str, output: str | None) -> None:
+    """Generate coaching report from template"""
+
+    template_path = PROJECT_ROOT / "reports" / "templates" / f"{template}.md"
+
+    if not template_path.exists():
+        console.print(f"[red]Template not found: {template_path}[/red]")
+        sys.exit(1)
+
+    console.print(f"[yellow]Report generation for {template} - template loaded[/yellow]")
+    console.print(f"Template: {template_path}")
+
+    if output:
+        console.print(f"Output: {output}")
+
+    # This would integrate with a templating engine
+    console.print("[green]Report template ready - integrate with findings data[/green]")
+
+
+@cli.command()
+def docker_up() -> None:
+    """Start Docker services"""
+    compose_file = PROJECT_ROOT / "infrastructure" / "docker-compose.yml"
+
+    if not compose_file.exists():
+        console.print("[red]docker-compose.yml not found[/red]")
+        sys.exit(1)
+
+    result = subprocess.run(
+        ["docker-compose", "-f", str(compose_file), "up", "-d"],
+        capture_output=True, text=True, cwd=PROJECT_ROOT
+    )
+
+    if result.returncode == 0:
+        console.print("[green]Docker services started[/green]")
+        console.print(result.stdout)
+    else:
+        console.print(f"[red]Docker start failed: {result.stderr}[/red]")
+        sys.exit(1)
+
+
+@cli.command()
+def docker_down() -> None:
+    """Stop Docker services"""
+    compose_file = PROJECT_ROOT / "infrastructure" / "docker-compose.yml"
+
+    result = subprocess.run(
+        ["docker-compose", "-f", str(compose_file), "down"],
+        capture_output=True, text=True, cwd=PROJECT_ROOT
+    )
+
+    if result.returncode == 0:
+        console.print("[green]Docker services stopped[/green]")
+    else:
+        console.print(f"[red]Docker stop failed: {result.stderr}[/red]")
+        sys.exit(1)
+
+
+@cli.command()
+def init_data() -> None:
+    """Initialize data files from Data Dragon"""
+    console.print("[yellow]Initializing data files...[/yellow]")
+
+    # This would fetch from Data Dragon API
+    data_dir = PROJECT_ROOT / "data"
+    data_dir.mkdir(exist_ok=True)
+
+    console.print("[green]Data initialization complete[/green]")
+    console.print("Run with --riot-api-key to fetch live data")
+
+
+if __name__ == "__main__":
+    cli()

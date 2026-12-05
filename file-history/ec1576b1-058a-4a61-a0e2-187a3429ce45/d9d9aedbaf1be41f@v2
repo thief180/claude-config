@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""
+Brand Safety & Compliance Validator (PreToolUse)
+Bloquea contenido que viole Meta policies, FTC, GDPR, brand guidelines.
+Exit 2 = bloqueo, Exit 0 = permitir, Exit 1 = warning (log only).
+"""
+import json
+import re
+import sys
+import hashlib
+from pathlib import Path
+from typing import List, Tuple, Dict, Any
+from datetime import datetime
+
+# Config paths
+BRAND_GUIDELINES = Path("config/brand_guidelines.json")
+AUDIT_LOG = Path("logs/brand_safety_audit.log")
+
+# Forbidden patterns: (regex, violation_type, severity)
+FORBIDDEN_PATTERNS = [
+    # Medical/health claims (FTC + Meta Community Standards)
+    (r"\b(cura|curar|sanar|tratar|aliviar|mejora|reduce|elimina)\s+(la\s+)?(ansiedad|depresi[oó]n|estr[ée]s|insomnio|c[aá]ncer|diabetes|alergia)\b", "medical_claim", "critical"),
+    (r"\b(antidepresivo|ansiol[íi]tico|terapéutico|clínico|médico|farmacéutico)\b", "medical_term", "critical"),
+    # Sexual content (Meta)
+    (r"\b(sensual|er[oó]tico|afrodis[íi]aco|provocativ[oa]|seduct[oa]r)\b", "sexual_content", "critical"),
+    # Misleading/absolute claims (FTC)
+    (r"\b(mejor|único|garantizado|100%\s*efectivo|resultados?\s+inmediatos?|para\s+siempre)\b", "absolute_claim", "high"),
+    # Discriminatory
+    (r"\b(solo\s+para\s+(hombres|mujeres|jóvenes|viejos)|no\s+es\s+para)\b", "discriminatory", "critical"),
+    # Prohibited products
+    (r"\b(testosterone|esteroide|hormona|droga|ilegal|prohibido)\b", "prohibited_substance", "critical"),
+    # Financial claims
+    (r"\b(ganar\s+dinero|ingresos?\s+pasivos|riqueza|millona?rio)\b", "financial_claim", "high"),
+]
+
+REQUIRED_DISCLOSURES = [
+    r"#ad\b", r"#sponsored\b", r"#gifted\b", r"#paidpartnership\b",
+    r"#collab\b", r"#ambassador\b", r"#affiliate\b", r"#advertisement\b"
+]
+
+SENSITIVE_DATA_PATTERNS = [
+    (r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b", "credit_card"),
+    (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b", "email"),
+    (r"\b\d{3}-\d{2}-\d{4}\b", "ssn"),
+    (r"EAA[A-Za-z0-9_-]{80,}", "fb_token"),
+    (r"IGAA[A-Za-z0-9_-]{80,}", "ig_token"),
+    (r"[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}", "jwt_token"),
+]
+
+PROMOTIONAL_KEYWORDS = [
+    "compre", "comprar", "descuento", "oferta", "promo", "código",
+    "link en bio", "swipe up", "tienda", "shop", "buy now",
+    "limited time", "oferta limitada", "última oportunidad"
+]
+
+def load_brand_guidelines() -> Dict[str, Any]:
+    if BRAND_GUIDELINES.exists():
+        return json.loads(BRAND_GUIDELINES.read_text())
+    return {
+        "tone": ["elegant", "sophisticated", "educational", "aspirational"],
+        "forbidden_words": ["cheap", "discount", "bargain", "knockoff", "dupe", "fake", "replica"],
+        "required_hashtags_brand": ["#perfumebrand", "#fragrancelover"],
+        "max_promotional_ratio": 0.1,
+        "brand_voice": "premium, educational, sensory, inclusive"
+    }
+
+def extract_text_from_command(cmd: str) -> str:
+    """Extrae texto relevante del comando (paths a archivos, strings, etc.)"""
+    text_parts = []
+    # Buscar paths a archivos de contenido
+    for match in re.finditer(r'["\']([^"\']*\.(md|txt|json|yaml|yml))["\']', cmd):
+        path = Path(match.group(1))
+        if path.exists():
+            text_parts.append(path.read_text())
+    # Buscar strings largos en el comando
+    for match in re.finditer(r'["\']([^"\']{50,})["\']', cmd):
+        text_parts.append(match.group(1))
+    return "\n".join(text_parts)
+
+def check_forbidden_patterns(text: str, guidelines: dict) -> List[Dict[str, Any]]:
+    violations = []
+    text_lower = text.lower()
+    for pattern, vtype, severity in FORBIDDEN_PATTERNS:
+        matches = list(re.finditer(pattern, text_lower, re.IGNORECASE))
+        for match in matches:
+            violations.append({
+                "type": vtype,
+                "severity": severity,
+                "pattern": pattern,
+                "matched_text": match.group(0)[:100],
+                "position": match.start()
+            })
+    # Brand forbidden words
+    for word in guidelines.get("forbidden_words", []):
+        if word.lower() in text_lower:
+            violations.append({
+                "type": "brand_forbidden_word",
+                "severity": "medium",
+                "pattern": word,
+                "matched_text": word,
+                "position": text_lower.find(word.lower())
+            })
+    return violations
+
+def check_required_disclosures(text: str) -> Tuple[bool, List[str]]:
+    """Verifica si el contenido promocional tiene disclosure FTC. Returns (compliant, missing_disclosures)"""
+    text_lower = text.lower()
+    has_promo_indicator = any(kw in text_lower for kw in PROMOTIONAL_KEYWORDS)
+    if has_promo_indicator:
+        found_disclosures = [d for d in REQUIRED_DISCLOSURES if re.search(d, text_lower)]
+        if not found_disclosures:
+            return False, REQUIRED_DISCLOSURES
+        return True, []
+    return True, []
+
+def check_sensitive_data(text: str) -> List[Dict[str, str]]:
+    findings = []
+    for pattern, dtype in SENSITIVE_DATA_PATTERNS:
+        for match in re.finditer(pattern, text):
+            findings.append({
+                "type": dtype,
+                "matched": match.group(0)[:50],
+                "position": match.start()
+            })
+    return findings
+
+def log_audit(event: Dict[str, Any]) -> None:
+    """Write structured audit log entry"""
+    AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    event["timestamp"] = datetime.utcnow().isoformat() + "Z"
+    event["event_type"] = "brand_safety_check"
+    with AUDIT_LOG.open("a") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+def main():
+    try:
+        input_data = json.load(sys.stdin)
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+        command = tool_input.get("command", "") if tool_name == "Bash" else ""
+        file_content = tool_input.get("content", "") if tool_name in ("Write", "Edit") else ""
+        tool_id = input_data.get("tool_id", "unknown")
+    except Exception as e:
+        log_audit({"status": "error", "error": str(e), "tool_id": "unknown"})
+        sys.exit(0)  # Fail open on parse errors
+
+    guidelines = load_brand_guidelines()
+    text_to_check = file_content or extract_text_from_command(command)
+
+    if not text_to_check.strip():
+        sys.exit(0)
+
+    content_hash = hashlib.sha256(text_to_check.encode()).hexdigest()[:16]
+
+    # 1. Patrones prohibidos
+    violations = check_forbidden_patterns(text_to_check, guidelines)
+    critical_violations = [v for v in violations if v["severity"] == "critical"]
+    high_violations = [v for v in violations if v["severity"] == "high"]
+
+    # 2. Disclosures FTC requeridos
+    disclosure_ok, missing_disclosures = check_required_disclosures(text_to_check)
+
+    # 3. Datos sensibles
+    sensitive = check_sensitive_data(text_to_check)
+
+    # Determine exit code
+    exit_code = 0
+    blocked_reasons = []
+
+    if critical_violations:
+        exit_code = 2
+        blocked_reasons.append("critical_policy_violation")
+    elif high_violations:
+        exit_code = 2
+        blocked_reasons.append("high_severity_violation")
+    elif not disclosure_ok:
+        exit_code = 2
+        blocked_reasons.append("missing_ftc_disclosure")
+    elif sensitive:
+        exit_code = 2
+        blocked_reasons.append("sensitive_data_detected")
+
+    # Log audit entry
+    log_audit({
+        "tool_id": tool_id,
+        "tool_name": tool_name,
+        "content_hash": content_hash,
+        "violations": violations,
+        "disclosure_compliant": disclosure_ok,
+        "missing_disclosures": missing_disclosures,
+        "sensitive_findings": sensitive,
+        "exit_code": exit_code,
+        "blocked_reasons": blocked_reasons
+    })
+
+    if exit_code == 2:
+        print(f"[BLOCKED] Brand safety violations:", file=sys.stderr)
+        for v in critical_violations + high_violations:
+            print(f"  - [{v['severity'].upper()}] {v['type']}: {v['matched_text']}", file=sys.stderr)
+        if not disclosure_ok:
+            print(f"  - [CRITICAL] missing_ftc_disclosure: Required one of {missing_disclosures}", file=sys.stderr)
+        for s in sensitive:
+            print(f"  - [CRITICAL] sensitive_data: {s['type']} at pos {s['position']}", file=sys.stderr)
+    elif violations or sensitive:
+        # Warnings logged but not blocking
+        print(f"[WARN] Brand safety flags (non-blocking):", file=sys.stderr)
+        for v in violations:
+            if v["severity"] not in ("critical", "high"):
+                print(f"  - [{v['severity'].upper()}] {v['type']}: {v['matched_text']}", file=sys.stderr)
+
+    sys.exit(exit_code)
+
+if __name__ == "__main__":
+    main()

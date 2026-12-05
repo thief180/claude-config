@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""
+Compliance validation for pre-commit hook.
+Checks content for FTC, Meta, GDPR, and brand compliance.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+# FTC Disclosure requirements
+FTC_DISCLOSURES = {
+    "en": ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand"],
+    "es": ["#publicidad", "#patrocinado", "#regalo", "#afiliado", "#propia"],
+}
+
+# Meta prohibited content patterns
+META_PROHIBITED = [
+    (r'\b(before\s+after|before/after|transformation|dramatic\s+change)\b', "Before/after transformation claim"),
+    (r'\b(guaranteed|guarantee|money.back|refund\s+if)\b', "Guarantee claim"),
+    (r'\b(free|gratis)\b(?=.*(?:with\s+purchase|buy|purchase))', "Deceptive 'free' claim"),
+    (r'\b(limited\s+time|act\s+now|hurry|ends\s+soon|only\s+\d+\s+(left|remaining))\b', "False urgency"),
+]
+
+# GDPR requirements
+GDPR_REQUIREMENTS = [
+    "No personal data in content (emails, names, phone numbers)",
+    "UGC usage rights must be documented",
+    "Comment/DM data handling must follow retention policy",
+]
+
+# Brand restrictions
+BRAND_FORBIDDEN = [
+    "cheap", "discount", "bargain", "knockoff", "dupe", "counterfeit", "fake", "replica",
+    "budget", "affordable", "inexpensive", "low.cost", "economy"
+]
+
+# Perfume-specific restrictions
+PERFUME_RESTRICTIONS = [
+    (r'\b(hypoallergenic|allergy.free|safe\s+for\s+sensitive\s+skin)\b', "Allergen claim without certification"),
+    (r'\b(natural|organic|pure|chemical.free)\b', "Natural/organic claim requires certification"),
+    (r'\b(cruelty.free|vegan)\b', "Certification claim requires verification"),
+    (r'\b(dermatologist.tested|clinically.proven)\b', "Clinical claim requires evidence"),
+]
+
+
+def check_ftc_compliance(content: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check FTC disclosure compliance."""
+    violations = []
+
+    caption = content.get("caption", "")
+    if not caption:
+        return violations
+
+    # Check if content is promotional
+    pillar = content.get("pillar", "").lower()
+    is_promotional = pillar in ["promotional", "ugc"]  # UGC if incentivized
+
+    # Check for affiliate links
+    has_affiliate = bool(re.search(r'(affiliate|referral|promo\s*code|discount\s*code)', caption, re.IGNORECASE))
+    if has_affiliate:
+        is_promotional = True
+
+    if is_promotional:
+        caption_lower = caption.lower()
+        has_disclosure = False
+        disclosure_used = None
+
+        for lang, disclosures in FTC_DISCLOSURES.items():
+            for disc in disclosures:
+                if disc.lower() in caption_lower:
+                    has_disclosure = True
+                    disclosure_used = disc
+                    break
+            if has_disclosure:
+                break
+
+        if not has_disclosure:
+            violations.append({
+                "rule": "ftc_disclosure_missing",
+                "severity": "blocking",
+                "message": "Promotional content missing FTC disclosure",
+                "location": "caption",
+                "fix": "Add #ad, #sponsored, #gifted, #affiliate, or #ownbrand at start of caption"
+            })
+        else:
+            # Check disclosure placement (first 3 lines or before "See more")
+            lines = caption.split('\n')
+            first_lines = '\n'.join(lines[:3]).lower()
+            if disclosure_used and disclosure_used.lower() not in first_lines:
+                violations.append({
+                    "rule": "ftc_disclosure_placement",
+                    "severity": "warning",
+                    "message": f"FTC disclosure '{disclosure_used}' should be in first 3 lines",
+                    "location": "caption",
+                    "fix": f"Move '{disclosure_used}' to start of caption"
+                })
+
+    return violations
+
+
+def check_meta_compliance(content: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check Meta policy compliance."""
+    violations = []
+
+    caption = content.get("caption", "")
+    visual_prompt = content.get("visual_prompt", "")
+    full_text = f"{caption} {visual_prompt}".lower()
+
+    for pattern, message in META_PROHIBITED:
+        if re.search(pattern, full_text, re.IGNORECASE):
+            violations.append({
+                "rule": "meta_prohibited_content",
+                "severity": "blocking",
+                "message": f"Meta prohibited content: {message}",
+                "location": "caption" if re.search(pattern, caption, re.IGNORECASE) else "visual_prompt",
+                "fix": "Remove or rephrase the prohibited content"
+            })
+
+    return violations
+
+
+def check_brand_compliance(content: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check brand guideline compliance."""
+    violations = []
+
+    caption = content.get("caption", "").lower()
+    visual_prompt = content.get("visual_prompt", "").lower()
+    full_text = f"{caption} {visual_prompt}"
+
+    # Check forbidden words
+    for word in BRAND_FORBIDDEN:
+        if re.search(rf'\b{word}\b', full_text):
+            violations.append({
+                "rule": "brand_forbidden_word",
+                "severity": "blocking",
+                "message": f"Forbidden brand word: '{word}'",
+                "location": "caption" if word in caption else "visual_prompt",
+                "fix": f"Remove '{word}' and use brand-appropriate language"
+            })
+
+    # Check perfume-specific restrictions
+    for pattern, message in PERFUME_RESTRICTIONS:
+        if re.search(pattern, full_text, re.IGNORECASE):
+            violations.append({
+                "rule": "perfume_restricted_claim",
+                "severity": "blocking",
+                "message": f"Restricted perfume claim: {message}",
+                "location": "caption" if re.search(pattern, caption, re.IGNORECASE) else "visual_prompt",
+                "fix": "Remove claim or add required certification evidence"
+            })
+
+    # Check required elements for educational content
+    if content.get("pillar") == "educational":
+        has_pyramid = any(term in caption for term in ["top note", "heart note", "base note", "nota de salida", "nota de corazón", "nota de fondo"])
+        if not has_pyramid:
+            violations.append({
+                "rule": "educational_missing_pyramid",
+                "severity": "warning",
+                "message": "Educational content should mention olfactory pyramid (top/heart/base notes)",
+                "location": "caption",
+                "fix": "Add mention of top, heart, and base notes"
+            })
+
+    return violations
+
+
+def check_gdpr_compliance(content: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check GDPR compliance."""
+    violations = []
+
+    # Check for PII in content
+    pii_patterns = [
+        (r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', "Email address"),
+        (r'\b\d{3}[-.]?\d{3}[-.]?\d{4}\b', "Phone number"),
+        (r'\b\d{9}\b', "Spanish DNI/NIE"),
+    ]
+
+    full_text = f"{content.get('caption', '')} {content.get('visual_prompt', '')}"
+
+    for pattern, pii_type in pii_patterns:
+        if re.search(pattern, full_text):
+            violations.append({
+                "rule": "gdpr_pii_detected",
+                "severity": "blocking",
+                "message": f"Potential PII detected: {pii_type}",
+                "location": "caption" if re.search(pattern, content.get('caption', '')) else "visual_prompt",
+                "fix": f"Remove {pii_type} from content"
+            })
+
+    return violations
+
+
+def validate_file(filepath: Path) -> tuple[bool, list[dict[str, Any]]]:
+    """Validate a single content file for compliance."""
+    try:
+        with open(filepath) as f:
+            content = json.load(f)
+    except json.JSONDecodeError as e:
+        return False, [{
+            "rule": "invalid_json",
+            "severity": "blocking",
+            "message": f"Invalid JSON: {e}",
+            "location": "file",
+            "fix": "Fix JSON syntax"
+        }]
+
+    all_violations = []
+    all_violations.extend(check_ftc_compliance(content))
+    all_violations.extend(check_meta_compliance(content))
+    all_violations.extend(check_brand_compliance(content))
+    all_violations.extend(check_gdpr_compliance(content))
+
+    return len(all_violations) == 0, all_violations
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: validate_compliance.py <file1.json> [file2.json ...]")
+        return 1
+
+    all_passed = True
+
+    for arg in sys.argv[1:]:
+        filepath = Path(arg)
+        if not filepath.exists():
+            print(f"❌ {arg}: File not found")
+            all_passed = False
+            continue
+
+        passed, violations = validate_file(filepath)
+        if passed:
+            print(f"✅ {arg}")
+        else:
+            print(f"❌ {arg}")
+            for v in violations:
+                print(f"   [{v['severity'].upper()}] {v['rule']}: {v['message']} (in {v['location']})")
+                print(f"      Fix: {v['fix']}")
+            all_passed = False
+
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

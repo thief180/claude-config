@@ -1,0 +1,265 @@
+//! Telemetry exporters (OTLP, Prometheus, stdout, file)
+
+use anyhow::Result;
+use opentelemetry_otlp::{MetricExporter, SpanExporter, LogExporter};
+use opentelemetry_sdk::metrics::{SdkMeterProvider, PeriodicReader};
+use opentelemetry_sdk::trace::{SdkTracerProvider, BatchSpanProcessor};
+use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogProcessor};
+use opentelemetry_sdk::Resource;
+use opentelemetry_semantic_conventions::resource::{SERVICE_NAME, SERVICE_VERSION, DEPLOYMENT_ENVIRONMENT, HOST_NAME};
+use opentelemetry::KeyValue;
+use std::time::Duration;
+use tracing::info;
+
+use crate::types::{ExportersConfig, OtlpConfig, OtlpProtocol, OtlpCompression, PrometheusConfig, StdoutConfig, FileConfig, TlsConfig};
+
+/// Telemetry exporters container
+pub struct TelemetryExporters {
+    config: ExportersConfig,
+    otlp_metric_exporter: Option<MetricExporter>,
+    otlp_trace_exporter: Option<SpanExporter>,
+    otlp_log_exporter: Option<LogExporter>,
+    prometheus_enabled: bool,
+    prometheus_bind_address: String,
+    meter_provider: Option<SdkMeterProvider>,
+    tracer_provider: Option<SdkTracerProvider>,
+    logger_provider: Option<SdkLoggerProvider>,
+}
+
+impl TelemetryExporters {
+    /// Create new telemetry exporters
+    pub async fn new(config: ExportersConfig) -> Result<Self> {
+        let mut exporters = Self {
+            config: config.clone(),
+            otlp_metric_exporter: None,
+            otlp_trace_exporter: None,
+            otlp_log_exporter: None,
+            prometheus_enabled: false,
+            prometheus_bind_address: "0.0.0.0:9090".to_string(),
+            meter_provider: None,
+            tracer_provider: None,
+            logger_provider: None,
+        };
+
+        // Initialize OTLP exporters
+        if let Some(otlp_config) = &config.otlp {
+            exporters.init_otlp_exporters(otlp_config).await?;
+        }
+
+        // Initialize Prometheus
+        if let Some(prom_config) = &config.prometheus {
+            if prom_config.enabled {
+                exporters.prometheus_enabled = true;
+                exporters.prometheus_bind_address = prom_config.bind_address.clone();
+            }
+        }
+
+        // Initialize stdout exporter
+        if let Some(stdout_config) = &config.stdout {
+            if stdout_config.enabled {
+                exporters.init_stdout_exporter(stdout_config).await?;
+            }
+        }
+
+        // Initialize file exporter
+        if let Some(file_config) = &config.file {
+            if file_config.enabled {
+                exporters.init_file_exporter(file_config).await?;
+            }
+        }
+
+        Ok(exporters)
+    }
+
+    /// Initialize OTLP exporters
+    async fn init_otlp_exporters(&mut self, config: &OtlpConfig) -> Result<()> {
+        let mut metric_builder = MetricExporter::builder()
+            .with_endpoint(config.endpoint.clone())
+            .with_timeout(Duration::from_secs(config.timeout_seconds));
+
+        let mut trace_builder = SpanExporter::builder()
+            .with_endpoint(config.endpoint.clone())
+            .with_timeout(Duration::from_secs(config.timeout_seconds));
+
+        let mut log_builder = LogExporter::builder()
+            .with_endpoint(config.endpoint.clone())
+            .with_timeout(Duration::from_secs(config.timeout_seconds));
+
+        // Add headers
+        for (key, value) in &config.headers {
+            metric_builder = metric_builder.with_header(key.clone(), value.clone());
+            trace_builder = trace_builder.with_header(key.clone(), value.clone());
+            log_builder = log_builder.with_header(key.clone(), value.clone());
+        }
+
+        // Configure compression
+        match config.compression {
+            OtlpCompression::Gzip => {
+                metric_builder = metric_builder.with_compression(opentelemetry_otlp::Compression::Gzip);
+                trace_builder = trace_builder.with_compression(opentelemetry_otlp::Compression::Gzip);
+                log_builder = log_builder.with_compression(opentelemetry_otlp::Compression::Gzip);
+            }
+            OtlpCompression::None => {}
+        }
+
+        // Configure TLS
+        if let Some(tls) = &config.tls {
+            let mut tls_config = opentelemetry_otlp::TlsConfig::new()
+                .with_cert_file(&tls.cert_file)
+                .with_key_file(&tls.key_file)
+                .with_ca_file(tls.ca_file.as_deref());
+
+            if tls.insecure_skip_verify {
+                tls_config = tls_config.with_insecure_skip_verify(true);
+            }
+
+            metric_builder = metric_builder.with_tls_config(tls_config.clone());
+            trace_builder = trace_builder.with_tls_config(tls_config.clone());
+            log_builder = log_builder.with_tls_config(tls_config);
+        }
+
+        // Build exporters
+        self.otlp_metric_exporter = Some(metric_builder.build()?);
+        self.otlp_trace_exporter = Some(trace_builder.build()?);
+        self.otlp_log_exporter = Some(log_builder.build()?);
+
+        info!("OTLP exporters initialized: {}", config.endpoint);
+        Ok(())
+    }
+
+    /// Initialize stdout exporter
+    async fn init_stdout_exporter(&mut self, _config: &StdoutConfig) -> Result<()> {
+        // Stdout exporter would be configured via tracing-subscriber
+        info!("Stdout exporter enabled");
+        Ok(())
+    }
+
+    /// Initialize file exporter
+    async fn init_file_exporter(&mut self, _config: &FileConfig) -> Result<()> {
+        // File exporter would use a custom layer
+        info!("File exporter enabled");
+        Ok(())
+    }
+
+    /// Get OTLP metric exporter
+    pub fn otlp_metric_exporter(&self) -> Option<MetricExporter> {
+        self.otlp_metric_exporter.clone()
+    }
+
+    /// Get OTLP trace exporter
+    pub fn otlp_trace_exporter(&self) -> Option<SpanExporter> {
+        self.otlp_trace_exporter.clone()
+    }
+
+    /// Get OTLP log exporter
+    pub fn otlp_log_exporter(&self) -> Option<LogExporter> {
+        self.otlp_log_exporter.clone()
+    }
+
+    /// Check if Prometheus is enabled
+    pub fn prometheus_enabled(&self) -> bool {
+        self.prometheus_enabled
+    }
+
+    /// Get Prometheus bind address
+    pub fn prometheus_bind_address(&self) -> &str {
+        &self.prometheus_bind_address
+    }
+
+    /// Get tracer from provider
+    pub fn tracer(&self) -> Option<opentelemetry_sdk::trace::Tracer> {
+        self.tracer_provider.as_ref().map(|p| p.tracer("netsword"))
+    }
+
+    /// Shutdown all exporters
+    pub async fn shutdown(&self) -> Result<()> {
+        info!("Shutting down telemetry exporters");
+
+        // Shutdown providers
+        if let Some(provider) = &self.meter_provider {
+            provider.shutdown()?;
+        }
+        if let Some(provider) = &self.tracer_provider {
+            provider.shutdown()?;
+        }
+        if let Some(provider) = &self.logger_provider {
+            provider.shutdown()?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Create a resource with standard attributes
+pub fn create_resource(service_name: &str, service_version: &str, environment: &str) -> Resource {
+    Resource::builder()
+        .with_attribute(KeyValue::new(SERVICE_NAME.as_str(), service_name.to_string()))
+        .with_attribute(KeyValue::new(SERVICE_VERSION.as_str(), service_version.to_string()))
+        .with_attribute(KeyValue::new(DEPLOYMENT_ENVIRONMENT.as_str(), environment.to_string()))
+        .with_attribute(KeyValue::new(HOST_NAME.as_str(), hostname::get().unwrap_or_default().to_string_lossy().to_string()))
+        .build()
+}
+
+/// OTLP endpoint builder
+pub struct OtlpEndpointBuilder {
+    endpoint: String,
+    protocol: OtlpProtocol,
+    headers: Vec<(String, String)>,
+    compression: OtlpCompression,
+    tls: Option<TlsConfig>,
+}
+
+impl OtlpEndpointBuilder {
+    pub fn new(endpoint: impl Into<String>) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            protocol: OtlpProtocol::Grpc,
+            headers: Vec::new(),
+            compression: OtlpCompression::Gzip,
+            tls: None,
+        }
+    }
+
+    pub fn protocol(mut self, protocol: OtlpProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    pub fn header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((key.into(), value.into()));
+        self
+    }
+
+    pub fn compression(mut self, compression: OtlpCompression) -> Self {
+        self.compression = compression;
+        self
+    }
+
+    pub fn tls(mut self, tls: TlsConfig) -> Self {
+        self.tls = Some(tls);
+        self
+    }
+
+    pub fn build(self) -> OtlpConfig {
+        OtlpConfig {
+            endpoint: self.endpoint,
+            protocol: self.protocol,
+            headers: self.headers.into_iter().collect(),
+            timeout_seconds: 10,
+            compression: self.compression,
+            tls: self.tls,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_exporters_creation() {
+        let config = ExportersConfig::default();
+        let exporters = TelemetryExporters::new(config).await;
+        assert!(exporters.is_ok());
+    }
+}

@@ -1,0 +1,476 @@
+//! Core types for telemetry
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::time::Duration;
+
+/// Telemetry configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryConfig {
+    pub service_name: String,
+    pub service_version: String,
+    pub environment: String,
+    pub metrics: MetricsConfig,
+    pub traces: TracesConfig,
+    pub logs: LogsConfig,
+    pub exporters: ExportersConfig,
+    pub redaction: RedactionConfig,
+    pub sampling: SamplingConfig,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            service_name: "netsword".to_string(),
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            environment: "production".to_string(),
+            metrics: MetricsConfig::default(),
+            traces: TracesConfig::default(),
+            logs: LogsConfig::default(),
+            exporters: ExportersConfig::default(),
+            redaction: RedactionConfig::default(),
+            sampling: SamplingConfig::default(),
+        }
+    }
+}
+
+/// Metrics configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricsConfig {
+    pub enabled: bool,
+    pub interval_seconds: u64,
+    pub histogram_boundaries: Vec<f64>,
+    pub default_attributes: HashMap<String, String>,
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_seconds: 60,
+            histogram_boundaries: vec![
+                0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0, 100.0, 500.0, 1000.0,
+            ],
+            default_attributes: HashMap::new(),
+        }
+    }
+}
+
+/// Traces configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TracesConfig {
+    pub enabled: bool,
+    pub sample_rate: f64,
+    pub max_span_attributes: usize,
+    pub max_events_per_span: usize,
+    pub max_links_per_span: usize,
+}
+
+impl Default for TracesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sample_rate: 0.1, // 10% sampling
+            max_span_attributes: 128,
+            max_events_per_span: 128,
+            max_links_per_span: 128,
+        }
+    }
+}
+
+/// Logs configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogsConfig {
+    pub enabled: bool,
+    pub level: String,
+    pub json_format: bool,
+    pub include_trace_context: bool,
+    pub max_log_size: usize,
+}
+
+impl Default for LogsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            level: "info".to_string(),
+            json_format: true,
+            include_trace_context: true,
+            max_log_size: 1024 * 1024, // 1MB
+        }
+    }
+}
+
+/// Exporters configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportersConfig {
+    pub otlp: Option<OtlpConfig>,
+    pub prometheus: Option<PrometheusConfig>,
+    pub stdout: Option<StdoutConfig>,
+    pub file: Option<FileConfig>,
+}
+
+impl Default for ExportersConfig {
+    fn default() -> Self {
+        Self {
+            otlp: Some(OtlpConfig::default()),
+            prometheus: Some(PrometheusConfig::default()),
+            stdout: Some(StdoutConfig::default()),
+            file: None,
+        }
+    }
+}
+
+/// OTLP exporter configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OtlpConfig {
+    pub endpoint: String,
+    pub protocol: OtlpProtocol,
+    pub headers: HashMap<String, String>,
+    pub timeout_seconds: u64,
+    pub compression: OtlpCompression,
+    pub tls: Option<TlsConfig>,
+}
+
+impl Default for OtlpConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: "http://localhost:4317".to_string(),
+            protocol: OtlpProtocol::Grpc,
+            headers: HashMap::new(),
+            timeout_seconds: 10,
+            compression: OtlpCompression::Gzip,
+            tls: None,
+        }
+    }
+}
+
+/// OTLP protocol
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OtlpProtocol {
+    Grpc,
+    HttpProtobuf,
+    HttpJson,
+}
+
+/// OTLP compression
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OtlpCompression {
+    None,
+    Gzip,
+}
+
+/// TLS configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TlsConfig {
+    pub cert_file: String,
+    pub key_file: String,
+    pub ca_file: Option<String>,
+    pub insecure_skip_verify: bool,
+}
+
+/// Prometheus exporter configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrometheusConfig {
+    pub enabled: bool,
+    pub bind_address: String,
+    pub path: String,
+    pub buckets: Vec<f64>,
+}
+
+impl Default for PrometheusConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind_address: "0.0.0.0:9090".to_string(),
+            path: "/metrics".to_string(),
+            buckets: vec![
+                0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 50.0, 100.0, 500.0, 1000.0,
+            ],
+        }
+    }
+}
+
+/// Stdout exporter configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StdoutConfig {
+    pub enabled: bool,
+    pub pretty_print: bool,
+}
+
+impl Default for StdoutConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pretty_print: false,
+        }
+    }
+}
+
+/// File exporter configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileConfig {
+    pub enabled: bool,
+    pub path: String,
+    pub rotation: FileRotation,
+    pub max_files: usize,
+    pub max_size_mb: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileRotation {
+    Hourly,
+    Daily,
+    Size,
+}
+
+/// Redaction configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedactionConfig {
+    pub enabled: bool,
+    pub rules: Vec<RedactionRule>,
+    pub ip_anonymization: IpAnonymizationMode,
+    pub preserve_prefix_length: usize,
+}
+
+impl Default for RedactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rules: vec![
+                RedactionRule::default_credential(),
+                RedactionRule::default_token(),
+                RedactionRule::default_pii(),
+            ],
+            ip_anonymization: IpAnonymizationMode::PrefixPreserving,
+            preserve_prefix_length: 24, // /24 for IPv4, /64 for IPv6
+        }
+    }
+}
+
+/// Redaction rule
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedactionRule {
+    pub name: String,
+    pub pattern: String,
+    pub replacement: String,
+    pub fields: Vec<String>, // Field names to apply to
+}
+
+impl RedactionRule {
+    pub fn default_credential() -> Self {
+        Self {
+            name: "credential".to_string(),
+            pattern: r#"(?i)(password|passwd|pwd|secret|token|api[_-]?key|auth[_-]?token|bearer)\s*[:=]\s*["']?([^"'\s]+)"#.to_string(),
+            replacement: "[REDACTED]".to_string(),
+            fields: vec!["message".to_string(), "body".to_string(), "headers".to_string()],
+        }
+    }
+
+    pub fn default_token() -> Self {
+        Self {
+            name: "token".to_string(),
+            pattern: r#"(?i)(access[_-]?token|refresh[_-]?token|id[_-]?token|jwt|session[_-]?id)\s*[:=]\s*["']?([^"'\s]+)"#.to_string(),
+            replacement: "[REDACTED]".to_string(),
+            fields: vec!["message".to_string(), "body".to_string(), "cookies".to_string()],
+        }
+    }
+
+    pub fn default_pii() -> Self {
+        Self {
+            name: "pii".to_string(),
+            pattern: r#"(?i)(email|mail|phone|tel|ssn|social[_-]?security|credit[_-]?card|card[_-]?number)\s*[:=]\s*["']?([^"'\s]+)"#.to_string(),
+            replacement: "[REDACTED]".to_string(),
+            fields: vec!["message".to_string(), "body".to_string()],
+        }
+    }
+}
+
+/// IP anonymization mode
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IpAnonymizationMode {
+    /// Full redaction
+    Full,
+    /// Prefix preserving (e.g., 192.168.1.0/24)
+    PrefixPreserving,
+    /// Hash-based (consistent pseudonymization)
+    Hash,
+    /// No anonymization
+    None,
+}
+
+/// Sampling configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SamplingConfig {
+    pub traces: TraceSamplingConfig,
+    pub logs: LogSamplingConfig,
+    pub metrics: MetricSamplingConfig,
+}
+
+impl Default for SamplingConfig {
+    fn default() -> Self {
+        Self {
+            traces: TraceSamplingConfig::default(),
+            logs: LogSamplingConfig::default(),
+            metrics: MetricSamplingConfig::default(),
+        }
+    }
+}
+
+/// Trace sampling configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceSamplingConfig {
+    pub default_rate: f64,
+    pub rules: Vec<SamplingRule>,
+}
+
+impl Default for TraceSamplingConfig {
+    fn default() -> Self {
+        Self {
+            default_rate: 0.1,
+            rules: vec![
+                SamplingRule {
+                    name: "errors".to_string(),
+                    condition: "level >= error".to_string(),
+                    rate: 1.0,
+                },
+                SamplingRule {
+                    name: "high_severity".to_string(),
+                    condition: "severity >= high".to_string(),
+                    rate: 1.0,
+                },
+            ],
+        }
+    }
+}
+
+/// Log sampling configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogSamplingConfig {
+    pub default_rate: f64,
+    pub rules: Vec<SamplingRule>,
+}
+
+impl Default for LogSamplingConfig {
+    fn default() -> Self {
+        Self {
+            default_rate: 1.0,
+            rules: vec![
+                SamplingRule {
+                    name: "debug".to_string(),
+                    condition: "level = debug".to_string(),
+                    rate: 0.01,
+                },
+            ],
+        }
+    }
+}
+
+/// Metric sampling configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricSamplingConfig {
+    pub enabled: bool,
+    pub interval_seconds: u64,
+}
+
+impl Default for MetricSamplingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_seconds: 60,
+        }
+    }
+}
+
+/// Sampling rule
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SamplingRule {
+    pub name: String,
+    pub condition: String,
+    pub rate: f64,
+}
+
+/// Common telemetry attributes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryAttributes {
+    pub service_name: String,
+    pub service_version: String,
+    pub deployment_environment: String,
+    pub host_name: String,
+    pub host_ip: Option<IpAddr>,
+    pub process_id: u32,
+    pub process_name: String,
+    pub custom: HashMap<String, String>,
+}
+
+impl Default for TelemetryAttributes {
+    fn default() -> Self {
+        Self {
+            service_name: "netsword".to_string(),
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            deployment_environment: "production".to_string(),
+            host_name: hostname::get().unwrap_or_default().to_string_lossy().to_string(),
+            host_ip: None,
+            process_id: std::process::id(),
+            process_name: std::env::args().next().unwrap_or_default(),
+            custom: HashMap::new(),
+        }
+    }
+}
+
+/// Network-specific attributes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkAttributes {
+    pub src_ip: Option<IpAddr>,
+    pub dst_ip: Option<IpAddr>,
+    pub src_port: Option<u16>,
+    pub dst_port: Option<u16>,
+    pub protocol: Option<u8>,
+    pub flow_id: Option<String>,
+    pub direction: Option<String>, // inbound/outbound
+    pub bytes: Option<u64>,
+    pub packets: Option<u64>,
+    pub duration_ms: Option<u64>,
+}
+
+impl Default for NetworkAttributes {
+    fn default() -> Self {
+        Self {
+            src_ip: None,
+            dst_ip: None,
+            src_port: None,
+            dst_port: None,
+            protocol: None,
+            flow_id: None,
+            direction: None,
+            bytes: None,
+            packets: None,
+            duration_ms: None,
+        }
+    }
+}
+
+/// Detection-specific attributes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectionAttributes {
+    pub rule_id: String,
+    pub rule_type: String,
+    pub severity: String,
+    pub mitre_techniques: Vec<String>,
+    pub action_taken: Option<String>,
+    pub action_status: Option<String>,
+}
+
+impl Default for DetectionAttributes {
+    fn default() -> Self {
+        Self {
+            rule_id: String::new(),
+            rule_type: String::new(),
+            severity: String::new(),
+            mitre_techniques: Vec::new(),
+            action_taken: None,
+            action_status: None,
+        }
+    }
+}

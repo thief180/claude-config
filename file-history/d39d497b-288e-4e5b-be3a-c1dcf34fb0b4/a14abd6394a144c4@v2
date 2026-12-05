@@ -1,0 +1,44 @@
+// DSL Grammar for netsword detection rules
+
+program = { SOI ~ rule_def* ~ EOI }
+
+rule_def = { "rule" ~ identifier ~ "{" ~ condition_block ~ action_block ~ "}" }
+
+identifier = @{ ASCII_ALPHANUMERIC+ ~ ("_" ~ ASCII_ALPHANUMERIC+)* }
+
+condition_block = { "condition" ~ "{" ~ condition* ~ "}" }
+
+condition = { field_path ~ operator ~ value }
+
+field_path = @{ identifier ~ ("." ~ identifier)* }
+
+operator = @{ "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "matches" | "in" | "not in" }
+
+value = { string | integer | float | boolean | ip_address | list }
+
+string = @{ "\"" ~ (!"\"" ~ ANY)* ~ "\"" }
+
+integer = @{ ("-"? ~ DIGIT+) }
+
+float = @{ ("-"? ~ DIGIT+ ~ "." ~ DIGIT+) }
+
+boolean = @{ "true" | "false" }
+
+ip_address = @{ DIGIT+ ~ "." ~ DIGIT+ ~ "." ~ DIGIT+ ~ "." ~ DIGIT+ }
+
+list = { "[" ~ value? ~ ("," ~ value)* ~ "]" }
+
+action_block = { "action" ~ "{" ~ action* ~ "}" }
+
+action = { action_type ~ parameters? }
+
+action_type = @{ "alert" | "log" | "tag" | "drop" | "reset" | "rate_limit" }
+
+parameters = { "{" ~ parameter* ~ "}" }
+
+parameter = { identifier ~ "=" ~ value }
+
+DIGIT = { '0'..'9' }
+
+WHITESPACE = _{ " " | "\t" | "\n" | "\r" }
+COMMENT = _{ "#" ~ (!"\n" ~ ANY)* }

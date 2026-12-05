@@ -1,0 +1,19 @@
+[package]
+name = "netsword-config"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Configuration management for netsword engine"
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+figment = { workspace = true, features = ["toml", "env"] }
+clap = { workspace = true }
+dirs = { workspace = true }
+num_cpus = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

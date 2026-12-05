@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""
+Hook: validate_scope.py
+Validates that all operations stay within defined job criteria scope.
+Blocks actions that exceed rate limits, target excluded companies/keywords, etc.
+"""
+import json
+import sys
+import os
+from pathlib import Path
+from datetime import datetime, timedelta
+from typing import Any
+
+
+def load_config(config_path: str) -> dict:
+    """Load JSON config file."""
+    with open(config_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def load_job_criteria() -> dict:
+    """Load job criteria from config."""
+    config_dir = Path(__file__).parent.parent.parent / "config"
+    return load_config(str(config_dir / "job_criteria.json"))
+
+
+def load_daily_limits() -> dict:
+    """Load daily limits from config."""
+    config_dir = Path(__file__).parent.parent.parent / "config"
+    return load_config(str(config_dir / "daily_limits.json"))
+
+
+def check_keyword_scope(keywords: list[str], criteria: dict) -> tuple[bool, str]:
+    """Check if keywords are within allowed scope."""
+    required = set(k.lower() for k in criteria["keywords"]["required"])
+    preferred = set(k.lower() for k in criteria["keywords"]["preferred"])
+    excluded = set(k.lower() for k in criteria["keywords"]["excluded"])
+
+    all_allowed = required | preferred
+
+    for kw in keywords:
+        kw_lower = kw.lower()
+        if kw_lower in excluded:
+            return False, f"Excluded keyword detected: {kw}"
+        if kw_lower not in all_allowed and len(kw) > 3:
+            # Allow partial matches for compound skills
+            if not any(allowed in kw_lower or kw_lower in allowed for allowed in all_allowed):
+                return False, f"Keyword outside scope: {kw}"
+    return True, ""
+
+
+def check_company_scope(company: str, criteria: dict) -> tuple[bool, str]:
+    """Check if company is allowed."""
+    excluded = [c.lower() for c in criteria.get("excluded_companies", [])]
+    if company.lower() in excluded:
+        return False, f"Excluded company: {company}"
+    return True, ""
+
+
+def check_location_scope(location: str, criteria: dict) -> tuple[bool, str]:
+    """Check if location is within allowed scope."""
+    location_lower = location.lower()
+    allowed_countries = [c.lower() for c in criteria["locations"]["countries"]]
+    allowed_cities = [c.lower() for c in criteria["locations"]["cities"]]
+
+    # Check country
+    country_ok = any(country in location_lower for country in allowed_countries)
+    city_ok = any(city in location_lower for city in allowed_cities)
+
+    # Check remote/hybrid policies
+    remote_allowed = criteria["locations"]["remote_allowed"]
+    hybrid_allowed = criteria["locations"]["hybrid_allowed"]
+    onsite_allowed = criteria["locations"]["onsite_allowed"]
+
+    work_mode = "onsite"
+    if "remote" in location_lower or "remoto" in location_lower:
+        work_mode = "remote"
+    elif "hybrid" in location_lower or "híbrido" in location_lower:
+        work_mode = "hybrid"
+
+    if work_mode == "remote" and not remote_allowed:
+        return False, f"Remote work not allowed but job is remote: {location}"
+    if work_mode == "hybrid" and not hybrid_allowed:
+        return False, f"Hybrid work not allowed but job is hybrid: {location}"
+    if work_mode == "onsite" and not onsite_allowed:
+        return False, f"Onsite work not allowed but job is onsite: {location}"
+
+    if not country_ok and not city_ok and work_mode != "remote":
+        return False, f"Location outside scope: {location}"
+
+    return True, ""
+
+
+def check_seniority_scope(seniority: str, criteria: dict) -> tuple[bool, str]:
+    """Check if seniority is within allowed range."""
+    allowed = [s.lower() for s in criteria.get("seniority", [])]
+    if seniority.lower() not in allowed:
+        return False, f"Seniority outside scope: {seniority} (allowed: {allowed})"
+    return True, ""
+
+
+def check_salary_scope(salary_min: int, salary_max: int, criteria: dict) -> tuple[bool, str]:
+    """Check if salary is within acceptable range."""
+    min_allowed = criteria["salary"]["min_annual_usd"]
+    max_allowed = criteria["salary"]["max_annual_usd"]
+
+    if salary_max > 0 and salary_max < min_allowed:
+        return False, f"Salary below minimum: {salary_max} < {min_allowed}"
+    if salary_min > max_allowed:
+        return False, f"Salary above maximum: {salary_min} > {max_allowed}"
+    return True, ""
+
+
+def check_contract_scope(contract_type: str, criteria: dict) -> tuple[bool, str]:
+    """Check if contract type is allowed."""
+    allowed = criteria.get("contract_types", [])
+    excluded = criteria.get("excluded_contract_types", [])
+
+    if contract_type in excluded:
+        return False, f"Excluded contract type: {contract_type}"
+    if allowed and contract_type not in allowed:
+        return False, f"Contract type not allowed: {contract_type} (allowed: {allowed})"
+    return True, ""
+
+
+def check_industry_scope(industry: str, criteria: dict) -> tuple[bool, str]:
+    """Check if industry is allowed."""
+    allowed = [i.lower() for i in criteria.get("industries", [])]
+    excluded = [i.lower() for i in criteria.get("excluded_industries", [])]
+    industry_lower = industry.lower()
+
+    if industry_lower in excluded:
+        return False, f"Excluded industry: {industry}"
+    if allowed and not any(a in industry_lower for a in allowed):
+        return False, f"Industry outside scope: {industry} (allowed: {allowed})"
+    return True, ""
+
+
+def check_rate_limits(action: str, site: str, limits: dict) -> tuple[bool, str]:
+    """Check if action would exceed rate limits."""
+    # This would check against a daily counter file
+    # For now, return True - actual enforcement in the scraper/submitter
+    return True, ""
+
+
+def validate_job_action(job_data: dict, action: str) -> tuple[bool, list[str]]:
+    """Validate a job-related action against scope."""
+    criteria = load_job_criteria()
+    limits = load_daily_limits()
+    errors = []
+
+    # Check keywords
+    keywords = job_data.get("skills", []) + job_data.get("requirements", [])
+    ok, msg = check_keyword_scope(keywords, criteria)
+    if not ok:
+        errors.append(msg)
+
+    # Check company
+    ok, msg = check_company_scope(job_data.get("company", ""), criteria)
+    if not ok:
+        errors.append(msg)
+
+    # Check location
+    ok, msg = check_location_scope(job_data.get("location", ""), criteria)
+    if not ok:
+        errors.append(msg)
+
+    # Check seniority
+    ok, msg = check_seniority_scope(job_data.get("seniority", ""), criteria)
+    if not ok:
+        errors.append(msg)
+
+    # Check salary
+    ok, msg = check_salary_scope(
+        job_data.get("salary_min", 0),
+        job_data.get("salary_max", 0),
+        criteria
+    )
+    if not ok:
+        errors.append(msg)
+
+    # Check contract type
+    ok, msg = check_contract_scope(job_data.get("contract_type", ""), criteria)
+    if not ok:
+        errors.append(msg)
+
+    # Check industry
+    ok, msg = check_industry_scope(job_data.get("industry", ""), criteria)
+    if not ok:
+        errors.append(msg)
+
+    # Check rate limits
+    site = job_data.get("source", "unknown")
+    ok, msg = check_rate_limits(action, site, limits)
+    if not ok:
+        errors.append(msg)
+
+    return len(errors) == 0, errors
+
+
+def main():
+    """Main hook entry point."""
+    # Read input from stdin (JSON)
+    try:
+        input_data = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        print(json.dumps({"allowed": False, "errors": ["Invalid JSON input"]}))
+        sys.exit(1)
+
+    action = input_data.get("action", "")
+    job_data = input_data.get("job", {})
+
+    allowed, errors = validate_job_action(job_data, action)
+
+    result = {
+        "allowed": allowed,
+        "errors": errors,
+        "action": action,
+        "job_id": job_data.get("job_id", "unknown"),
+        "timestamp": datetime.now().isoformat()
+    }
+
+    print(json.dumps(result))
+
+    if not allowed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""
+Add EXIF metadata to application screenshots.
+Embeds: timestamp, LinkedIn job URL, job_id, application_id
+"""
+import json
+from pathlib import Path
+from datetime import datetime
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
+
+SCREENSHOTS_DIR = Path("evidence/screenshots")
+APPLICATIONS_LOG = Path("applications/applications_log.jsonl")
+
+def main():
+    if not APPLICATIONS_LOG.exists():
+        print(f"[ERROR] {APPLICATIONS_LOG} not found")
+        return
+
+    # Load applications log
+    apps = []
+    for line in APPLICATIONS_LOG.read_text().splitlines():
+        try:
+            apps.append(json.loads(line))
+        except Exception:
+            continue
+
+    # Create lookup by application_id
+    app_lookup = {app["application_id"]: app for app in apps}
+
+    processed = 0
+    for screenshot in SCREENSHOTS_DIR.glob("app_*.png"):
+        # Extract app_id from filename: app_<app_id>.png
+        app_id = screenshot.stem.replace("app_", "")
+
+        if app_id not in app_lookup:
+            print(f"[WARN] No application found for {screenshot.name}")
+            continue
+
+        app = app_lookup[app_id]
+
+        # Create metadata
+        metadata = PngInfo()
+        def safe_str(val):
+            return str(val) if val is not None else ""
+
+        metadata.add_text("Title", "LinkedIn Application Confirmation")
+        metadata.add_text("Description", "Application confirmation screenshot")
+        metadata.add_text("ApplicationID", safe_str(app.get("application_id", "")))
+        metadata.add_text("JobID", safe_str(app.get("job_id", "")))
+        metadata.add_text("LinkedInApplicationID", safe_str(app.get("linkedin_application_id", "")))
+        metadata.add_text("JobTitle", safe_str(app.get("title", "")))
+        metadata.add_text("Company", safe_str(app.get("company", "")))
+        metadata.add_text("ApplyMethod", safe_str(app.get("apply_method", "")))
+        metadata.add_text("SubmittedAt", safe_str(app.get("submitted_at", "")))
+        metadata.add_text("MatchScore", safe_str(app.get("match_score", "")))
+        metadata.add_text("CVVersion", safe_str(app.get("cv_version_used", "")))
+        metadata.add_text("GeneratedBy", "linkedin-job-applier")
+        metadata.add_text("GeneratedAt", datetime.now().isoformat() + "Z")
+
+        # Add EXIF-like metadata
+        submitted = safe_str(app.get("submitted_at", ""))
+        metadata.add_text("EXIF:DateTimeOriginal", submitted.replace("T", " ").split(".")[0] if submitted else "")
+        metadata.add_text("EXIF:UserComment", f"Job: {safe_str(app.get('job_id', ''))} | App: {app_id} | Company: {safe_str(app.get('company', ''))}")
+
+        # Save with metadata
+        try:
+            img = Image.open(screenshot)
+            # Create backup
+            backup = screenshot.with_suffix(".bak.png")
+            img.save(backup, pnginfo=metadata)
+            # Replace original
+            backup.replace(screenshot)
+            print(f"[OK] Added EXIF metadata to {screenshot.name}")
+            processed += 1
+        except Exception as e:
+            print(f"[ERROR] Failed to process {screenshot.name}: {e}")
+
+    print(f"\nProcessed {processed} screenshots")
+
+if __name__ == "__main__":
+    main()

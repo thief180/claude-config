@@ -1,0 +1,145 @@
+export interface HuntQuery {
+  id: string;
+  name: string;
+  description: string;
+  query: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  tags: string[];
+  isPublic: boolean;
+  schedule?: HuntSchedule;
+}
+
+export interface HuntSchedule {
+  cron: string;
+  timezone: string;
+  enabled: boolean;
+  alertOnNewResults: boolean;
+  alertThreshold?: number;
+  lastRun?: string;
+  nextRun?: string;
+}
+
+export interface HuntResult {
+  id: string;
+  queryId: string;
+  queryName: string;
+  executedAt: string;
+  executedBy: string;
+  duration: number;
+  resultCount: number;
+  results: HuntRecord[];
+  diff?: HuntDiff;
+  status: 'success' | 'error' | 'partial';
+  error?: string;
+}
+
+export interface HuntRecord {
+  id: string;
+  timestamp: string;
+  source: string;
+  fields: Record<string, unknown>;
+  mitreTechniques?: MitreTechnique[];
+  severity?: 'critical' | 'high' | 'medium' | 'low' | 'info';
+}
+
+export interface HuntDiff {
+  newRecords: HuntRecord[];
+  removedRecords: HuntRecord[];
+  changedRecords: HuntRecord[];
+  summary: {
+    added: number;
+    removed: number;
+    changed: number;
+  };
+}
+
+export interface MitreTechnique {
+  id: string;
+  name: string;
+  tactic: string;
+  url: string;
+}
+
+export interface SchemaField {
+  name: string;
+  type: 'string' | 'number' | 'boolean' | 'timestamp' | 'ip' | 'cidr' | 'array' | 'object';
+  description: string;
+  examples: string[];
+  isFilterable: boolean;
+  isAggregatable: boolean;
+  category: string;
+}
+
+export interface SchemaCategory {
+  name: string;
+  description: string;
+  fields: SchemaField[];
+}
+
+export interface QueryValidation {
+  valid: boolean;
+  errors: QueryError[];
+  warnings: QueryWarning[];
+  estimatedComplexity: 'low' | 'medium' | 'high';
+  estimatedDuration: number;
+}
+
+export interface QueryError {
+  line: number;
+  column: number;
+  message: string;
+  code: string;
+}
+
+export interface QueryWarning {
+  line: number;
+  column: number;
+  message: string;
+  code: string;
+}
+
+export interface SavedHunt {
+  id: string;
+  name: string;
+  description: string;
+  query: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  tags: string[];
+  isPublic: boolean;
+  schedule?: HuntSchedule;
+  lastResult?: HuntResult;
+  runCount: number;
+  avgDuration: number;
+}
+
+export interface HuntExportOptions {
+  format: 'csv' | 'json' | 'stix' | 'mitre-navigator';
+  includeMetadata: boolean;
+  includeResults: boolean;
+  timeRange?: { start: Date; end: Date };
+  fields?: string[];
+}
+
+export interface HuntStatistics {
+  totalQueries: number;
+  totalRuns: number;
+  totalResults: number;
+  avgDuration: number;
+  topQueries: Array<{ queryId: string; name: string; runCount: number; avgResults: number }>;
+  recentRuns: HuntResult[];
+  scheduledCount: number;
+  errorRate: number;
+}
+
+export interface QuerySuggestion {
+  text: string;
+  type: 'keyword' | 'field' | 'function' | 'operator' | 'value';
+  description: string;
+  insertText?: string;
+}

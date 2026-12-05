@@ -1,0 +1,134 @@
+# Perfume Marketing Automation — Instagram & Facebook
+
+## Stack & Entorno
+- **Runtime**: Python 3.11+ (strict typing `typing`, `pydantic v2`), Node.js 20+ (CLI tooling)
+- **APIs**: Instagram Graph API v20+, Facebook Marketing API v20+, Meta Webhooks
+- **Claude CLI**: Integration via `claude-integration.py` bridge for content generation
+- **Infra**: Docker Compose (local), Kubernetes/GKE (prod), Terraform (cloud infra)
+- **Database**: PostgreSQL 15+ (content, analytics), Redis 7+ (rate limiting, queues)
+- **Observability**: OpenTelemetry → Grafana/Prometheus, structured JSON logging
+- **Versionado**: Git (trunk-based, feature flags), conventional commits, semantic release
+
+---
+
+## REGLAS CRÍTICAS DE ENGAGEMENT (Inquebrantables)
+
+### 1. BRAND SAFETY & COMPLIANCE — Hook `validate_brand_safety.py` bloquea **antes** de ejecutar
+- Prohibido: contenido que viole Meta Community Standards, FTC endorsement guides, GDPR
+- Prohibido: claims médicos/curativos sin evidencia ("cura la ansiedad", "mejora el sueño")
+- Prohibido: contenido sexualmente sugerente, discriminatorio, engañoso
+- Requerido: Disclosure FTC `#ad` `#sponsored` `#gifted` en **todo** contenido promocional
+- Requerido: GDPR consent para datos de usuarios (comentarios, DMs, insights)
+
+### 2. RATE LIMITS & API QUOTAS — Hook `validate_rate_limits.py` enforcement
+- Instagram Graph API: 200 calls/hour/user, 4800 calls/day/app
+- Facebook Marketing API: 200 calls/hour/user, tiered by ad spend
+- Webhooks: respuesta <1s, retry exponencial, dead-letter queue
+- **NUNCA** burst requests — token bucket obligatorio
+
+### 3. OPSEC & TRAZABILIDAD — Todo script/herramienta debe:
+- Registrar timestamp ISO8601, acción exacta, output hash SHA-256 en `logs/content_operations.log`
+- **NUNCA** tokens de acceso, PII, credenciales en logs — placeholders `REDACTED`
+- Etiquetar cada contenido con: campaña, pilar, formato, objetivo KPI, fragrance ID
+- Evidencia en `evidence/`: solo append, hash verificado, cadena de custodia
+
+### 4. CADENA DE CUSTODIA CONTENIDO — `evidence/`:
+- `evidence/raw/`: outputs crudos (API responses, Claude generations, image URLs)
+- `evidence/processed/`: parseado, enriquecido, validado compliance
+- `evidence/screenshots/`: capturas publicadas con metadata EXIF (timestamp, permalink)
+- `evidence/chain_of_custody.log`: registro inmutable append-only
+
+### 5. CONTENT QUALITY STANDARDS
+- **Hook rate** >30% (primeras 3 palabras capturan atención)
+- **Save rate** >5% (contenido guardable: educativo, inspirador, referencia)
+- **Share rate** >1% (contenido viral: storytelling, UGC, controversy controlada)
+- **Comment quality**: respuestas <2h, tone on-brand, no auto-reply genérico
+
+---
+
+## ESTÁNDARES DE CÓDIGO
+- Python: `pyproject.toml` + `ruff` + `mypy --strict` + `pytest-cov` (coverage >80%)
+- TypeScript: `eslint` + `prettier` + `tsc --strict` + `vitest`
+- API clients: retry logic, circuit breaker, structured errors, request/response logging
+- Config: `pydantic-settings`, `.env` nunca en repo, `.env.example` versionado
+- Output estructurado: JSON Lines (`jsonl`) o JSON Schema validado
+- CLI: `typer` / `click` — **nunca** `sys.argv` raw
+
+---
+
+## FLUJO DE TRABAJO DIARIO
+1. `/clear` al iniciar fase nueva — contexto limpio
+2. Especificar en `docs/` antes de ejecutar (content brief, campaign strategy)
+3. Subagente especializado por tarea — no chat monolítico
+4. Commit atómico por content piece: `content/<campaign>/<format>-<fragrance>-<hook>`
+5. Validación automática: hooks ejecutan `ruff`, `mypy`, `schema validation` en cada Write/Edit
+6. Documentar decisión de contenido **inmediatamente** via `content-strategist` — evidencia fresca
+
+---
+
+## PERFUME-SPECIFIC DOMAIN KNOWLEDGE
+
+### Olfactory Families (clasificación obligatoria)
+- **Floral**: Rose, Jasmine, Tuberose, Orange Blossom, Violet
+- **Oriental/Amber**: Vanilla, Tonka, Amber, Resins, Spices
+- **Woody**: Sandalwood, Cedar, Vetiver, Patchouli, Oud
+- **Fresh**: Citrus, Green, Aquatic, Aromatic (herbs)
+- **Gourmand**: Caramel, Chocolate, Coffee, Honey, Praline
+- **Chypre**: Oakmoss, Bergamot, Labdanum, Patchouli
+- **Fougère**: Lavender, Coumarin, Oakmoss, Geranium
+
+### Note Pyramid (estructura obligatoria en descripciones)
+- **Top/Head** (0-15 min): Citrus, light fruits, herbs, aldehydes
+- **Heart/Middle** (15 min - 4h): Floral, spice, green, fruity
+- **Base/Dry-down** (4h+): Woods, musks, amber, vanilla, resins
+
+### Seasonal Mapping
+- **Primavera**: Floral fresco, green, citrus, light fruity
+- **Verano**: Aquatic, citrus, coconut, solar, light floral
+- **Otoño**: Woody, spicy, gourmand, chypre, amber
+- **Invierno**: Oriental, oud, heavy gourmand, incense, leather
+
+### Occasion Tags
+`daily_wear`, `office`, `date_night`, `formal_event`, `gym`, `beach`, `wedding`, `travel`, `layering`
+
+---
+
+## MÉTRICAS DE SALUD (Dashboard)
+- Content velocity: posts/week, Reels/week, Stories/day
+- Engagement rate: (likes+comments+saves+shares)/reach
+- Follower growth: net/day, quality score (bot detection)
+- Content mix: educational 40%, lifestyle 30%, UGC 20%, promotional 10%
+- Compliance score: 100% (zero violations)
+- API health: success rate >99%, latency p95 <500ms
+
+---
+
+## HOOKS ARCHITECTURE
+
+### PreToolUse (Blocking)
+| Hook | Purpose | Exit Codes |
+|------|---------|------------|
+| `validate_brand_safety.py` | Meta/FTC/GDPR/brand policy violations | 0=allow, 2=block |
+| `validate_rate_limits.py` | API quota enforcement (token bucket) | 0=allow, 2=block, 1=warn |
+
+### PostToolUse (Audit/Validate)
+| Hook | Purpose | Exit Codes |
+|------|---------|------------|
+| `log_content_evidence.py` | Immutable audit trail to `evidence/` | 0=success, 1=warn |
+| `validate_compliance.py` | FTC disclosure, GDPR, Meta policy post-check | 0=pass, 1=warn, 2=fail |
+
+### File Operations (Quality)
+| Hook | Purpose |
+|------|---------|
+| `ruff check` | Python lint/format |
+| `mypy --strict` | Type checking |
+
+---
+
+## ESCALATION MATRIX
+| Severity | Trigger | Response Time | Owner |
+|----------|---------|---------------|-------|
+| P0 | API quota exhausted, policy violation | <15 min | Platform Lead |
+| P1 | Hook failure, compliance gap | <1 hour | DevOps |
+| P2 | Content quality below threshold | <4 hours | Content Strategist |
+| P3 | Enhancement, optimization | Next sprint | Team |

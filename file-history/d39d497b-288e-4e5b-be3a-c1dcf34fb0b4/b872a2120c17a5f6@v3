@@ -1,0 +1,56 @@
+[package]
+name = "netsword-parsers"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Protocol parsers for netsword engine"
+
+[features]
+default = ["ethernet", "ipv4", "ipv6", "tcp", "udp", "arp", "ndp", "dns", "http", "tls", "dhcp", "mdns"]
+ethernet = []
+ipv4 = []
+ipv6 = []
+tcp = []
+udp = []
+arp = []
+ndp = []
+dns = ["dep:dns-parser"]
+http = ["dep:httparse"]
+tls = ["dep:rustls", "dep:webpki"]
+dhcp = []
+mdns = []
+smb = []
+netbios = []
+fuzz = ["dep:arbitrary"]
+
+[dependencies]
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+bytes = { workspace = true }
+etherparse = { workspace = true }
+nom = { workspace = true }
+bitflags = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+
+# Optional
+dns-parser = { workspace = true, optional = true }
+httparse = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+webpki = { workspace = true, optional = true }
+arbitrary = { workspace = true, optional = true }
+
+# Config
+netsword-config = { path = "../config" }
+
+# Telemetry
+netsword-telemetry = { path = "../telemetry" }
+prometheus = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+criterion = { workspace = true }
+pcap = { workspace = true }
+pcap-file = { workspace = true }
+arbitrary = { workspace = true }

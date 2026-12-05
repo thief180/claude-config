@@ -1,0 +1,63 @@
+# Build stage
+FROM node:20-slim AS builder
+
+WORKDIR /app
+
+RUN apt-get update -y && apt-get install -y openssl python3 make g++ && rm -rf /var/lib/apt/lists/*
+
+COPY package*.json ./
+COPY turbo.json ./
+COPY tsconfig.json ./
+
+COPY packages/social-worker/package*.json ./packages/social-worker/
+COPY packages/database/package*.json ./packages/database/
+COPY packages/utils/package*.json ./packages/utils/
+COPY packages/rate-limiter/package*.json ./packages/rate-limiter/
+
+RUN npm install
+
+COPY packages/social-worker/src ./packages/social-worker/src
+COPY packages/social-worker/tsconfig.json ./packages/social-worker/
+COPY packages/database/src ./packages/database/src
+COPY packages/database/tsconfig.json ./packages/database/
+COPY packages/database/prisma ./packages/database/prisma
+COPY packages/utils/src ./packages/utils/src
+COPY packages/utils/tsconfig.json ./packages/utils/
+COPY packages/rate-limiter/src ./packages/rate-limiter/src
+COPY packages/rate-limiter/tsconfig.json ./packages/rate-limiter/
+
+RUN npx prisma generate --schema=./packages/database/prisma/schema.prisma
+
+# Build packages in dependency order
+RUN cd packages/utils && npm run build
+RUN cd packages/database && npm run build
+RUN cd packages/rate-limiter && npm run build
+RUN cd packages/social-worker && npm run build
+
+# Production stage
+FROM node:20-slim AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 1001 nodejs
+RUN useradd --system --uid 1001 --gid 1001 --no-create-home --shell /bin/bash nextjs
+
+COPY --from=builder /app/packages/social-worker/dist ./packages/social-worker/dist
+COPY --from=builder /app/packages/social-worker/package.json ./packages/social-worker/package.json
+COPY --from=builder /app/packages/database/dist ./packages/database/dist
+COPY --from=builder /app/packages/database/prisma ./packages/database/prisma
+COPY --from=builder /app/packages/database/node_modules/.prisma ./packages/database/node_modules/.prisma
+COPY --from=builder /app/packages/database/package.json ./packages/database/package.json
+COPY --from=builder /app/packages/utils/dist ./packages/utils/dist
+COPY --from=builder /app/packages/utils/package.json ./packages/utils/package.json
+COPY --from=builder /app/packages/rate-limiter/dist ./packages/rate-limiter/dist
+COPY --from=builder /app/packages/rate-limiter/package.json ./packages/rate-limiter/package.json
+COPY --from=builder /app/node_modules ./node_modules
+
+USER nextjs
+
+CMD ["node", "packages/social-worker/dist/index.js"]

@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+"""
+Job Applier for LinkedIn Job Auto-Applier.
+
+Handles Easy Apply, external redirects, form filling, file upload,
+evidence capture, and rate limiting.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import random
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError
+from pydantic import BaseModel, Field
+
+# Add scripts directory to path for imports
+sys.path.insert(0, str(Path(__file__).parent))
+
+from auto_login import ensure_logged_in  # type: ignore[import-not-found]
+from browser_manager import BrowserManager  # type: ignore[import-not-found]
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
+logger = logging.getLogger("job_applier")
+
+# Constants
+ROOT = Path(__file__).parent.parent
+TAILORED_DIR = ROOT / "tailored"
+EVIDENCE_DIR = ROOT / "evidence"
+EVIDENCE_SCREENSHOTS = EVIDENCE_DIR / "screenshots"
+EVIDENCE_RAW = EVIDENCE_DIR / "raw"
+APPLICATIONS_DIR = ROOT / "applications"
+APPLICATIONS_LOG = APPLICATIONS_DIR / "applications_log.jsonl"
+DAILY_LIMITS_FILE = ROOT / "scope" / "daily_limits.json"
+MATCHING_THRESHOLDS = ROOT / "scope" / "matching_thresholds.json"
+PENDING_REVIEW_QUEUE = ROOT / "matching" / "pending_review.jsonl"
+AUTO_APPLY_QUEUE = ROOT / "matching" / "auto_apply_queue.jsonl"
+
+# Ensure directories exist
+EVIDENCE_SCREENSHOTS.mkdir(parents=True, exist_ok=True)
+EVIDENCE_RAW.mkdir(parents=True, exist_ok=True)
+APPLICATIONS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class JobApplication(BaseModel):
+    """Job application data from queue."""
+    job_id: str
+    title: str
+    company: str
+    match_score: float
+    cv_version: str
+    ats_score: int
+    apply_method: Literal["easy_apply", "external"]
+    url: str
+
+
+class ApplicationResult(BaseModel):
+    """Result of an application attempt."""
+    application_id: str
+    job_id: str
+    title: str
+    company: str
+    status: Literal["submitted", "failed", "skipped", "error"]
+    submitted_at: str
+    cv_version_used: str
+    cl_version_used: str
+    apply_method: str
+    confirmation_screenshot: str | None = None
+    linkedin_application_id: str | None = None
+    error: str | None = None
+    retry_count: int = 0
+    match_score: float
+
+
+class EvidenceArtifacts(BaseModel):
+    """Evidence captured during application."""
+    cv_pdf: str
+    cl_pdf: str
+    screenshot_before: str
+    screenshot_after: str
+    html_before: str
+    html_after: str
+
+
+def load_daily_limits() -> dict[str, Any]:
+    """Load daily rate limits."""
+    defaults: dict[str, Any] = {
+        "max_searches_per_day": 50,
+        "max_applies_per_day": 10,
+        "min_search_interval_sec": 30,
+        "min_apply_interval_sec": 60,
+    }
+    if DAILY_LIMITS_FILE.exists():
+        return {**defaults, **json.loads(DAILY_LIMITS_FILE.read_text())}
+    return defaults
+
+
+def load_matching_thresholds() -> dict[str, Any]:
+    """Load matching thresholds."""
+    defaults: dict[str, Any] = {"auto_apply_min": 70, "pending_review_min": 50}
+    if MATCHING_THRESHOLDS.exists():
+        return {**defaults, **json.loads(MATCHING_THRESHOLDS.read_text())}
+    return defaults
+
+
+def count_applied_today() -> int:
+    """Count successful applications submitted today."""
+    if not APPLICATIONS_LOG.exists():
+        return 0
+    today = datetime.now(timezone.utc).date().isoformat()
+    count = 0
+    for line in APPLICATIONS_LOG.read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+            if entry.get("submitted_at", "").startswith(today) and entry.get("status") == "submitted":
+                count += 1
+        except Exception:
+            pass
+    return count
+
+
+def is_job_already_applied(job_id: str) -> bool:
+    """Check if job was already applied to today."""
+    if not APPLICATIONS_LOG.exists():
+        return False
+    today = datetime.now(timezone.utc).date().isoformat()
+    for line in APPLICATIONS_LOG.read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+            if (entry.get("job_id") == job_id and
+                entry.get("submitted_at", "").startswith(today) and
+                entry.get("status") == "submitted"):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def load_job_queue(queue_type: str) -> list[JobApplication]:
+    """Load job queue from JSONL file."""
+    queue_file = PENDING_REVIEW_QUEUE if queue_type == "pending" else AUTO_APPLY_QUEUE
+    if not queue_file.exists():
+        return []
+
+    jobs = []
+    for line in queue_file.read_text(encoding="utf-8").splitlines():
+        try:
+            job = json.loads(line)
+            jobs.append(JobApplication(
+                job_id=job.get("job_id", ""),
+                title=job.get("title", ""),
+                company=job.get("company", ""),
+                match_score=job.get("match_score", 0),
+                cv_version=job.get("cv_version", "v1_technical"),
+                ats_score=job.get("ats_score", 0),
+                apply_method=job.get("apply_method", "easy_apply"),
+                url=f"https://www.linkedin.com/jobs/view/{job.get('job_id', '')}/",
+            ))
+        except Exception as e:
+            logger.warning(f"Failed to parse job queue line: {e}")
+    return jobs
+
+
+def get_pdf_path(job_id: str, cv_version: str) -> tuple[Path, Path]:
+    """Get CV and CL PDF paths for a job."""
+    cv_pdf = TAILORED_DIR / f"cv_{job_id}_{cv_version}.pdf"
+    cl_pdf = TAILORED_DIR / f"cl_{job_id}.pdf"
+    return cv_pdf, cl_pdf
+
+
+def sha256_file(path: Path) -> str:
+    """Calculate SHA-256 hash of file."""
+    h = hashlib.sha256()
+    h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+async def capture_evidence(page: Page, job_id: str, stage: str) -> tuple[str, str]:
+    """Capture screenshot and HTML."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    screenshot_path = EVIDENCE_SCREENSHOTS / f"{job_id}_{stage}_{timestamp}.png"
+    html_path = EVIDENCE_RAW / f"{job_id}_{stage}_{timestamp}.html"
+
+    await page.screenshot(path=str(screenshot_path), full_page=True)
+    html = await page.content()
+    html_path.write_text(html, encoding="utf-8")
+
+    return str(screenshot_path), str(html_path)
+
+
+async def apply_easy_apply(page: Page, job: JobApplication, cv_path: Path, cl_path: Path) -> tuple[bool, str | None, str | None]:
+    """Apply via LinkedIn Easy Apply."""
+    try:
+        # Click Apply button
+        apply_btn = page.locator("button:has-text('Apply'), button:has-text('Solicitar'), .jobs-apply-button")
+        if await apply_btn.count() == 0:
+            return False, "Apply button not found", None
+
+        await apply_btn.first.click()
+        # Use domcontentloaded instead of networkidle - LinkedIn modals are slow
+        await page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+        # Handle modal steps
+        max_steps = 10
+        for step in range(max_steps):
+            # Check for file upload
+            file_inputs = page.locator("input[type='file']")
+            if await file_inputs.count() > 0:
+                for i in range(await file_inputs.count()):
+                    input_el = file_inputs.nth(i)
+                    label_text = (await input_el.get_attribute("aria-label") or "").lower()
+                    if "resume" in label_text or "cv" in label_text:
+                        await input_el.set_input_files(str(cv_path))
+                    elif "cover" in label_text or "letter" in label_text:
+                        await input_el.set_input_files(str(cl_path))
+
+            # Check for submit/next button
+            submit_btn = page.locator("button:has-text('Submit'), button:has-text('Enviar'), button:has-text('Review')")
+            next_btn = page.locator("button:has-text('Next'), button:has-text('Siguiente'), button:has-text('Continue')")
+
+            if await submit_btn.count() > 0:
+                await submit_btn.first.click()
+                await page.wait_for_load_state("domcontentloaded", timeout=30000)
+                break
+            elif await next_btn.count() > 0:
+                await next_btn.first.click()
+                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+            else:
+                break
+
+        # Check for confirmation
+        confirmation = page.locator("text=Application submitted, text=Solicitud enviada, .artdeco-toast-item")
+        if await confirmation.count() > 0:
+            # Try to extract application ID
+            app_id = None
+            try:
+                # Look for application ID in URL or page
+                url = page.url
+                if "applicationId=" in url:
+                    app_id = url.split("applicationId=")[1].split("&")[0]
+            except Exception:
+                pass
+            return True, None, app_id
+
+        return False, "No confirmation found", None
+
+    except Exception as e:
+        return False, str(e), None
+
+
+async def apply_external(page: Page, job: JobApplication, cv_path: Path, cl_path: Path) -> tuple[bool, str | None, str | None]:
+    """Apply via external redirect (ATS platforms)."""
+    try:
+        # Wait a bit for initial load
+        await page.wait_for_timeout(3000)
+
+        # Scroll to trigger lazy loading of job content
+        await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+        await page.wait_for_timeout(2000)
+        await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        await page.wait_for_timeout(2000)
+        await page.evaluate("window.scrollTo(0, 0)")
+        await page.wait_for_timeout(1000)
+
+        # Save HTML for debugging (after scrolling)
+        debug_html = EVIDENCE_RAW / f"{job.job_id}_debug_{datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
+        debug_html.write_text(await page.content(), encoding="utf-8")
+        logger.info(f"Saved debug HTML to {debug_html}")
+
+        # Try to find apply button with short timeout (don't hang on wait_for_selector)
+        apply_btn = page.locator(
+            "button:has-text('Apply'), button:has-text('Solicitar'), .jobs-apply-button, "
+            "a:has-text('Apply'), a:has-text('Solicitar'), a[href*='apply'], "
+            "button[data-tracking-control-name*='apply'], a[data-tracking-control-name*='apply'], "
+            "button.artdeco-button--primary:has-text('Apply'), button.artdeco-button--primary:has-text('Solicitar'), "
+            "button:has-text('Apply now'), button:has-text('Aplicar ahora'), "
+            "a:has-text('Apply now'), a:has-text('Aplicar ahora')"
+        )
+
+        # Quick check - don't wait long
+        if await apply_btn.count() == 0:
+            # Log page content for debugging
+            logger.warning(f"Apply button not found on page: {page.url}")
+            # Try to find any button/link with apply-related text
+            all_buttons = await page.locator("button, a").all()
+            for btn in all_buttons[:30]:
+                try:
+                    text = await btn.inner_text()
+                    if any(kw in text.lower() for kw in ["apply", "solicitar", "postular", "aplicar"]):
+                        logger.info(f"Found potential apply element: {text[:100]}")
+                except Exception:
+                    pass
+            return False, "Apply button not found (page content may not have loaded)", None
+
+        # Wait for navigation
+        async with page.expect_navigation(timeout=30000):
+            await apply_btn.first.click()
+
+        # Use domcontentloaded instead of networkidle - external sites can be slow
+        await page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+        # Detect ATS platform
+        url = page.url.lower()
+        if "greenhouse.io" in url:
+            return await fill_greenhouse(page, cv_path, cl_path)
+        elif "lever.co" in url:
+            return await fill_lever(page, cv_path, cl_path)
+        elif "workday" in url or "myworkdayjobs" in url:
+            return await fill_workday(page, cv_path, cl_path)
+        elif "ashbyhq.com" in url:
+            return await fill_ashby(page, cv_path, cl_path)
+
+        # Generic form filling attempt
+        return await fill_generic_form(page, cv_path, cl_path)
+
+    except Exception as e:
+        return False, str(e), None
+
+
+async def fill_greenhouse(page: Page, cv_path: Path, cl_path: Path) -> tuple[bool, str | None, str | None]:
+    """Fill Greenhouse application form."""
+    try:
+        # Greenhouse typical fields
+        await page.fill("input[name='first_name']", "Luciano")
+        await page.fill("input[name='last_name']", "Sthioul Triviño")
+        await page.fill("input[name='email']", "luciano.sthioul@gmail.com")
+        await page.fill("input[name='phone']", "+56 9 7702 2255")
+
+        # Resume upload
+        resume_input = page.locator("input[type='file'][name='resume'], input[type='file']#resume_upload")
+        if await resume_input.count() > 0:
+            await resume_input.first.set_input_files(str(cv_path))
+
+        # Cover letter
+        cl_input = page.locator("input[type='file'][name='cover_letter'], textarea[name='cover_letter']")
+        if await cl_input.count() > 0:
+            if await cl_input.first.get_attribute("type") == "file":
+                await cl_input.first.set_input_files(str(cl_path))
+            else:
+                cl_text = cl_path.read_text(encoding="utf-8") if cl_path.suffix == ".md" else ""
+                await cl_input.first.fill(cl_text)
+
+        # Submit
+        await page.click("button[type='submit']:has-text('Submit'), button[type='submit']:has-text('Apply')")
+        await page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+        return True, None, None
+    except Exception as e:
+        return False, f"Greenhouse fill failed: {e}", None
+
+
+async def fill_lever(page: Page, cv_path: Path, cl_path: Path) -> tuple[bool, str | None, str | None]:
+    """Fill Lever application form."""
+    try:
+        await page.fill("input[name='name']", "Luciano Aaron Sthioul Triviño")
+        await page.fill("input[name='email']", "luciano.sthioul@gmail.com")
+        await page.fill("input[name='phone']", "+56 9 7702 2255")
+
+        resume_input = page.locator("input[type='file'][name='resume']")
+        if await resume_input.count() > 0:
+            await resume_input.first.set_input_files(str(cv_path))
+
+        await page.click("button[type='submit']")
+        await page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+        return True, None, None
+    except Exception as e:
+        return False, f"Lever fill failed: {e}", None
+
+
+async def fill_workday(page: Page, cv_path: Path, cl_path: Path) -> tuple[bool, str | None, str | None]:
+    """Fill Workday application form (complex, best effort)."""
+    try:
+        # Workday is complex - just upload resume and continue
+        resume_input = page.locator("input[type='file'][accept*='.pdf'], input[type='file'][title*='Resume']")
+        if await resume_input.count() > 0:
+            await resume_input.first.set_input_files(str(cv_path))
+            await page.wait_for_timeout(2000)
+
+        # Click continue/next buttons
+        for _ in range(5):
+            next_btn = page.locator("button:has-text('Continue'), button:has-text('Next'), button:has-text('Submit')")
+            if await next_btn.count() > 0:
+                await next_btn.first.click()
+                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+            else:
+                break
+
+        return True, None, None
+    except Exception as e:
+        return False, f"Workday fill failed: {e}", None
+
+
+async def fill_ashby(page: Page, cv_path: Path, cl_path: Path) -> tuple[bool, str | None, str | None]:
+    """Fill Ashby application form."""
+    try:
+        await page.fill("input[name='name']", "Luciano Aaron Sthioul Triviño")
+        await page.fill("input[name='email']", "luciano.sthioul@gmail.com")
+
+        resume_input = page.locator("input[type='file'][name='resume']")
+        if await resume_input.count() > 0:
+            await resume_input.first.set_input_files(str(cv_path))
+
+        await page.click("button[type='submit']")
+        await page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+        return True, None, None
+    except Exception as e:
+        return False, f"Ashby fill failed: {e}", None
+
+
+async def fill_generic_form(page: Page, cv_path: Path, cl_path: Path) -> tuple[bool, str | None, str | None]:
+    """Best-effort generic form filling."""
+    try:
+        # Common field patterns
+        field_mapping = {
+            "name": "Luciano Aaron Sthioul Triviño",
+            "first_name": "Luciano",
+            "last_name": "Sthioul Triviño",
+            "email": "luciano.sthioul@gmail.com",
+            "phone": "+56 9 7702 2255",
+            "linkedin": "https://linkedin.com/in/luciano-sthioul",
+            "github": "https://github.com/luciano-sthioul",
+        }
+
+        for selector, value in field_mapping.items():
+            inputs = page.locator(f"input[name*='{selector}'], input[id*='{selector}'], input[placeholder*='{selector}']")
+            if await inputs.count() > 0:
+                await inputs.first.fill(value)
+
+        # File uploads
+        file_inputs = page.locator("input[type='file']")
+        for i in range(await file_inputs.count()):
+            input_el = file_inputs.nth(i)
+            accept = (await input_el.get_attribute("accept") or "").lower()
+            label = (await input_el.get_attribute("aria-label") or "").lower()
+            name = (await input_el.get_attribute("name") or "").lower()
+
+            if "resume" in label or "cv" in name or "resume" in name:
+                await input_el.set_input_files(str(cv_path))
+            elif "cover" in label or "cover" in name:
+                await input_el.set_input_files(str(cl_path))
+
+        # Try submit
+        submit_btn = page.locator("button[type='submit'], button:has-text('Submit'), button:has-text('Apply')")
+        if await submit_btn.count() > 0:
+            await submit_btn.first.click()
+            await page.wait_for_load_state("networkidle", timeout=10000)
+
+        return True, None, None
+    except Exception as e:
+        return False, f"Generic fill failed: {e}", None
+
+
+async def apply_to_job(manager: BrowserManager, job: JobApplication) -> ApplicationResult:
+    """Apply to a single job."""
+    application_id = uuid.uuid4().hex[:12]
+    cv_path, cl_path = get_pdf_path(job.job_id, job.cv_version)
+
+    # Verify PDFs exist
+    if not cv_path.exists():
+        return ApplicationResult(
+            application_id=application_id,
+            job_id=job.job_id,
+            title=job.title,
+            company=job.company,
+            status="error",
+            submitted_at=datetime.now(timezone.utc).isoformat(),
+            cv_version_used=job.cv_version,
+            cl_version_used="v1",
+            apply_method=job.apply_method,
+            error=f"CV PDF not found: {cv_path}",
+            match_score=job.match_score,
+        )
+    if not cl_path.exists():
+        return ApplicationResult(
+            application_id=application_id,
+            job_id=job.job_id,
+            title=job.title,
+            company=job.company,
+            status="error",
+            submitted_at=datetime.now(timezone.utc).isoformat(),
+            cv_version_used=job.cv_version,
+            cl_version_used="v1",
+            apply_method=job.apply_method,
+            error=f"CL PDF not found: {cl_path}",
+            match_score=job.match_score,
+        )
+
+    logger.info(f"Starting application {application_id} for job {job.job_id} - {job.title} at {job.company}")
+
+    # Create page
+    page = await manager.new_page()
+
+    try:
+        # Capture before state
+        screenshot_before, html_before = await capture_evidence(page, job.job_id, "before")
+
+        # Navigate to job with timeout
+        try:
+            await page.goto(job.url, wait_until="domcontentloaded", timeout=60000)
+            await page.wait_for_load_state("domcontentloaded", timeout=30000)
+        except Exception as e:
+            logger.warning(f"Page navigation timeout for {job.job_id}: {e}")
+            # Capture what we have for evidence
+            screenshot_after, html_after = await capture_evidence(page, job.job_id, "after_timeout")
+            return ApplicationResult(
+                application_id=application_id,
+                job_id=job.job_id,
+                title=job.title,
+                company=job.company,
+                status="failed",
+                submitted_at=datetime.now(timezone.utc).isoformat(),
+                cv_version_used=job.cv_version,
+                cl_version_used="v1",
+                apply_method=job.apply_method,
+                error=f"Page load timeout: {e}",
+                match_score=job.match_score,
+            )
+
+        # Auto-detect apply method: check for Easy Apply button
+        apply_btn = page.locator("button:has-text('Apply'), button:has-text('Solicitar'), .jobs-apply-button")
+        has_easy_apply = await apply_btn.count() > 0
+
+        # Apply based on detected method
+        success = False
+        error = None
+        linkedin_app_id = None
+        detected_method = "easy_apply" if has_easy_apply else "external"
+
+        logger.info(f"Detected apply method: {detected_method}")
+
+        if has_easy_apply:
+            success, error, linkedin_app_id = await apply_easy_apply(page, job, cv_path, cl_path)
+        else:
+            success, error, linkedin_app_id = await apply_external(page, job, cv_path, cl_path)
+
+        # Capture after state
+        screenshot_after, html_after = await capture_evidence(page, job.job_id, "after")
+
+        # Save evidence hashes
+        cv_hash = sha256_file(cv_path)
+        cl_hash = sha256_file(cl_path)
+        screenshot_hash = sha256_file(Path(screenshot_after))
+        html_hash = sha256_file(Path(html_after))
+
+        # Log evidence chain of custody
+        chain_log = ROOT / "evidence" / "chain_of_custody.log"
+        chain_log.parent.mkdir(parents=True, exist_ok=True)
+        with chain_log.open("a", encoding="utf-8") as f:
+            for artifact, path, hash_val in [
+                ("cv_pdf", str(cv_path), cv_hash),
+                ("cl_pdf", str(cl_path), cl_hash),
+                ("screenshot", screenshot_after, screenshot_hash),
+                ("html", html_after, html_hash),
+            ]:
+                f.write(json.dumps({
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "application_id": application_id,
+                    "job_id": job.job_id,
+                    "artifact": artifact,
+                    "path": path,
+                    "sha256": hash_val,
+                }) + "\n")
+
+        status: Literal["submitted", "failed", "skipped", "error"] = "submitted" if success else "failed"
+
+        return ApplicationResult(
+            application_id=application_id,
+            job_id=job.job_id,
+            title=job.title,
+            company=job.company,
+            status=status,
+            submitted_at=datetime.now(timezone.utc).isoformat(),
+            cv_version_used=job.cv_version,
+            cl_version_used="v1",
+            apply_method=job.apply_method,
+            confirmation_screenshot=screenshot_after if success else None,
+            linkedin_application_id=linkedin_app_id,
+            error=error,
+            match_score=job.match_score,
+        )
+
+    except Exception as e:
+        logger.error(f"Application error: {e}")
+        return ApplicationResult(
+            application_id=application_id,
+            job_id=job.job_id,
+            title=job.title,
+            company=job.company,
+            status="error",
+            submitted_at=datetime.now(timezone.utc).isoformat(),
+            cv_version_used=job.cv_version,
+            cl_version_used="v1",
+            apply_method=job.apply_method,
+            error=str(e),
+            match_score=job.match_score,
+        )
+    finally:
+        await page.close()
+
+
+def log_application(result: ApplicationResult) -> None:
+    """Log application result to JSONL."""
+    APPLICATIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with APPLICATIONS_LOG.open("a", encoding="utf-8") as f:
+        f.write(result.model_dump_json() + "\n")
+
+
+async def human_delay(min_sec: float = 1.0, max_sec: float = 3.0) -> None:
+    """Random human-like delay."""
+    await asyncio.sleep(random.uniform(min_sec, max_sec))

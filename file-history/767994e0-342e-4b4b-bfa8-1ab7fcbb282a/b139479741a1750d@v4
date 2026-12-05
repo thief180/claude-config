@@ -1,0 +1,1329 @@
+#!/usr/bin/env python3
+"""
+build_optimizer.py - Item & Rune Build Optimizer
+
+Generates optimal builds for a champion based on enemy composition, game state, and patch data.
+"""
+
+import argparse
+import json
+import sys
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, TypedDict
+
+
+class ItemType(Enum):
+    MYTHIC = "mythic"
+    LEGENDARY = "legendary"
+    BOOTS = "boots"
+    SITUATIONAL = "situational"
+
+
+class ThreatsDict(TypedDict):
+    heavy_ap: int
+    heavy_ad: int
+    healing: int
+    shields: int
+    tanks: int
+    crit: int
+    burst_ap: int
+    burst_ad: int
+    engage: int
+    poke: int
+    high_priority_healing: list[str]
+    high_priority_burst_ap: list[str]
+    high_priority_burst_ad: list[str]
+    high_priority_shields: list[str]
+
+
+@dataclass
+class Item:
+    id: int
+    name: str
+    type: ItemType
+    cost: int
+    stats: dict[str, float]
+    passives: list[str]
+    actives: list[str]
+    build_from: list[int]
+    builds_into: list[int]
+    gold_efficiency: float = 0.0
+
+
+@dataclass
+class Rune:
+    id: int
+    name: str
+    type: str  # keystone, primary, secondary, shard
+    description: str
+
+
+class BuildOptimizer:
+    # Stat gold values (patch 14.23)
+    STAT_VALUES = {
+        "attack_damage": 35.0,
+        "ability_power": 21.75,
+        "armor": 20.0,
+        "magic_resist": 18.0,
+        "health": 2.67,
+        "mana": 13.33,
+        "ability_haste": 26.67,
+        "attack_speed": 25.0,
+        "critical_strike": 40.0,
+        "lethality": 58.0,
+        "magic_pen": 65.0,
+        "omnivamp": 100.0,
+        "lifesteal": 33.0,
+        "armor_pen_percent": 100.0,
+        "magic_pen_percent": 100.0,
+    }
+
+    def __init__(self, patch: str = "14.23"):
+        self.patch = patch
+        self.items_db = self._load_items_db()
+        self.runes_db = self._load_runes_db()
+        self.champion_data = self._load_champion_data()
+
+    def _load_items_db(self) -> dict[int, Item]:
+        """Load item database (placeholder - would load from items.json)."""
+        # In production, load from data/items.json
+        # This is a minimal working set for demonstration
+        items = {
+            # Mythics (ADC)
+            6673: Item(6673, "Kraken Slayer", ItemType.MYTHIC, 3300,
+                       {"attack_damage": 55, "attack_speed": 0.20, "critical_strike": 0.20},
+                       ["True Damage every 3rd attack"], [], [1038, 1038, 3086], []),
+            6675: Item(6675, "Galeforce", ItemType.MYTHIC, 3400,
+                       {"attack_damage": 55, "attack_speed": 0.15, "critical_strike": 0.20},
+                       ["Dash active"], [], [1038, 1038, 3086], []),
+            6676: Item(6676, "Immortal Shieldbow", ItemType.MYTHIC, 3400,
+                       {"attack_damage": 50, "attack_speed": 0.15, "critical_strike": 0.20, "lifesteal": 0.12},
+                       ["Lifeline shield"], [], [1038, 1038, 3086], []),
+
+            # Mythics (AP)
+            4636: Item(4636, "Luden's Companion", ItemType.MYTHIC, 3200,
+                       {"ability_power": 80, "mana": 600, "ability_haste": 15},
+                       ["Wave clear passive"], [], [3070, 1058, 1052], []),
+            4637: Item(4637, "Shadowflame", ItemType.MYTHIC, 3000,
+                       {"ability_power": 100, "health": 200},
+                       ["Shield penetration"], [], [1058, 1058, 1028], []),
+            4638: Item(4638, "Stormsurge", ItemType.MYTHIC, 3200,
+                       {"ability_power": 80, "ability_haste": 15, "movement_speed": 0.05},
+                       ["Burst damage passive"], [], [3070, 1058, 1052], []),
+
+            # Mythics (Tank/Bruiser)
+            6631: Item(6631, "Divine Sunderer", ItemType.MYTHIC, 3300,
+                       {"attack_damage": 40, "health": 300, "ability_haste": 20},
+                       ["Spellblade + %HP damage"], [], [3057, 1028, 1028], []),
+            6632: Item(6632, "Trinity Force", ItemType.MYTHIC, 3333,
+                       {"attack_damage": 40, "health": 250, "attack_speed": 0.30, "ability_haste": 20},
+                       ["Spellblade + movement"], [], [3057, 1038, 1038, 1038], []),
+            6630: Item(6630, "Frostfire Gauntlet", ItemType.MYTHIC, 3200,
+                       {"health": 400, "armor": 30, "ability_haste": 15},
+                       ["Frostfire aura"], [], [3082, 1028, 1028], []),
+
+            # Legendary (Anti-heal)
+            3123: Item(3123, "Executioner's Calling", ItemType.LEGENDARY, 800,
+                       {"attack_damage": 20}, ["Grievous Wounds"], [], [1036], [3033, 3165]),
+            3033: Item(3033, "Mortal Reminder", ItemType.LEGENDARY, 2800,
+                       {"attack_damage": 40, "critical_strike": 0.20}, ["Grievous Wounds"], [], [3123, 1038], []),
+            3165: Item(3165, "Morellonomicon", ItemType.LEGENDARY, 3000,
+                       {"ability_power": 80, "magic_pen": 15}, ["Grievous Wounds"], [], [3151, 1058], []),
+
+            # Legendary (Armor Pen)
+            3036: Item(3036, "Lord Dominik's Regards", ItemType.LEGENDARY, 2800,
+                       {"attack_damage": 40, "critical_strike": 0.20}, ["Giant Slayer"], [], [3123, 1038], []),
+            3035: Item(3035, "Void Staff", ItemType.LEGENDARY, 2800,
+                       {"ability_power": 70}, ["Magic Pen %"], [], [3151, 1058], []),
+
+            # Legendary (Shield Break)
+            6678: Item(6678, "Serpent's Fang", ItemType.LEGENDARY, 2600,
+                       {"attack_damage": 50, "lethality": 10}, ["Shield Break"], [], [3147, 1038], []),
+            6679: Item(6679, "Axiom Arc", ItemType.LEGENDARY, 3000,
+                       {"ability_power": 75, "ability_haste": 20}, ["Ult CDR on shield break"], [], [3040, 1058], []),
+
+            # Legendary (Anti-burst)
+            3102: Item(3102, "Banshee's Veil", ItemType.LEGENDARY, 2800,
+                       {"ability_power": 60, "health": 300, "magic_resist": 45}, ["Spell Shield"], [], [3010, 1058, 1028], []),
+            3157: Item(3157, "Zhonya's Hourglass", ItemType.LEGENDARY, 2900,
+                       {"ability_power": 75, "armor": 45}, ["Stasis Active"], [], [3191, 1058], []),
+            3026: Item(3026, "Guardian Angel", ItemType.LEGENDARY, 2800,
+                       {"attack_damage": 40, "armor": 30}, ["Revive on death (120s CD)"], [], [1038, 1029, 1029], []),
+            3139: Item(3139, "Mercurial Scimitar", ItemType.LEGENDARY, 3400,
+                       {"attack_damage": 40, "critical_strike": 0.20, "omnivamp": 0.10}, ["Cleanse active"], [], [3140, 1038], []),
+            3140: Item(3140, "Quicksilver Sash", ItemType.LEGENDARY, 1300,
+                       {"magic_resist": 25}, ["Cleanse active"], [], [1029, 1029], [3139]),
+
+            # Legendary (Tank Shred)
+            3153: Item(3153, "Blade of the Ruined King", ItemType.LEGENDARY, 3200,
+                       {"attack_damage": 40, "attack_speed": 0.30, "lifesteal": 0.10}, ["%HP damage + steal"], [], [1038, 3086, 1036], []),
+
+            # Legendary (Bruiser/ADC Core)
+            3078: Item(3078, "Trinity Force", ItemType.LEGENDARY, 3333,
+                       {"attack_damage": 40, "health": 250, "attack_speed": 0.30, "ability_haste": 20},
+                       ["Spellblade + movement"], [], [3057, 1038, 1038, 1038], []),
+            3053: Item(3053, "Sterak's Gage", ItemType.LEGENDARY, 3200,
+                       {"attack_damage": 50, "health": 400}, ["Lifeline shield + base AD bonus"], [], [1038, 1028, 1028], []),
+            3071: Item(3071, "Black Cleaver", ItemType.LEGENDARY, 3000,
+                       {"attack_damage": 40, "health": 300, "ability_haste": 20}, ["Armor shred"], [], [3057, 1028, 1028], []),
+            3089: Item(3089, "Rabadon's Deathcap", ItemType.LEGENDARY, 3600,
+                       {"ability_power": 120}, ["AP amplification"], [], [1058, 1058, 1052], []),
+            3107: Item(3107, "Shurelya's Battlesong", ItemType.LEGENDARY, 2600,
+                       {"ability_power": 40, "health": 200, "ability_haste": 20}, ["Move speed active"], [], [3010, 1058], []),
+            3174: Item(3174, "Moonstone Renewer", ItemType.LEGENDARY, 2600,
+                       {"ability_power": 40, "health": 200, "ability_haste": 20}, ["Heal/shield power"], [], [3010, 1058], []),
+            3083: Item(3083, "Warmog's Armor", ItemType.LEGENDARY, 3000,
+                       {"health": 800}, ["Health regen"], [], [1028, 1028, 1028], []),
+            3094: Item(3094, "Rapid Firecannon", ItemType.LEGENDARY, 2600,
+                       {"attack_damage": 20, "critical_strike": 0.20, "attack_speed": 0.15}, ["Energized range"], [], [3086, 1038], []),
+            3072: Item(3072, "Bloodthirster", ItemType.LEGENDARY, 3400,
+                       {"attack_damage": 55, "lifesteal": 0.18}, ["Overheal shield"], [], [1038, 1038, 1036], []),
+            3046: Item(3046, "Phantom Dancer", ItemType.LEGENDARY, 2600,
+                       {"attack_damage": 20, "critical_strike": 0.20, "attack_speed": 0.15}, ["Lifeline shield on low HP"], [], [3086, 1038], []),
+            3124: Item(3124, "Guinsoo's Rageblade", ItemType.LEGENDARY, 3000,
+                       {"attack_damage": 30, "attack_speed": 0.20, "ability_power": 30}, ["On-hit stacking"], [], [3086, 1058, 1036], []),
+
+            # Legendary (Anti-crit)
+            3143: Item(3143, "Randuin's Omen", ItemType.LEGENDARY, 2900,
+                       {"health": 400, "armor": 60}, ["Crit damage reduction"], [], [3082, 1028, 1028], []),
+            3082: Item(3082, "Warden's Mail", ItemType.LEGENDARY, 1000,
+                       {"armor": 30}, ["Attack speed slow"], [], [1029], [3143, 3110]),
+            3110: Item(3110, "Frozen Heart", ItemType.LEGENDARY, 2800,
+                       {"armor": 90, "ability_haste": 15, "mana": 400}, ["Attack speed aura"], [], [3082, 1028, 1028, 1028], []),
+            3075: Item(3075, "Thornmail", ItemType.LEGENDARY, 2900,
+                       {"armor": 60, "health": 300}, ["Grievous Wounds on hit"], [], [3082, 1028, 1028], []),
+
+            # Boots
+            3006: Item(3006, "Berserker's Greaves", ItemType.BOOTS, 1100,
+                       {"attack_speed": 0.35}, [], [], [], []),
+            3009: Item(3009, "Boots of Swiftness", ItemType.BOOTS, 1100,
+                       {"movement_speed": 60, "slow_resist": 0.25}, [], [], [], []),
+            3111: Item(3111, "Mercury's Treads", ItemType.BOOTS, 1100,
+                       {"magic_resist": 25, "tenacity": 0.30}, [], [], [], []),
+            3047: Item(3047, "Plated Steelcaps", ItemType.BOOTS, 1100,
+                       {"armor": 25, "auto_attack_reduction": 0.12}, [], [], [], []),
+            3158: Item(3158, "Ionian Boots of Lucidity", ItemType.BOOTS, 1100,
+                       {"ability_haste": 18, "summoner_spell_haste": 12}, [], [], [], []),
+            3020: Item(3020, "Sorcerer's Shoes", ItemType.BOOTS, 1100,
+                       {"magic_pen": 18}, [], [], [], []),
+
+            # Components
+            1038: Item(1038, "B.F. Sword", ItemType.LEGENDARY, 1300, {"attack_damage": 40}, [], [], [], []),
+            1058: Item(1058, "Needlessly Large Rod", ItemType.LEGENDARY, 1250, {"ability_power": 60}, [], [], [], []),
+            1036: Item(1036, "Long Sword", ItemType.LEGENDARY, 350, {"attack_damage": 10}, [], [], [], []),
+            1052: Item(1052, "Amplifying Tome", ItemType.LEGENDARY, 435, {"ability_power": 20}, [], [], [], []),
+            1028: Item(1028, "Ruby Crystal", ItemType.LEGENDARY, 400, {"health": 150}, [], [], [], []),
+            1029: Item(1029, "Cloth Armor", ItemType.LEGENDARY, 300, {"armor": 15}, [], [], [], []),
+            3086: Item(3086, "Zeal", ItemType.LEGENDARY, 1300, {"attack_speed": 0.15, "critical_strike": 0.15, "movement_speed": 0.05}, [], [], [], []),
+            3057: Item(3057, "Sheen", ItemType.LEGENDARY, 1050, {"attack_damage": 20, "mana": 250}, ["Spellblade"], [], [], []),
+            3191: Item(3191, "Seeker's Armguard", ItemType.LEGENDARY, 1100, {"ability_power": 30, "armor": 25}, [], [], [], []),
+            3010: Item(3010, "Catalyst of Aeons", ItemType.LEGENDARY, 1100, {"health": 250, "mana": 250}, [], [], [], []),
+            3151: Item(3151, "Liandry's Torment", ItemType.LEGENDARY, 3100, {"ability_power": 70, "ability_haste": 15}, ["Burn passive"], [], [], []),
+            3040: Item(3040, "Seraph's Embrace", ItemType.LEGENDARY, 3200, {"ability_power": 80, "mana": 800}, ["Mana shield"], [], [], []),
+            3147: Item(3147, "Duskblade of Draktharr", ItemType.MYTHIC, 3100, {"attack_damage": 55, "lethality": 18}, ["Invisibility"], [], [], []),
+            3082: Item(3082, "Warden's Mail", ItemType.LEGENDARY, 1000, {"armor": 30}, [], [], [], []),
+        }
+
+        # Calculate gold efficiency for each item
+        for item in items.values():
+            item.gold_efficiency = self._calculate_gold_efficiency(item)
+
+        return items
+
+    def _calculate_gold_efficiency(self, item: Item) -> float:
+        """Calculate gold efficiency of item."""
+        total_stat_value = 0.0
+        for stat, value in item.stats.items():
+            if stat in self.STAT_VALUES:
+                total_stat_value += value * self.STAT_VALUES[stat]
+        # Add passive/active value estimates
+        passive_value = len(item.passives) * 200 + len(item.actives) * 400
+        return (total_stat_value + passive_value) / item.cost if item.cost > 0 else 0.0
+
+    def _load_runes_db(self) -> dict[str, dict[str, list[Rune]]]:
+        """Load rune database (Patch 14.23 / 25.S1 current)."""
+        return {
+            "keystones": {
+                "precision": [
+                    Rune(8005, "Lethal Tempo", "keystone", "Attack speed stacking (max 6 stacks)"),
+                    Rune(8008, "Press the Attack", "keystone", "Bonus damage vs champion after 3 attacks"),
+                    Rune(8021, "Fleet Footwork", "keystone", "Energized heal + move speed"),
+                    Rune(8010, "Conqueror", "keystone", "Stacking AD/AP + omnivamp at max stacks"),
+                ],
+                "domination": [
+                    Rune(8112, "Electrocute", "keystone", "Burst damage after 3 abilities"),
+                    Rune(8128, "Dark Harvest", "keystone", "Scaling execute damage"),
+                    Rune(8106, "Hail of Blades", "keystone", "Attack speed burst for first 3 attacks"),
+                ],
+                "sorcery": [
+                    Rune(8214, "Summon Aery", "keystone", "Poke damage / ally shield"),
+                    Rune(8229, "Arcane Comet", "keystone", "Poke comet on ability hit"),
+                    Rune(8230, "Phase Rush", "keystone", "Speed burst + slow resist"),
+                ],
+                "resolve": [
+                    Rune(8437, "Grasp of the Undying", "keystone", "Tank trading + max HP"),
+                    Rune(8439, "Aftershock", "keystone", "Resistances after CC"),
+                    Rune(8465, "Guardian", "keystone", "Ally protection shield"),
+                ],
+                "inspiration": [
+                    Rune(8351, "Glacial Augment", "keystone", "Slow on hit + item CDR"),
+                    Rune(8360, "Unsealed Spellbook", "keystone", "Swap summoner spells"),
+                    Rune(8400, "First Strike", "keystone", "Bonus gold on first damage"),
+                ],
+            },
+            "minor_runes": {
+                "precision": [
+                    Rune(8009, "Presence of Mind", "minor", "Mana on takedown"),
+                    Rune(8014, "Coup de Grace", "minor", "Execute damage <40% HP"),
+                    Rune(8017, "Cut Down", "minor", "Damage vs higher HP"),
+                    Rune(8009, "Presence of Mind", "minor", "Mana on takedown"),
+                    Rune(9100, "Legend: Bloodline", "minor", "Lifesteal per takedown"),
+                    Rune(9111, "Legend: Tenacity", "minor", "Tenacity per takedown"),
+                    Rune(9105, "Legend: Haste", "minor", "Ability Haste per takedown"),
+                    Rune(8014, "Coup de Grace", "minor", "Execute damage <40% HP"),
+                    Rune(8017, "Cut Down", "minor", "Damage vs higher HP"),
+                    Rune(8299, "Last Stand", "minor", "More damage while low HP"),
+                ],
+                "domination": [
+                    Rune(8138, "Taste of Blood", "minor", "Heal on damage"),
+                    Rune(8135, "Treasure Hunter", "minor", "Gold on takedown"),
+                    Rune(8143, "Cheap Shot", "minor", "True damage vs impaired"),
+                    Rune(8136, "Sudden Impact", "minor", "Lethality/MPen after dash/blink"),
+                    Rune(8148, "Eyeball Collection", "minor", "Adaptive per takedown"),
+                    Rune(8144, "Zombie Ward", "minor", "Ward replacement"),
+                    Rune(8145, "Ghost Poro", "minor", "Poro ward"),
+                    Rune(8106, "Ultimate Hunter", "minor", "Ult CDR per takedown"),
+                ],
+                "sorcery": [
+                    Rune(8254, "Nullifying Orb", "minor", "Magic shield on low HP"),
+                    Rune(8224, "Manaflow Band", "minor", "Max mana scaling"),
+                    Rune(8275, "Nimbus Cloak", "minor", "Speed on summoner spell"),
+                    Rune(8234, "Transcendence", "minor", "AH at level 10 + AP/AD"),
+                    Rune(8233, "Absolute Focus", "minor", "AP/AD while >70% HP"),
+                    Rune(8237, "Scorch", "minor", "Burn on poke"),
+                    Rune(8232, "Waterwalking", "minor", "Stats in river"),
+                    Rune(8236, "Gathering Storm", "minor", "AP/AD per 10 min"),
+                ],
+                "resolve": [
+                    Rune(8446, "Font of Life", "minor", "Mark allies for heal"),
+                    Rune(8463, "Shield Bash", "minor", "Damage on shield"),
+                    Rune(8401, "Conditioning", "minor", "Resistances at 12 min"),
+                    Rune(8473, "Second Wind", "minor", "Regen vs poke"),
+                    Rune(8429, "Bone Plating", "minor", "Damage reduction after hit"),
+                    Rune(8474, "Overgrowth", "minor", "Max HP per minion"),
+                    Rune(8451, "Revitalize", "minor", "Heal/shield power"),
+                    Rune(8453, "Unflinching", "minor", "Tenacity + slow resist"),
+                ],
+                "inspiration": [
+                    Rune(8358, "Hextech Flashtraption", "minor", "Flash CD reduction"),
+                    Rune(8352, "Magical Footwear", "minor", "Free boots at 12 min"),
+                    Rune(8345, "Perfect Timing", "minor", "Stopwatch + item CDR"),
+                    Rune(8313, "Futures Market", "minor", "Borrow gold"),
+                    Rune(8321, "Minion Dematerializer", "minor", "Waveclear vs cannon"),
+                    Rune(8316, "Biscuit Delivery", "minor", "Sustain biscuits"),
+                    Rune(8347, "Cosmic Insight", "minor", "CDR + item CDR"),
+                    Rune(8348, "Approach Velocity", "minor", "Speed to impaired"),
+                    Rune(8347, "Time Warp Tonic", "minor", "Potion haste + mana"),
+                ],
+            },
+            "shards": {
+                "offense": [
+                    Rune(5007, "Attack Speed", "shard", "+10% AS"),
+                    Rune(5008, "Adaptive Force", "shard", "+9 AD or AP"),
+                    Rune(5005, "Ability Haste", "shard", "+8 AH"),
+                ],
+                "flex": [
+                    Rune(5002, "Armor", "shard", "+6 Armor"),
+                    Rune(5003, "Magic Resist", "shard", "+8 MR"),
+                    Rune(5001, "Health", "shard", "+15-140 HP scaling"),
+                ],
+                "defense": [
+                    Rune(5002, "Armor", "shard", "+6 Armor"),
+                    Rune(5003, "Magic Resist", "shard", "+8 MR"),
+                    Rune(5001, "Health", "shard", "+15-140 HP scaling"),
+                ],
+            }
+        }
+
+    def _load_champion_data(self) -> dict[str, Any]:
+        """Load champion recommended builds."""
+        return {
+            "Jinx": {
+                "role": "ADC",
+                "mythics": [6673, 6675, 6676],
+                "core_legendary": [3036, 3031, 3124, 3046],
+                "situational": {
+                    "anti_heal": [3033],
+                    "armor_pen": [3036],
+                    "shield_break": [6678],
+                    "anti_burst": [3026],
+                    "anti_crit": [3143],
+                },
+                "boots": [3006, 3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8008",  # Lethal Tempo
+                    "primary": "precision",
+                    "secondary": "sorcery",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Draven": {
+                "role": "ADC",
+                "mythics": [6675, 6676, 6673],  # Galeforce, Shieldbow, Kraken
+                "core_legendary": [3036, 3031, 3046, 3072],  # LDR, IE, RFC, BT
+                "situational": {
+                    "anti_heal": [3033, 3123],  # Mortal Reminder, Executioner's
+                    "armor_pen": [3036],
+                    "shield_break": [6678],
+                    "anti_burst": [3026, 3139, 3102],  # Guardian Angel, Mercurial, Banshee's
+                    "anti_crit": [3143],
+                },
+                "boots": [3006, 3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8005",  # Press the Attack (better for Draven's trades)
+                    "primary": "precision",
+                    "secondary": "domination",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Camille": {
+                "role": "Top",
+                "mythics": [6631, 6632],
+                "core_legendary": [3078, 3053, 3110],
+                "situational": {
+                    "anti_heal": [3033],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                },
+                "boots": [3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8010",  # Conqueror
+                    "primary": "precision",
+                    "secondary": "resolve",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Garen": {
+                "role": "Top",
+                "mythics": [6631, 6630, 6632],
+                "core_legendary": [3053, 3110, 3078, 3075],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8010",
+                    "primary": "precision",
+                    "secondary": "resolve",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Darius": {
+                "role": "Top",
+                "mythics": [6631, 6630, 6632],
+                "core_legendary": [3053, 3078, 3110, 3075],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                },
+                "boots": [3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8010",
+                    "primary": "precision",
+                    "secondary": "resolve",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Malphite": {
+                "role": "Top",
+                "mythics": [6630, 6631, 6632],
+                "core_legendary": [3110, 3075, 3083, 3157],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3158],
+                "runes": {
+                    "keystone": "8437",
+                    "primary": "resolve",
+                    "secondary": "precision",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Ornn": {
+                "role": "Top",
+                "mythics": [6630, 6631],
+                "core_legendary": [3110, 3075, 3083, 3157],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3158],
+                "runes": {
+                    "keystone": "8437",
+                    "primary": "resolve",
+                    "secondary": "inspiration",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Fiora": {
+                "role": "Top",
+                "mythics": [6631, 6632],
+                "core_legendary": [3078, 3053, 3110, 3075],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                },
+                "boots": [3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8010",
+                    "primary": "precision",
+                    "secondary": "resolve",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Lee Sin": {
+                "role": "Jungle",
+                "mythics": [6631, 6632, 3147],
+                "core_legendary": [3053, 3078, 3147, 3814],
+                "situational": {
+                    "anti_heal": [3033],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "shield_break": [6678],
+                },
+                "boots": [3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8005",
+                    "primary": "precision",
+                    "secondary": "domination",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Elise": {
+                "role": "Jungle",
+                "mythics": [4636, 4637, 6631],
+                "core_legendary": [3089, 3151, 3157, 3020],
+                "situational": {
+                    "anti_heal": [3165],
+                    "armor_pen": [3035],
+                    "anti_burst": [3026, 3157],
+                },
+                "boots": [3111, 3047, 3020, 3009],
+                "runes": {
+                    "keystone": "8112",
+                    "primary": "domination",
+                    "secondary": "sorcery",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Vi": {
+                "role": "Jungle",
+                "mythics": [6631, 6632, 3147],
+                "core_legendary": [3053, 3078, 3147, 3814],
+                "situational": {
+                    "anti_heal": [3033],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                },
+                "boots": [3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8005",
+                    "primary": "precision",
+                    "secondary": "resolve",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Jarvan IV": {
+                "role": "Jungle",
+                "mythics": [6631, 6632, 6630],
+                "core_legendary": [3053, 3078, 3110, 3814],
+                "situational": {
+                    "anti_heal": [3033],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8005",
+                    "primary": "precision",
+                    "secondary": "resolve",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Sejuani": {
+                "role": "Jungle",
+                "mythics": [6630, 6631],
+                "core_legendary": [3110, 3075, 3083, 3157],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3158],
+                "runes": {
+                    "keystone": "8437",
+                    "primary": "resolve",
+                    "secondary": "precision",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Ahri": {
+                "role": "Mid",
+                "mythics": [4636, 4637, 4638],
+                "core_legendary": [3089, 3151, 3157, 3020],
+                "situational": {
+                    "anti_heal": [3165],
+                    "armor_pen": [3035],
+                    "anti_burst": [3026, 3157, 3102],
+                    "shield_break": [6679],
+                },
+                "boots": [3111, 3047, 3020, 3158],
+                "runes": {
+                    "keystone": "8214",
+                    "primary": "sorcery",
+                    "secondary": "domination",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Syndra": {
+                "role": "Mid",
+                "mythics": [4636, 4637, 4638],
+                "core_legendary": [3089, 3151, 3157, 3020],
+                "situational": {
+                    "anti_heal": [3165],
+                    "armor_pen": [3035],
+                    "anti_burst": [3026, 3157, 3102],
+                    "shield_break": [6679],
+                },
+                "boots": [3111, 3047, 3020, 3158],
+                "runes": {
+                    "keystone": "8112",
+                    "primary": "domination",
+                    "secondary": "sorcery",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Orianna": {
+                "role": "Mid",
+                "mythics": [4636, 4638, 6631],
+                "core_legendary": [3089, 3151, 3157, 3020],
+                "situational": {
+                    "anti_heal": [3165],
+                    "armor_pen": [3035],
+                    "anti_burst": [3026, 3157, 3102],
+                    "shield_break": [6679],
+                },
+                "boots": [3111, 3047, 3020, 3158],
+                "runes": {
+                    "keystone": "8214",
+                    "primary": "sorcery",
+                    "secondary": "inspiration",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "LeBlanc": {
+                "role": "Mid",
+                "mythics": [4636, 4637, 4638],
+                "core_legendary": [3089, 3151, 3157, 3020],
+                "situational": {
+                    "anti_heal": [3165],
+                    "armor_pen": [3035],
+                    "anti_burst": [3026, 3157, 3102],
+                    "shield_break": [6679],
+                },
+                "boots": [3111, 3047, 3020, 3158],
+                "runes": {
+                    "keystone": "8112",
+                    "primary": "domination",
+                    "secondary": "sorcery",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Zed": {
+                "role": "Mid",
+                "mythics": [3147, 6631, 6632],
+                "core_legendary": [3071, 3078, 3147, 3814],
+                "situational": {
+                    "anti_heal": [3033],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "shield_break": [6678],
+                },
+                "boots": [3111, 3047, 3009, 3158],
+                "runes": {
+                    "keystone": "8112",
+                    "primary": "domination",
+                    "secondary": "sorcery",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Kai'Sa": {
+                "role": "ADC",
+                "mythics": [6673, 6675, 6676],
+                "core_legendary": [3036, 3031, 3124, 3046],
+                "situational": {
+                    "anti_heal": [3033, 3123],
+                    "armor_pen": [3036],
+                    "shield_break": [6678],
+                    "anti_burst": [3026, 3139, 3102],
+                    "anti_crit": [3143],
+                },
+                "boots": [3006, 3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8008",
+                    "primary": "precision",
+                    "secondary": "domination",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Ezreal": {
+                "role": "ADC",
+                "mythics": [6675, 6673, 3147],
+                "core_legendary": [3036, 3031, 3078, 3124],
+                "situational": {
+                    "anti_heal": [3033, 3123],
+                    "armor_pen": [3036],
+                    "shield_break": [6678],
+                    "anti_burst": [3026, 3139, 3102],
+                    "anti_crit": [3143],
+                },
+                "boots": [3006, 3111, 3047, 3009, 3158],
+                "runes": {
+                    "keystone": "8005",
+                    "primary": "precision",
+                    "secondary": "sorcery",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Caitlyn": {
+                "role": "ADC",
+                "mythics": [6673, 6675, 6676],
+                "core_legendary": [3036, 3031, 3046, 3094],
+                "situational": {
+                    "anti_heal": [3033, 3123],
+                    "armor_pen": [3036],
+                    "shield_break": [6678],
+                    "anti_burst": [3026, 3139, 3102],
+                    "anti_crit": [3143],
+                },
+                "boots": [3006, 3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8008",
+                    "primary": "precision",
+                    "secondary": "sorcery",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Aphelios": {
+                "role": "ADC",
+                "mythics": [6673, 6675, 6676],
+                "core_legendary": [3036, 3031, 3046, 3072],
+                "situational": {
+                    "anti_heal": [3033, 3123],
+                    "armor_pen": [3036],
+                    "shield_break": [6678],
+                    "anti_burst": [3026, 3139, 3102],
+                    "anti_crit": [3143],
+                },
+                "boots": [3006, 3111, 3047, 3009],
+                "runes": {
+                    "keystone": "8008",
+                    "primary": "precision",
+                    "secondary": "domination",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Thresh": {
+                "role": "Support",
+                "mythics": [6630, 6631, 6632],
+                "core_legendary": [3110, 3075, 3083, 3157],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3009, 3158],
+                "runes": {
+                    "keystone": "8437",
+                    "primary": "resolve",
+                    "secondary": "inspiration",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Leona": {
+                "role": "Support",
+                "mythics": [6630, 6631, 6632],
+                "core_legendary": [3110, 3075, 3083, 3157],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3009, 3158],
+                "runes": {
+                    "keystone": "8437",
+                    "primary": "resolve",
+                    "secondary": "precision",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Lulu": {
+                "role": "Support",
+                "mythics": [4636, 4638, 6631],
+                "core_legendary": [3107, 3174, 3157, 3020],
+                "situational": {
+                    "anti_heal": [3165],
+                    "armor_pen": [3035],
+                    "anti_burst": [3026, 3157, 3102],
+                },
+                "boots": [3111, 3047, 3158, 3009],
+                "runes": {
+                    "keystone": "8214",
+                    "primary": "sorcery",
+                    "secondary": "inspiration",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Nautilus": {
+                "role": "Support",
+                "mythics": [6630, 6631, 6632],
+                "core_legendary": [3110, 3075, 3083, 3157],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3009, 3158],
+                "runes": {
+                    "keystone": "8437",
+                    "primary": "resolve",
+                    "secondary": "inspiration",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+            "Blitzcrank": {
+                "role": "Support",
+                "mythics": [6630, 6631, 6632],
+                "core_legendary": [3110, 3075, 3083, 3157],
+                "situational": {
+                    "anti_heal": [3033, 3075],
+                    "armor_pen": [3036],
+                    "anti_burst": [3026, 3157],
+                    "anti_crit": [3143],
+                },
+                "boots": [3111, 3047, 3009, 3158],
+                "runes": {
+                    "keystone": "8437",
+                    "primary": "resolve",
+                    "secondary": "inspiration",
+                    "shards": ["5008", "5002", "5001"]
+                }
+            },
+        }
+
+    def optimize_build(self, champion: str, enemy_comp: list[dict[str, Any]],
+                       game_state: dict[str, Any] | None = None, gold: int = 0,
+                       force_keystone: str | None = None, force_primary: str | None = None,
+                       force_secondary: str | None = None) -> dict[str, Any]:
+        """Generate optimal build for champion vs enemy composition."""
+        champ_data = self.champion_data.get(champion, {})
+        if not champ_data:
+            return {"error": f"No data for champion {champion}"}
+
+        # Analyze enemy composition
+        threats = self._analyze_threats(enemy_comp)
+
+        # Select mythic
+        mythic = self._select_mythic(champ_data, threats, game_state)
+
+        # Select boots
+        boots = self._select_boots(champ_data, threats, game_state)
+
+        # Select core legendary items
+        core = self._select_core_legendary(champ_data, threats, game_state)
+
+        # Select situational items
+        situational = self._select_situational(champ_data, threats, game_state)
+
+        # Select runes (with optional forced choices)
+        runes = self._select_runes(champ_data, threats, game_state, force_keystone, force_primary, force_secondary)
+
+        # Generate build path
+        build_path = self._generate_build_path(mythic, boots, core, situational, gold)
+
+        return {
+            "champion": champion,
+            "patch": self.patch,
+            "mythic": self._item_to_dict(mythic),
+            "boots": self._item_to_dict(boots),
+            "core": [self._item_to_dict(i) for i in core],
+            "situational": [self._item_to_dict(i) for i in situational],
+            "runes": runes,
+            "build_path": build_path,
+            "powerspikes": self._calculate_powerspikes(build_path),
+            "threats_analysis": threats,
+            "gold_efficiency": self._calculate_build_efficiency([item for item in [mythic, boots] + core + situational if item is not None])
+        }
+
+    def _analyze_threats(self, enemy_comp: list[dict[str, Any]]) -> ThreatsDict:
+        """Analyze enemy composition for threat types."""
+        threats: ThreatsDict = {
+            "heavy_ap": 0,
+            "heavy_ad": 0,
+            "healing": 0,
+            "shields": 0,
+            "tanks": 0,
+            "crit": 0,
+            "burst_ap": 0,
+            "burst_ad": 0,
+            "engage": 0,
+            "poke": 0,
+            "high_priority_healing": [],  # Specific champs with heavy healing
+            "high_priority_burst_ap": [],  # Specific champs with burst AP
+            "high_priority_burst_ad": [],  # Specific champs with burst AD
+            "high_priority_shields": [],   # Specific champs with shields
+        }
+
+        # Champion-specific threat profiles
+        CHAMP_THREATS = {
+            # AP Burst
+            "veigar": {"ap": True, "burst_ap": True, "healing": False, "shields": False, "engage": False},
+            "syndra": {"ap": True, "burst_ap": True, "healing": False, "shields": False, "engage": False},
+            "leblanc": {"ap": True, "burst_ap": True, "healing": False, "shields": False, "engage": True},
+            "qiyana": {"ap": True, "burst_ap": True, "healing": False, "shields": False, "engage": True},
+            "azir": {"ap": True, "burst_ap": False, "healing": False, "shields": False, "poke": True},
+            "viktor": {"ap": True, "burst_ap": False, "healing": False, "shields": False, "poke": True},
+            "orianna": {"ap": True, "burst_ap": False, "healing": False, "shields": True, "poke": True},
+            "ahri": {"ap": True, "burst_ap": True, "healing": False, "shields": False, "engage": True},
+            "cassiopeia": {"ap": True, "burst_ap": False, "healing": False, "shields": False, "engage": False},
+            "malzahar": {"ap": True, "burst_ap": False, "healing": False, "shields": False, "engage": True},
+
+            # AD Burst
+            "zed": {"ap": False, "burst_ad": True, "healing": False, "shields": False, "engage": True},
+            "talon": {"ap": False, "burst_ad": True, "healing": False, "shields": False, "engage": True},
+            "rengar": {"ap": False, "burst_ad": True, "healing": False, "shields": False, "engage": True},
+            "kha'zix": {"ap": False, "burst_ad": True, "healing": False, "shields": False, "engage": True},
+
+            # Healing (sustain)
+            "swain": {"ap": True, "burst_ap": False, "healing": True, "high_healing": True, "shields": False, "engage": True},
+            "vladimir": {"ap": True, "burst_ap": False, "healing": True, "high_healing": True, "shields": False, "engage": False},
+            "mundo": {"ap": False, "burst_ad": False, "healing": True, "high_healing": True, "shields": False, "engage": False},
+            "aatrox": {"ap": False, "burst_ad": False, "healing": True, "high_healing": True, "shields": False, "engage": True},
+            "soraka": {"ap": True, "burst_ap": False, "healing": True, "high_healing": True, "shields": False, "engage": False},
+            "sona": {"ap": True, "burst_ap": False, "healing": True, "high_healing": True, "shields": False, "engage": False},
+            "nami": {"ap": True, "burst_ap": False, "healing": True, "shields": False, "engage": False},
+
+            # Shields
+            "lulu": {"ap": True, "burst_ap": False, "healing": False, "shields": True, "high_shields": True, "engage": False},
+            "janna": {"ap": True, "burst_ap": False, "healing": False, "shields": True, "high_shields": True, "engage": False},
+            "karma": {"ap": True, "burst_ap": False, "healing": False, "shields": True, "engage": False},
+            "seraphine": {"ap": True, "burst_ap": False, "healing": False, "shields": True, "engage": False},
+            "lux": {"ap": True, "burst_ap": False, "healing": False, "shields": True, "engage": False},
+            "morgana": {"ap": True, "burst_ap": False, "healing": False, "shields": True, "engage": True},
+
+            # Tanks
+            "malphite": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "tank": True, "engage": True},
+            "ornn": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "tank": True, "engage": True},
+            "sion": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "tank": True, "engage": True},
+            "maokai": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "tank": True, "engage": True},
+            "cho'gath": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "tank": True, "engage": False},
+            "zac": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "tank": True, "engage": True},
+            "sejuani": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "tank": True, "engage": True},
+
+            # Crit ADCs
+            "jinx": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": True},
+            "kog'maw": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": True},
+            "twitch": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": True},
+            "aphelios": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": True},
+            "caitlyn": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": True, "poke": True},
+            "ashe": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": True, "engage": True},
+            "kai'sa": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": True},
+            "ezreal": {"ap": False, "burst_ad": False, "healing": False, "shields": False, "crit": False, "poke": True},
+            "draven": {"ap": False, "burst_ad": True, "healing": False, "shields": False, "crit": True},
+        }
+
+        for champ in enemy_comp:
+            name = champ.get("champion", "").lower()
+            role = champ.get("role", "").lower()
+
+            # Get champion-specific threat profile
+            profile = CHAMP_THREATS.get(name, {})
+
+            if profile.get("ap"):
+                threats["heavy_ap"] += 1
+            if profile.get("burst_ap"):
+                threats["burst_ap"] += 1
+                threats["high_priority_burst_ap"].append(name)
+            if profile.get("burst_ad"):
+                threats["burst_ad"] += 1
+                threats["high_priority_burst_ad"].append(name)
+            if profile.get("healing"):
+                threats["healing"] += 1
+                if profile.get("high_healing"):
+                    threats["high_priority_healing"].append(name)
+            if profile.get("shields"):
+                threats["shields"] += 1
+                if profile.get("high_shields"):
+                    threats["high_priority_shields"].append(name)
+            if profile.get("tank"):
+                threats["tanks"] += 1
+            if profile.get("crit"):
+                threats["crit"] += 1
+            if profile.get("engage"):
+                threats["engage"] += 1
+            if profile.get("poke"):
+                threats["poke"] += 1
+
+        return threats
+
+    def _select_mythic(self, champ_data: dict[str, Any], threats: ThreatsDict, game_state: dict[str, Any] | None) -> Item | None:
+        """Select optimal mythic."""
+        mythic_ids = champ_data.get("mythics", [])
+        best_mythic = None
+        best_score = 0.0
+
+        # Check for high burst/engage threats that favor Galeforce dash
+        has_high_burst = threats["high_priority_burst_ap"] or threats["high_priority_burst_ad"]
+        has_high_engage = threats["engage"] >= 1
+
+        for mythic_id in mythic_ids:
+            item = self.items_db.get(mythic_id)
+            if not item:
+                continue
+
+            score = item.gold_efficiency * 100
+
+            # Bonus for threat match
+            if threats["tanks"] >= 2 and "health" in item.stats:
+                score += 50
+            if threats["heavy_ap"] >= 2 and "magic_resist" in item.stats:
+                score += 30
+            if threats["heavy_ad"] >= 2 and "armor" in item.stats:
+                score += 30
+
+            # Galeforce (6675) preference vs burst/engage - dash active for dodge/reposition
+            if mythic_id == 6675 and (has_high_burst or has_high_engage):
+                score += 100  # Strong preference for Galeforce vs burst champions like Veigar, Zed, etc.
+
+            # Immortal Shieldbow (6676) preference vs burst for survivability
+            if mythic_id == 6676 and has_high_burst:
+                score += 80  # Lifeline shield vs burst
+
+            # Kraken Slayer (6673) vs tanks
+            if mythic_id == 6673 and threats["tanks"] >= 2:
+                score += 50
+
+            # Divine Sunderer (6631) vs tanks/bruisers
+            if mythic_id == 6631 and (threats["tanks"] >= 1 or threats["heavy_ad"] >= 2):
+                score += 50
+
+            # Frostfire Gauntlet (6630) vs heavy AD
+            if mythic_id == 6630 and threats["heavy_ad"] >= 2:
+                score += 50
+
+            # Luden's Companion (4636) vs AP poke
+            if mythic_id == 4636 and threats["poke"] >= 2:
+                score += 50
+
+            # Shadowflame (4637) vs shields
+            if mythic_id == 4637 and threats["shields"] >= 1:
+                score += 50
+
+            # Duskblade (3147) vs burst AD for invisibility
+            if mythic_id == 3147 and threats["high_priority_burst_ad"]:
+                score += 80
+
+            if score > best_score:
+                best_score = score
+                best_mythic = item
+
+        return best_mythic
+
+    def _select_boots(self, champ_data: dict[str, Any], threats: ThreatsDict, game_state: dict[str, Any] | None) -> Item | None:
+        """Select optimal boots."""
+        boot_ids = champ_data.get("boots", [])
+        best_boots = None
+        best_score = 0.0
+
+        for boot_id in boot_ids:
+            item = self.items_db.get(boot_id)
+            if not item:
+                continue
+
+            score = item.gold_efficiency * 100
+
+            # Threat-based bonuses (any high-priority threat triggers)
+            if threats["high_priority_burst_ap"] and boot_id == 3111:  # Mercury's Treads vs AP burst/CC
+                score += 100
+            if threats["high_priority_burst_ad"] and boot_id == 3047:  # Plated Steelcaps vs AD burst
+                score += 100
+            if threats["engage"] >= 1 and boot_id == 3111:  # Tenacity vs engage
+                score += 50
+            if threats["poke"] >= 2 and boot_id == 3009:  # Swiftness vs poke
+                score += 50
+            # Default: prefer offensive boots if no specific threat
+            if not threats["high_priority_burst_ap"] and not threats["high_priority_burst_ad"] and boot_id == 3006:
+                score += 30  # Berserker's Greaves for damage
+
+            if score > best_score:
+                best_score = score
+                best_boots = item
+
+        return best_boots
+
+    def _select_core_legendary(self, champ_data: dict[str, Any], threats: ThreatsDict, game_state: dict[str, Any] | None) -> list[Item]:
+        """Select core legendary items."""
+        core_ids = champ_data.get("core_legendary", [])
+        core = []
+
+        for item_id in core_ids:
+            item = self.items_db.get(item_id)
+            if item:
+                core.append(item)
+
+        return core[:3]  # Max 3 core items
+
+    def _select_situational(self, champ_data: dict[str, Any], threats: ThreatsDict, game_state: dict[str, Any] | None) -> list[Item]:
+        """Select situational items based on threats."""
+        situational = []
+        situational_map = champ_data.get("situational", {})
+
+        # Anti-heal: any high-priority healing champion triggers this
+        # Prefer Mortal Reminder over Executioner's (builds from it)
+        if threats["high_priority_healing"]:
+            anti_heal_ids = situational_map.get("anti_heal", [])
+            # Prioritize Mortal Reminder (3033) over Executioner's (3123)
+            priority_ids = [3033] if 3033 in anti_heal_ids else []
+            for item_id in anti_heal_ids:
+                if item_id not in priority_ids:
+                    priority_ids.append(item_id)
+            for item_id in priority_ids[:1]:  # Only 1 anti-heal item
+                item = self.items_db.get(item_id)
+                if item:
+                    situational.append(item)
+
+        # Armor pen: tanks or high HP champions
+        if threats["tanks"] >= 2 or threats["heavy_ad"] >= 2:
+            for item_id in situational_map.get("armor_pen", []):
+                item = self.items_db.get(item_id)
+                if item:
+                    situational.append(item)
+
+        # Shield break
+        if threats["high_priority_shields"]:
+            for item_id in situational_map.get("shield_break", []):
+                item = self.items_db.get(item_id)
+                if item:
+                    situational.append(item)
+
+        # Anti-burst: any high-priority burst champion
+        # Prioritize: Guardian Angel (AD) / Banshee's (AP) / Mercurial (CC cleanse)
+        if threats["high_priority_burst_ap"] or threats["high_priority_burst_ad"]:
+            anti_burst_ids = situational_map.get("anti_burst", [])
+            # Priority order for ADC vs AP burst: Banshee's > Guardian Angel > Mercurial
+            # Priority order for ADC vs AD burst: Guardian Angel > Mercurial > Banshee's
+            if threats["high_priority_burst_ap"]:
+                priority_order = [3102, 3026, 3139]  # Banshee's, GA, Mercurial
+            else:
+                priority_order = [3026, 3139, 3102]  # GA, Mercurial, Banshee's
+            for item_id in priority_order:
+                if item_id in anti_burst_ids:
+                    item = self.items_db.get(item_id)
+                    if item:
+                        situational.append(item)
+                        break  # Only 1 anti-burst item
+
+        # Anti-crit
+        if threats["crit"] >= 2:
+            for item_id in situational_map.get("anti_crit", []):
+                item = self.items_db.get(item_id)
+                if item:
+                    situational.append(item)
+
+        # Deduplicate (in case multiple threat categories suggest same item)
+        seen = set()
+        unique = []
+        for item in situational:
+            if item.id not in seen:
+                seen.add(item.id)
+                unique.append(item)
+
+        return unique[:2]  # Max 2 situational
+
+    def _select_runes(self, champ_data: dict[str, Any], threats: ThreatsDict, game_state: dict[str, Any] | None,
+                        force_keystone: str | None = None, force_primary: str | None = None,
+                        force_secondary: str | None = None) -> dict[str, Any]:
+        """Select optimal rune page."""
+        rune_data = champ_data.get("runes", {})
+
+        # Use forced values if provided, otherwise use champion defaults
+        keystone = force_keystone or rune_data.get("keystone", "8005")
+        primary = force_primary or rune_data.get("primary", "precision")
+        secondary = force_secondary or rune_data.get("secondary", "sorcery")
+        shards = rune_data.get("shards", ["5008", "5002", "5001"])
+
+        # Validate forced keystone exists in the chosen primary tree
+        if force_keystone:
+            valid_keystones = [str(r.id) for r in self.runes_db["keystones"].get(primary, [])]
+            if force_keystone not in valid_keystones:
+                # Fallback to first keystone in primary tree
+                if valid_keystones:
+                    keystone = valid_keystones[0]
+                else:
+                    keystone = "8005"
+
+        # Threat-based adjustments (only if not forced)
+        if not force_keystone and not force_primary:
+            if threats["heavy_ap"] >= 2 and primary != "resolve":
+                secondary = "resolve"  # Magic resist from resolve
+            elif threats["healing"] >= 2 and primary == "precision":
+                secondary = "domination"  # Cheap Shot / Taste of Blood
+
+        return {
+            "keystone": keystone,
+            "primary": primary,
+            "secondary": secondary,
+            "shards": shards
+        }
+
+    def _generate_build_path(self, mythic: Item | None, boots: Item | None, core: list[Item],
+                             situational: list[Item], starting_gold: int) -> list[dict[str, Any]]:
+        """Generate component purchase order."""
+        path = []
+        current_gold = starting_gold
+
+        # Starting items (simplified)
+        path.append({"step": "start", "items": ["Doran's Blade", "Health Potion"], "gold": 450})
+        current_gold += 450
+
+        # Mythic components first
+        if mythic:
+            for comp_id in mythic.build_from:
+                comp = self.items_db.get(comp_id)
+                if comp:
+                    path.append({"step": "mythic_component", "item": comp.name, "cost": comp.cost,
+                                 "gold_after": current_gold + comp.cost})
+                    current_gold += comp.cost
+
+        # Boots
+        if boots:
+            path.append({"step": "boots", "item": boots.name, "cost": boots.cost,
+                         "gold_after": current_gold + boots.cost})
+            current_gold += boots.cost
+
+        # Core legendaries
+        for item in core:
+            path.append({"step": "core", "item": item.name, "cost": item.cost,
+                         "gold_after": current_gold + item.cost})
+            current_gold += item.cost
+
+        # Situational
+        for item in situational:
+            path.append({"step": "situational", "item": item.name, "cost": item.cost,
+                         "gold_after": current_gold + item.cost})
+            current_gold += item.cost
+
+        return path
+
+    def _calculate_powerspikes(self, build_path: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Calculate gold breakpoints for item completion."""
+        spikes = []
+        current_gold = 0
+
+        for step in build_path:
+            current_gold = step.get("gold_after", current_gold)
+            if step["step"] in ["mythic_component", "boots", "core", "situational"]:
+                spikes.append({
+                    "item": step["item"],
+                    "gold": current_gold,
+                    "time_estimate": current_gold / 300 * 60  # Rough: 300g/min
+                })
+
+        return spikes
+
+    def _calculate_build_efficiency(self, items: list[Item | None]) -> float:
+        """Calculate average gold efficiency of build."""
+        valid_items = [item for item in items if item is not None]
+        if not valid_items:
+            return 0.0
+        return sum(item.gold_efficiency for item in valid_items) / len(valid_items)
+
+    def _item_to_dict(self, item: Item | None) -> dict[str, Any] | None:
+        if not item:
+            return None
+        return {
+            "id": item.id,
+            "name": item.name,
+            "type": item.type.value,
+            "cost": item.cost,
+            "stats": item.stats,
+            "passives": item.passives,
+            "actives": item.actives,
+            "gold_efficiency": round(item.gold_efficiency, 3)
+        }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Optimize LoL builds for champion vs enemy comp")
+    parser.add_argument("--champion", required=True, help="Champion name")
+    parser.add_argument("--role", help="Role (Top/Jungle/Mid/ADC/Support)")
+    parser.add_argument("--patch", default="26.23", help="Patch version")
+    parser.add_argument("--elo", default="Diamond", help="Player elo")
+    parser.add_argument("--enemy-comp", help="JSON array of enemy champions with roles")
+    parser.add_argument("--gold", type=int, default=0, help="Starting gold")
+    parser.add_argument("--output", help="Output file (JSON)")
+    # Rune customization
+    parser.add_argument("--rune-keystone", help="Force specific keystone ID (e.g., 8106 for Hail of Blades)")
+    parser.add_argument("--rune-primary", help="Force primary tree (precision/domination/sorcery/resolve/inspiration)")
+    parser.add_argument("--rune-secondary", help="Force secondary tree (precision/domination/sorcery/resolve/inspiration)")
+
+    args = parser.parse_args()
+
+    enemy_comp = []
+    if args.enemy_comp:
+        try:
+            enemy_comp = json.loads(args.enemy_comp)
+        except json.JSONDecodeError:
+            print("ERROR: --enemy-comp must be valid JSON", file=sys.stderr)
+            sys.exit(1)
+
+    optimizer = BuildOptimizer(args.patch)
+    result = optimizer.optimize_build(
+        args.champion,
+        enemy_comp,
+        gold=args.gold,
+        force_keystone=args.rune_keystone,
+        force_primary=args.rune_primary,
+        force_secondary=args.rune_secondary
+    )
+
+    if "error" in result:
+        print(f"ERROR: {result['error']}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.output:
+        with open(args.output, "w") as f:
+            json.dump(result, f, indent=2)
+        print(f"Build written to: {args.output}")
+    else:
+        print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

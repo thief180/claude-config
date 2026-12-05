@@ -1,0 +1,418 @@
+//! Custom DSL interpreter for detection rules
+
+use anyhow::{Result, Context};
+use pest::Parser;
+use pest_derive::Parser;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
+use tracing::{debug, warn};
+
+use crate::types::*;
+
+/// DSL Parser using Pest
+#[derive(Parser)]
+#[grammar = "dsl.pest"]
+pub struct DslParser;
+
+/// DSL Interpreter
+pub struct DslInterpreter {
+    config: DslConfig,
+    rules: HashMap<String, CompiledDslRule>,
+}
+
+impl DslInterpreter {
+    pub fn new(config: DslConfig) -> Self {
+        Self {
+            config,
+            rules: HashMap::new(),
+        }
+    }
+
+    /// Load and compile all DSL rules from configured paths
+    pub async fn load_rules(&mut self) -> Result<Vec<CompiledDslRule>> {
+        let mut compiled = Vec::new();
+
+        for path in &self.config.rule_paths {
+            let rules = self.load_rules_from_path(path).await?;
+            for rule in rules {
+                match self.compile_rule(rule) {
+                    Ok(compiled_rule) => {
+                        debug!("Compiled DSL rule: {}", compiled_rule.id);
+                        self.rules.insert(compiled_rule.id.clone(), compiled_rule.clone());
+                        compiled.push(compiled_rule);
+                    }
+                    Err(e) => {
+                        warn!("Failed to compile DSL rule: {}", e);
+                    }
+                }
+            }
+        }
+
+        Ok(compiled)
+    }
+
+    async fn load_rules_from_path(&self, path: &str) -> Result<Vec<DslAst>> {
+        let path = Path::new(path);
+        let mut rules = Vec::new();
+
+        if path.is_file() {
+            if let Some(rule) = self.load_rule_file(path).await? {
+                rules.push(rule);
+            }
+        } else if path.is_dir() {
+            let entries = tokio::fs::read_dir(path).await?;
+            let mut entries = entries;
+            while let Some(entry) = entries.next_entry().await? {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("dsl") {
+                    if let Some(rule) = self.load_rule_file(&path).await? {
+                        rules.push(rule);
+                    }
+                }
+            }
+        }
+
+        Ok(rules)
+    }
+
+    async fn load_rule_file(&self, path: &Path) -> Result<Option<DslAst>> {
+        let content = tokio::fs::read_to_string(path).await?;
+        let ast = self.parse(&content)?;
+        Ok(Some(ast))
+    }
+
+    /// Parse DSL source code
+    pub fn parse(&self, source: &str) -> Result<DslAst> {
+        let pairs = DslParser::parse(Rule::program, source)
+            .context("Failed to parse DSL")?;
+        self.build_ast(pairs)
+    }
+
+    fn build_ast(&self, pairs: pest::iterators::Pairs<Rule>) -> Result<DslAst> {
+        let mut rules = Vec::new();
+
+        for pair in pairs {
+            match pair.as_rule() {
+                Rule::rule_def => {
+                    rules.push(self.parse_rule(pair)?);
+                }
+                Rule::EOI => {}
+                _ => {}
+            }
+        }
+
+        if rules.len() == 1 {
+            Ok(rules.into_iter().next().unwrap())
+        } else {
+            Ok(DslAst::Rule {
+                name: "program".to_string(),
+                conditions: Vec::new(),
+                actions: Vec::new(),
+            })
+        }
+    }
+
+    fn parse_rule(&self, pair: pest::iterators::Pair<Rule>) -> Result<DslAst> {
+        let mut name = String::new();
+        let mut conditions = Vec::new();
+        let mut actions = Vec::new();
+
+        for inner in pair.into_inner() {
+            match inner.as_rule() {
+                Rule::identifier => name = inner.as_str().to_string(),
+                Rule::condition_block => {
+                    for cond in inner.into_inner() {
+                        if cond.as_rule() == Rule::condition {
+                            conditions.push(self.parse_condition(cond)?);
+                        }
+                    }
+                }
+                Rule::action_block => {
+                    for act in inner.into_inner() {
+                        if act.as_rule() == Rule::action {
+                            actions.push(self.parse_action(act)?);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(DslAst::Rule { name, conditions, actions })
+    }
+
+    fn parse_condition(&self, pair: pest::iterators::Pair<Rule>) -> Result<DslCondition> {
+        let mut field = String::new();
+        let mut operator = DslOperator::Eq;
+        let mut value = DslValue::String(String::new());
+
+        for inner in pair.into_inner() {
+            match inner.as_rule() {
+                Rule::field_path => field = inner.as_str().to_string(),
+                Rule::operator => operator = self.parse_operator(inner)?,
+                Rule::value => value = self.parse_value(inner)?,
+                _ => {}
+            }
+        }
+
+        Ok(DslCondition { field, operator, value })
+    }
+
+    fn parse_operator(&self, pair: pest::iterators::Pair<Rule>) -> Result<DslOperator> {
+        let op = match pair.as_str() {
+            "==" => DslOperator::Eq,
+            "!=" => DslOperator::Ne,
+            ">" => DslOperator::Gt,
+            "<" => DslOperator::Lt,
+            ">=" => DslOperator::Ge,
+            "<=" => DslOperator::Le,
+            "contains" => DslOperator::Contains,
+            "matches" => DslOperator::Matches,
+            "in" => DslOperator::In,
+            "not in" => DslOperator::NotIn,
+            _ => DslOperator::Eq,
+        };
+        Ok(op)
+    }
+
+    fn parse_value(&self, pair: pest::iterators::Pair<Rule>) -> Result<DslValue> {
+        let inner = pair.into_inner().next().context("Empty value")?;
+        let val = match inner.as_rule() {
+            Rule::string => DslValue::String(inner.as_str().trim_matches('"').to_string()),
+            Rule::integer => DslValue::Integer(inner.as_str().parse()?),
+            Rule::float => DslValue::Float(inner.as_str().parse()?),
+            Rule::boolean => DslValue::Boolean(inner.as_str().parse()?),
+            Rule::ip_address => DslValue::IpAddr(inner.as_str().parse()?),
+            Rule::list => {
+                let items = inner.into_inner()
+                    .map(|i| self.parse_value(i))
+                    .collect::<Result<Vec<_>>>()?;
+                DslValue::List(items)
+            }
+            _ => DslValue::String(String::new()),
+        };
+        Ok(val)
+    }
+
+    fn parse_action(&self, pair: pest::iterators::Pair<Rule>) -> Result<DslAction> {
+        let mut action_type = DslActionType::Alert;
+        let mut parameters = HashMap::new();
+
+        for inner in pair.into_inner() {
+            match inner.as_rule() {
+                Rule::action_type => {
+                    action_type = match inner.as_str() {
+                        "alert" => DslActionType::Alert,
+                        "log" => DslActionType::Log,
+                        "tag" => DslActionType::Tag,
+                        "drop" => DslActionType::Drop,
+                        "reset" => DslActionType::Reset,
+                        "rate_limit" => DslActionType::RateLimit,
+                        _ => DslActionType::Alert,
+                    };
+                }
+                Rule::parameters => {
+                    for param in inner.into_inner() {
+                        if param.as_rule() == Rule::parameter {
+                            let mut key = String::new();
+                            let mut value = DslValue::String(String::new());
+                            for p in param.into_inner() {
+                                match p.as_rule() {
+                                    Rule::identifier => key = p.as_str().to_string(),
+                                    Rule::value => value = self.parse_value(p)?,
+                                    _ => {}
+                                }
+                            }
+                            parameters.insert(key, value);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(DslAction { action_type, parameters })
+    }
+
+    /// Compile a parsed AST into executable rule
+    fn compile_rule(&self, ast: DslAst) -> Result<CompiledDslRule> {
+        let (id, name, severity) = match &ast {
+            DslAst::Rule { name, conditions: _, actions: _ } => {
+                let id = format!("dsl_{}", name.replace(' ', "_").to_lowercase());
+                (id, name.clone(), Severity::Medium)
+            }
+            _ => ("dsl_unknown".to_string(), "unknown".to_string(), Severity::Medium),
+        };
+
+        Ok(CompiledDslRule {
+            id,
+            name,
+            severity,
+            ast,
+            compiled_at: std::time::SystemTime::now(),
+        })
+    }
+
+    /// Evaluate a compiled rule against an event
+    pub fn evaluate(&self, rule: &CompiledDslRule, event: &DetectionEvent) -> Vec<DslAction> {
+        let mut triggered_actions = Vec::new();
+
+        if let DslAst::Rule { conditions, actions, .. } = &rule.ast {
+            let all_match = conditions.iter().all(|cond| self.eval_condition(cond, event));
+            if all_match {
+                triggered_actions.extend(actions.clone());
+            }
+        }
+
+        triggered_actions
+    }
+
+    fn eval_condition(&self, cond: &DslCondition, event: &DetectionEvent) -> bool {
+        let field_value = self.extract_field(event, &cond.field);
+        match field_value {
+            Some(v) => self.compare_values(&v, &cond.operator, &cond.value),
+            None => false,
+        }
+    }
+
+    fn extract_field(&self, event: &DetectionEvent, field: &str) -> Option<DslValue> {
+        // Extract field from event metadata or known fields
+        event.metadata.get(field).and_then(|v| {
+            if v.is_string() {
+                Some(DslValue::String(v.as_str()?.to_string()))
+            } else if v.is_i64() {
+                Some(DslValue::Integer(v.as_i64()?))
+            } else if v.is_f64() {
+                Some(DslValue::Float(v.as_f64()?))
+            } else if v.is_boolean() {
+                Some(DslValue::Boolean(v.as_bool()?))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn compare_values(&self, event_val: &DslValue, op: &DslOperator, cond_val: &DslValue) -> bool {
+        use DslOperator::*;
+        use DslValue::*;
+
+        match (event_val, cond_val) {
+            (String(ev), String(cv)) => match op {
+                Eq => ev == cv,
+                Ne => ev != cv,
+                Contains => ev.contains(cv),
+                Matches => regex::Regex::new(cv).map(|r| r.is_match(ev)).unwrap_or(false),
+                In => false, // Would need list on right side
+                NotIn => true,
+                _ => false,
+            },
+            (Integer(ev), Integer(cv)) => match op {
+                Eq => ev == cv,
+                Ne => ev != cv,
+                Gt => ev > cv,
+                Lt => ev < cv,
+                Ge => ev >= cv,
+                Le => ev <= cv,
+                _ => false,
+            },
+            (Float(ev), Float(cv)) => match op {
+                Eq => (ev - cv).abs() < f64::EPSILON,
+                Ne => (ev - cv).abs() >= f64::EPSILON,
+                Gt => ev > cv,
+                Lt => ev < cv,
+                Ge => ev >= cv,
+                Le => ev <= cv,
+                _ => false,
+            },
+            (Boolean(ev), Boolean(cv)) => match op {
+                Eq => ev == cv,
+                Ne => ev != cv,
+                _ => false,
+            },
+            (IpAddr(ev), IpAddr(cv)) => match op {
+                Eq => ev == cv,
+                Ne => ev != cv,
+                _ => false,
+            },
+            (List(ev_list), List(cv_list)) => match op {
+                In => cv_list.iter().any(|cv| ev_list.contains(cv)),
+                NotIn => !cv_list.iter().any(|cv| ev_list.contains(cv)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Execute DSL rules with resource limits
+pub struct DslExecutor {
+    interpreter: Arc<RwLock<DslInterpreter>>,
+    max_execution_time: Duration,
+    max_memory: usize,
+}
+
+impl DslExecutor {
+    pub fn new(config: DslConfig) -> Self {
+        let interpreter = Arc::new(RwLock::new(DslInterpreter::new(config.clone())));
+        Self {
+            interpreter,
+            max_execution_time: Duration::from_millis(config.max_execution_time_ms),
+            max_memory: config.max_memory_bytes,
+        }
+    }
+
+    pub async fn load_rules(&mut self) -> Result<Vec<CompiledDslRule>> {
+        self.interpreter.write().await.load_rules().await
+    }
+
+    pub fn evaluate_all(&self, event: &DetectionEvent) -> Vec<(String, Vec<DslAction>)> {
+        let start = Instant::now();
+        let mut results = Vec::new();
+
+        // For evaluation, we need a read lock
+        let interpreter = self.interpreter.try_read().ok();
+        if let Some(interpreter) = interpreter {
+            for rule in interpreter.rules.values() {
+                if start.elapsed() > self.max_execution_time {
+                    warn!("DSL execution timeout");
+                    break;
+                }
+
+                let actions = interpreter.evaluate(rule, event);
+                if !actions.is_empty() {
+                    results.push((rule.id.clone(), actions));
+                }
+            }
+        }
+
+        results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dsl_parse() {
+        let source = r#"
+        rule test_rule {
+            condition {
+                http.host == "example.com"
+                http.status >= 400
+            }
+            action {
+                alert { severity = "high" }
+            }
+        }
+        "#;
+
+        let config = DslConfig::default();
+        let interpreter = DslInterpreter::new(config);
+        let ast = interpreter.parse(source);
+        assert!(ast.is_ok());
+    }
+}

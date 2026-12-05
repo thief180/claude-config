@@ -1,0 +1,290 @@
+//! Packet capture using AF_XDP and eBPF
+
+pub mod xdp;
+pub mod ebpf;
+pub mod afpacket;
+pub mod ring;
+pub mod stats;
+mod telemetry;
+
+use anyhow::Result;
+use bytes::BytesMut;
+use netsword_config::{CaptureConfig, CaptureMode};
+use netsword_telemetry::TelemetryModule;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+pub use ring::{PacketRing, PacketDesc};
+pub use stats::CaptureStats;
+pub use telemetry::CaptureTelemetry;
+
+/// Packet metadata passed to parsers
+#[derive(Debug, Clone, Copy)]
+pub struct PacketMeta {
+    pub timestamp_ns: u64,
+    pub interface_index: u32,
+    pub queue_id: u32,
+    pub length: usize,
+    pub truncated: bool,
+    pub direction: PacketDirection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketDirection {
+    Ingress,
+    Egress,
+}
+
+/// Enum-based capture backend for dyn compatibility
+#[derive(Debug)]
+pub enum CaptureBackend {
+    #[cfg(feature = "xdp")]
+    Xdp(xdp::XdpBackend),
+    #[cfg(feature = "ebpf")]
+    Ebpf(ebpf::EbpfBackend),
+    AfPacket(afpacket::AfPacketBackend),
+}
+
+impl CaptureBackend {
+    pub async fn start(&mut self) -> Result<()> {
+        match self {
+            #[cfg(feature = "xdp")]
+            CaptureBackend::Xdp(b) => b.start().await,
+            #[cfg(feature = "ebpf")]
+            CaptureBackend::Ebpf(b) => b.start().await,
+            CaptureBackend::AfPacket(b) => b.start().await,
+        }
+    }
+
+    pub async fn stop(&mut self) -> Result<()> {
+        match self {
+            #[cfg(feature = "xdp")]
+            CaptureBackend::Xdp(b) => b.stop().await,
+            #[cfg(feature = "ebpf")]
+            CaptureBackend::Ebpf(b) => b.stop().await,
+            CaptureBackend::AfPacket(b) => b.stop().await,
+        }
+    }
+
+    pub async fn receive(&mut self, buffers: &mut [BytesMut]) -> Result<usize> {
+        match self {
+            #[cfg(feature = "xdp")]
+            CaptureBackend::Xdp(b) => b.receive(buffers).await,
+            #[cfg(feature = "ebpf")]
+            CaptureBackend::Ebpf(b) => b.receive(buffers).await,
+            CaptureBackend::AfPacket(b) => b.receive(buffers).await,
+        }
+    }
+
+    pub fn stats(&self) -> CaptureStats {
+        match self {
+            #[cfg(feature = "xdp")]
+            CaptureBackend::Xdp(b) => b.stats(),
+            #[cfg(feature = "ebpf")]
+            CaptureBackend::Ebpf(b) => b.stats(),
+            CaptureBackend::AfPacket(b) => b.stats(),
+        }
+    }
+
+    pub fn interface_index(&self) -> u32 {
+        match self {
+            #[cfg(feature = "xdp")]
+            CaptureBackend::Xdp(b) => b.interface_index(),
+            #[cfg(feature = "ebpf")]
+            CaptureBackend::Ebpf(b) => b.interface_index(),
+            CaptureBackend::AfPacket(b) => b.interface_index(),
+        }
+    }
+}
+
+/// Capture engine that manages backends and dispatches packets
+pub struct CaptureEngine {
+    backend: CaptureBackend,
+    config: CaptureConfig,
+    tx: mpsc::Sender<(BytesMut, PacketMeta)>,
+    stats: Arc<std::sync::Mutex<CaptureStats>>,
+    telemetry: CaptureTelemetry,
+    interface_name: String,
+}
+
+impl CaptureEngine {
+    pub fn new(
+        config: CaptureConfig,
+        tx: mpsc::Sender<(BytesMut, PacketMeta)>,
+        telemetry: CaptureTelemetry,
+        interface_name: String,
+    ) -> Result<Self> {
+        let backend = match config.mode {
+            CaptureMode::Xdp => {
+                #[cfg(feature = "xdp")]
+                {
+                    CaptureBackend::Xdp(xdp::XdpBackend::new(&config)?)
+                }
+                #[cfg(not(feature = "xdp"))]
+                {
+                    return Err(anyhow::anyhow!("XDP feature not enabled"));
+                }
+            }
+            CaptureMode::Ebpf => {
+                #[cfg(feature = "ebpf")]
+                {
+                    CaptureBackend::Ebpf(ebpf::EbpfBackend::new(&config)?)
+                }
+                #[cfg(not(feature = "ebpf"))]
+                {
+                    return Err(anyhow::anyhow!("eBPF feature not enabled"));
+                }
+            }
+            CaptureMode::AfPacket => CaptureBackend::AfPacket(afpacket::AfPacketBackend::new(&config)?),
+            CaptureMode::Auto => {
+                // Try XDP first, fallback to eBPF, then AF_PACKET
+                #[cfg(feature = "xdp")]
+                {
+                    if let Ok(b) = xdp::XdpBackend::new(&config) {
+                        CaptureBackend::Xdp(b)
+                    } else {
+                        #[cfg(feature = "ebpf")]
+                        {
+                            if let Ok(b) = ebpf::EbpfBackend::new(&config) {
+                                CaptureBackend::Ebpf(b)
+                            } else {
+                                CaptureBackend::AfPacket(afpacket::AfPacketBackend::new(&config)?)
+                            }
+                        }
+                        #[cfg(not(feature = "ebpf"))]
+                        {
+                            CaptureBackend::AfPacket(afpacket::AfPacketBackend::new(&config)?)
+                        }
+                    }
+                }
+                #[cfg(not(feature = "xdp"))]
+                {
+                    #[cfg(feature = "ebpf")]
+                    {
+                        if let Ok(b) = ebpf::EbpfBackend::new(&config) {
+                            CaptureBackend::Ebpf(b)
+                        } else {
+                            CaptureBackend::AfPacket(afpacket::AfPacketBackend::new(&config)?)
+                        }
+                    }
+                    #[cfg(not(feature = "ebpf"))]
+                    {
+                        CaptureBackend::AfPacket(afpacket::AfPacketBackend::new(&config)?)
+                    }
+                }
+            }
+        };
+
+        Ok(Self {
+            backend,
+            config,
+            tx,
+            stats: Arc::new(std::sync::Mutex::new(CaptureStats::default())),
+            telemetry,
+            interface_name,
+        })
+    }
+
+    pub async fn run(&mut self) -> Result<()> {
+        self.backend.start().await?;
+
+        let mut buffers: Vec<BytesMut> = (0..self.config.batch_size)
+            .map(|_| BytesMut::with_capacity(self.config.frame_size))
+            .collect();
+
+        let mut last_throughput_calc = std::time::Instant::now();
+        let mut last_packets = 0u64;
+        let mut last_bytes = 0u64;
+
+        loop {
+            let batch_start = std::time::Instant::now();
+            let count = self.backend.receive(&mut buffers).await?;
+            let batch_latency_ns = batch_start.elapsed().as_nanos() as u64;
+
+            if count == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(self.config.batch_timeout_ms)).await;
+                continue;
+            }
+
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64;
+
+            let mut batch_bytes = 0usize;
+            for i in 0..count {
+                let len = buffers[i].len();
+                batch_bytes += len;
+
+                let meta = PacketMeta {
+                    timestamp_ns: timestamp,
+                    interface_index: self.backend.interface_index(),
+                    queue_id: self.config.queue_id,
+                    length: len,
+                    truncated: len >= self.config.frame_size,
+                    direction: PacketDirection::Ingress,
+                };
+
+                // Record telemetry per packet
+                self.telemetry.record_packet(len);
+
+                if self.tx.send((std::mem::take(&mut buffers[i]), meta)).await.is_err() {
+                    tracing::warn!("Packet channel closed, stopping capture");
+                    return Ok(());
+                }
+            }
+
+            // Update stats
+            if let Ok(mut stats) = self.stats.lock() {
+                stats.packets_received += count as u64;
+                stats.bytes_received += batch_bytes as u64;
+            }
+
+            // Record batch latency
+            self.telemetry.record_batch_latency(batch_latency_ns);
+
+            // Calculate and record throughput periodically
+            let now = std::time::Instant::now();
+            if now.duration_since(last_throughput_calc).as_secs() >= 1 {
+                if let Ok(stats) = self.stats.lock() {
+                    let delta_packets = stats.packets_received.saturating_sub(last_packets);
+                    let delta_bytes = stats.bytes_received.saturating_sub(last_bytes);
+                    let elapsed = now.duration_since(last_throughput_calc).as_secs_f64();
+
+                    if elapsed > 0.0 {
+                        let pps = delta_packets as f64 / elapsed;
+                        let bps = delta_bytes as f64 / elapsed;
+                        self.telemetry.record_throughput(pps, bps);
+                    }
+
+                    last_packets = stats.packets_received;
+                    last_bytes = stats.bytes_received;
+                }
+                last_throughput_calc = now;
+            }
+
+            // Record queue depth
+            let queue_depth = count;
+            let queue_capacity = self.config.batch_size;
+            self.telemetry.record_queue_depth(queue_depth, queue_capacity);
+        }
+    }
+
+    pub fn stats(&self) -> CaptureStats {
+        self.backend.stats()
+    }
+
+    pub async fn shutdown(&mut self) -> Result<()> {
+        self.backend.stop().await
+    }
+}
+
+/// Create capture engine from config with telemetry
+pub async fn create_capture_engine(
+    config: CaptureConfig,
+    tx: mpsc::Sender<(BytesMut, PacketMeta)>,
+    telemetry: CaptureTelemetry,
+    interface_name: String,
+) -> Result<CaptureEngine> {
+    CaptureEngine::new(config, tx, telemetry, interface_name)
+}

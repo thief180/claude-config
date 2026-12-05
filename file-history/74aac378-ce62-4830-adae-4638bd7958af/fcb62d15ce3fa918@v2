@@ -1,0 +1,35 @@
+<#
+.SYNOPSIS
+    Quick security triage - suspicious processes, connections, persistence
+#>
+
+Write-Host "=== SECURITY TRIAGE ===" -ForegroundColor Cyan
+
+# 1. Suspicious process locations
+Write-Host "`n[1] Processes in suspicious paths:" -ForegroundColor Yellow
+Get-Process | Where-Object {$_.Path -match '(Temp|AppData\\Local\\Temp|Downloads|ProgramData|Public|PerfLogs)'} |
+    Select-Object ProcessName, Id, Path, @{Name='CmdLine'; Expression={(Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)").CommandLine}} | Format-Table -AutoSize
+
+# 2. Unsigned processes
+Write-Host "`n[2] Unsigned executables:" -ForegroundColor Yellow
+Get-Process | Where-Object {$_.Path -and (Get-AuthenticodeSignature $_.Path).Status -ne 'Valid'} |
+    Select-Object ProcessName, Path, @{Name='SigStatus'; Expression={(Get-AuthenticodeSignature $_.Path).Status}} | Format-Table -AutoSize
+
+# 3. External connections
+Write-Host "`n[3] External TCP connections:" -ForegroundColor Yellow
+Get-NetTCPConnection -State Established | Where-Object {$_.RemoteAddress -notmatch '^(127\.|192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)'} |
+    Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, @{Name='Process'; Expression={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName}} | Format-Table -AutoSize
+
+# 4. Startup items
+Write-Host "`n[4] Non-Microsoft startup:" -ForegroundColor Yellow
+Get-CimInstance Win32_StartupCommand | Where-Object {$_.Command -notlike '*Microsoft*' -and $_.Command -notlike '*Windows*'} | Select-Object Name, Command, Location | Format-Table -AutoSize
+
+# 5. Scheduled tasks (non-system)
+Write-Host "`n[5] Non-system scheduled tasks:" -ForegroundColor Yellow
+Get-ScheduledTask | Where-Object {$_.Author -notlike '*Microsoft*' -and $_.Author -notlike '*Windows*'} | Select-Object TaskName, Author, State | Format-Table -AutoSize
+
+# 6. Listening ports with process info
+Write-Host "`n[6] All listening TCP ports:" -ForegroundColor Yellow
+Get-NetTCPConnection -State Listen | Select-Object LocalAddress, LocalPort, OwningProcess, @{Name='Process'; Expression={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName}}, @{Name='Path'; Expression={(Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Path}} | Sort-Object LocalPort | Format-Table -AutoSize
+
+Write-Host "`n=== Done ===" -ForegroundColor Cyan

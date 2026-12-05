@@ -1,0 +1,303 @@
+//! Telemetry for control plane
+
+use crate::types::{AuditEventType, AuditResult};
+use netsword_telemetry::TelemetryModule;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Control plane telemetry wrapper
+pub struct ControlPlaneTelemetry {
+    module: Option<Arc<TelemetryModule>>,
+    last_export: Instant,
+    export_interval: Duration,
+}
+
+impl Clone for ControlPlaneTelemetry {
+    fn clone(&self) -> Self {
+        Self {
+            module: self.module.clone(),
+            last_export: self.last_export,
+            export_interval: self.export_interval,
+        }
+    }
+}
+
+impl ControlPlaneTelemetry {
+    /// Create a new control plane telemetry instance
+    pub fn new(module: Arc<TelemetryModule>) -> Self {
+        Self {
+            module: Some(module),
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(10),
+        }
+    }
+
+    /// Create a disabled telemetry instance (for testing)
+    pub fn disabled() -> Self {
+        Self {
+            module: None,
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(10),
+        }
+    }
+
+    /// Check if telemetry is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.module.is_some()
+    }
+
+    fn record(&self, name: &str, value: f64, labels: Vec<(&str, &str)>) {
+        if let Some(module) = &self.module {
+            let attrs: Vec<(String, String)> = labels.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            module.record_metric(name, value, attrs);
+        }
+    }
+
+    fn record_counter(&self, name: &str, labels: Vec<(&str, &str)>) {
+        self.record(name, 1.0, labels);
+    }
+
+    // ========================================================================
+    // Authentication metrics
+    // ========================================================================
+
+    pub fn record_auth_attempt(&self, method: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.auth.attempts", vec![("method", method), ("result", result)]);
+    }
+
+    pub fn record_mfa_challenge(&self, method: &str) {
+        self.record_counter("control_plane.mfa.challenges", vec![("method", method)]);
+    }
+
+    pub fn record_mfa_verification(&self, method: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.mfa.verifications", vec![("method", method), ("result", result)]);
+    }
+
+    pub fn record_login(&self, method: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.logins", vec![("method", method), ("result", result)]);
+    }
+
+    pub fn record_logout(&self) {
+        self.record_counter("control_plane.logouts", vec![]);
+    }
+
+    pub fn record_session_created(&self) {
+        self.record_counter("control_plane.sessions.created", vec![]);
+    }
+
+    pub fn record_session_expired(&self) {
+        self.record_counter("control_plane.sessions.expired", vec![]);
+    }
+
+    // ========================================================================
+    // mTLS/SPIFFE metrics
+    // ========================================================================
+
+    pub fn record_cert_issued(&self, spiffe_id: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.certs.issued", vec![("spiffe_id", spiffe_id), ("result", result)]);
+    }
+
+    pub fn record_cert_rotation(&self, spiffe_id: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.certs.rotated", vec![("spiffe_id", spiffe_id), ("result", result)]);
+    }
+
+    pub fn record_cert_verified(&self, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.certs.verified", vec![("result", result)]);
+    }
+
+    pub fn record_cert_expiring_soon(&self, spiffe_id: &str) {
+        self.record_counter("control_plane.certs.expiring_soon", vec![("spiffe_id", spiffe_id)]);
+    }
+
+    pub fn record_active_certs(&self, count: usize) {
+        self.record("control_plane.certs.active", count as f64, vec![]);
+    }
+
+    // ========================================================================
+    // RBAC metrics
+    // ========================================================================
+
+    pub fn record_rbac_decision(&self, resource: &str, action: &str, decision: &str) {
+        self.record_counter("control_plane.rbac.decisions", vec![("resource", resource), ("action", action), ("decision", decision)]);
+    }
+
+    pub fn record_role_assignment(&self, role: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.rbac.role_assignments", vec![("role", role), ("result", result)]);
+    }
+
+    pub fn record_policy_evaluation_latency(&self, latency_ms: f64) {
+        self.record("control_plane.policy.eval_latency_ms", latency_ms, vec![]);
+    }
+
+    // ========================================================================
+    // Audit metrics
+    // ========================================================================
+
+    pub fn record_audit_event(&self, event_type: &AuditEventType, result: &AuditResult) {
+        let et = format!("{:?}", event_type);
+        let res = format!("{:?}", result);
+        self.record_counter("control_plane.audit.events", vec![("event_type", &et), ("result", &res)]);
+    }
+
+    pub fn record_audit_query_latency(&self, latency_ms: f64) {
+        self.record("control_plane.audit.query_latency_ms", latency_ms, vec![("operation", "query")]);
+    }
+
+    pub fn record_audit_export(&self, format: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.audit.exports", vec![("format", format), ("result", result)]);
+    }
+
+    pub fn record_audit_integrity_check(&self, valid: bool) {
+        let result = if valid { "valid" } else { "invalid" };
+        self.record_counter("control_plane.audit.integrity_checks", vec![("result", result)]);
+    }
+
+    // ========================================================================
+    // Config management metrics
+    // ========================================================================
+
+    pub fn record_config_change(&self, operation: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.config.changes", vec![("operation", operation), ("result", result)]);
+    }
+
+    pub fn record_config_deploy(&self, version: u64, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.config.deploys", vec![("version", &version.to_string()), ("result", result)]);
+    }
+
+    pub fn record_config_rollback(&self, from_version: u64, to_version: u64, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.config.rollbacks", vec![
+            ("from_version", &from_version.to_string()),
+            ("to_version", &to_version.to_string()),
+            ("result", result),
+        ]);
+    }
+
+    pub fn record_config_drift(&self, detected: bool) {
+        let result = if detected { "detected" } else { "clean" };
+        self.record_counter("control_plane.config.drifts", vec![("result", result)]);
+    }
+
+    // ========================================================================
+    // Agent management metrics
+    // ========================================================================
+
+    pub fn record_agent_registration(&self, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.agents.registrations", vec![("result", result)]);
+    }
+
+    pub fn record_agent_heartbeat(&self, status: &str) {
+        self.record_counter("control_plane.agents.heartbeats", vec![("status", status)]);
+    }
+
+    pub fn record_agent_status_change(&self, from: &str, to: &str) {
+        self.record_counter("control_plane.agents.status_changes", vec![("from", from), ("to", to)]);
+    }
+
+    pub fn record_active_agents(&self, count: usize) {
+        self.record("control_plane.agents.active", count as f64, vec![]);
+    }
+
+    // ========================================================================
+    // User management metrics
+    // ========================================================================
+
+    pub fn record_user_created(&self) {
+        self.record_counter("control_plane.users.created", vec![]);
+    }
+
+    pub fn record_user_updated(&self) {
+        self.record_counter("control_plane.users.updated", vec![]);
+    }
+
+    pub fn record_user_deleted(&self) {
+        self.record_counter("control_plane.users.deleted", vec![]);
+    }
+
+    // ========================================================================
+    // Recovery/Backup metrics
+    // ========================================================================
+
+    pub fn record_backup_triggered(&self, backup_type: &str) {
+        self.record_counter("control_plane.backups.triggered", vec![("backup_type", backup_type)]);
+    }
+
+    pub fn record_backup_completed(&self, backup_type: &str, duration_ms: f64, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record("control_plane.backups.duration_ms", duration_ms, vec![("backup_type", backup_type), ("result", result)]);
+        self.record_counter("control_plane.backups.completed", vec![("backup_type", backup_type), ("result", result)]);
+    }
+
+    pub fn record_recovery_procedure(&self, procedure: &str, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.recovery.procedures", vec![("procedure", procedure), ("result", result)]);
+    }
+
+    // ========================================================================
+    // Simulation metrics
+    // ========================================================================
+
+    pub fn record_simulation_run(&self, mode: &str, actions: usize, success: bool) {
+        let result = if success { "success" } else { "failure" };
+        self.record_counter("control_plane.simulations.run", vec![("mode", mode), ("result", result)]);
+        self.record("control_plane.simulations.actions", actions as f64, vec![("mode", mode)]);
+    }
+
+    // ========================================================================
+    // HTTP/Server metrics
+    // ========================================================================
+
+    pub fn record_http_request(&self, method: &str, path: &str, status: u16, latency_ms: f64) {
+        self.record_counter("control_plane.http.requests", vec![("method", method), ("path", path), ("status", &status.to_string())]);
+        self.record("control_plane.http.latency_ms", latency_ms, vec![("method", method), ("path", path)]);
+    }
+
+    pub fn record_rate_limit_exceeded(&self, client_ip: &str) {
+        self.record_counter("control_plane.rate_limit.exceeded", vec![("client_ip", client_ip)]);
+    }
+
+    // ========================================================================
+    // Error metrics
+    // ========================================================================
+
+    pub fn record_error(&self, component: &str, error: &str) {
+        self.record_counter("control_plane.errors", vec![("component", component), ("error", error)]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netsword_telemetry::TelemetryConfig;
+
+    #[tokio::test]
+    async fn test_control_plane_telemetry_creation() {
+        let config = TelemetryConfig::default();
+        let module = TelemetryModule::new(config).await.unwrap();
+        let telemetry = ControlPlaneTelemetry::new(Arc::new(module));
+        assert!(telemetry.is_enabled());
+    }
+
+    #[test]
+    fn test_control_plane_telemetry_disabled() {
+        let telemetry = ControlPlaneTelemetry::disabled();
+        assert!(!telemetry.is_enabled());
+        // Should not panic
+        telemetry.record_auth_attempt("password", true);
+        telemetry.record_mfa_challenge("totp");
+        telemetry.record_rbac_decision("agents", "read", "allow");
+    }
+}

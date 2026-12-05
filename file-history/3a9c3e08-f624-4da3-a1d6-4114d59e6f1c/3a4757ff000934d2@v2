@@ -1,0 +1,60 @@
+'use client';
+
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { X } from 'lucide-react';
+
+interface AdjustmentFormProps {
+  inventoryItem: any;
+  onSubmit: (data: any) => Promise<void>;
+  onCancel: () => void;
+  isLoading?: boolean;
+  isOpen: boolean;
+}
+
+export function AdjustmentForm({
+  inventoryItem,
+  onSubmit,
+  onCancel,
+  isLoading = false,
+  isOpen,
+}: AdjustmentFormProps) {
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
+      <div className="w-full max-w-md bg-background rounded-lg shadow-xl">
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <CardTitle>Adjust Stock</CardTitle>
+              <Button variant="ghost" size="icon" onClick={onCancel}>
+                <X className="h-5 w-5" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="p-4 bg-muted/50 rounded-lg">
+              <p className="text-sm text-muted-foreground">Current Stock: {inventoryItem.quantity}</p>
+            </div>
+            <form onSubmit={(e) => { e.preventDefault(); onSubmit({ quantity: 1 }); }} className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium mb-1">Quantity</label>
+                <Input type="number" defaultValue={1} min={1} required />
+              </div>
+              <div className="flex justify-end gap-4 pt-4 border-t">
+                <Button type="button" variant="outline" onClick={onCancel} disabled={isLoading}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={isLoading}>
+                  {isLoading ? 'Saving...' : 'Apply Adjustment'}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

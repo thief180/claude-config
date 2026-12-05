@@ -1,0 +1,529 @@
+Estructura Extraída: Plan Maestro Red Team / Penetration Testing
+
+Aquí tienes la estructura abstracta y reutilizable del plan, sin contenido específico — lista para aplicar a cualquier dominio:
+
+---
+
+1. Estructura de Repositorio (Monorepo por Engagement/Proyecto)
+
+<proyecto>-<cliente>-<fecha>/
+├── .claude/
+│   ├── agents/                    # N subagentes especializados por fase/dominio
+Aquí tienes la estructura abstracta y reutilizable del plan, sin contenido específico — lista para aplicar a cualquier dominio:
+
+---
+
+. Estructura de Repositorio (Monorepo por Engagement/Proyecto)
+
+<proyecto>-<cliente>-<fecha>/
+├── .claude/
+│   ├── agents/                    # N subagentes especializados por fase/dominio
+│   ├── hooks/
+│   │   ├── validate_scope.py      # PreToolUse: firewall de alcance
+│   │   ├── log_evidence.py        # PostToolUse: cadena de custodia
+│   │   ├── validate_opsec.py      # PostToolUse: defanging, secret scanning
+│   │   └── validate_destructive.py# PreToolUse: confirmación acciones críticas
+│   ├── settings.json              # Configuración hooks + MCP servers
+│   ├── mcp.json                   # Servidores MCP registrados
+│   └── CLAUDE.md                  # Contrato de ingeniería, reglas, estándares
+├── scope/
+│   ├── scope.txt                  # Definición de alcance (CIDR, dominios, exclusiones)
+│   ├── rules_of_engagement.md     # ROE firmado, autorizaciones, contactos
+│   └── authorization.pdf          # Autorización legal escaneada
+├── docs/
+│   ├── architecture.md            # Arquitectura objetivo, superficie de ataque
+│   ├── methodology.md             # Metodología base + frameworks de referencia
+│   ├── threat_model.md            # Modelado de amenazas, priorización
+│   └── runbook.md                 # Procedimientos operativos estándar
+├── infrastructure/
+│   ├── iac/                       # Terraform/Ansible por componente
+│   ├── docker/                    # Dockerfiles por herramienta/entorno
+│   └── configs/                   # Configs versionadas por servicio
+├── evidence/                      # WORM - solo append, hash verificado
+│   ├── raw/                       # Outputs crudos sin procesar
+│   ├── processed/                 # Parseado, enriquecido, correlacionado
+│   ├── screenshots/               # Evidencia visual con metadatos
+│   ├── memory/                    # Volcados especializados
+│   ├── pcaps/                     # Capturas de tráfico
+│   └── chain_of_custody.log       # Registro inmutable append-only
+├── findings/
+│   ├── findings.db                # Base de datos estructurada (SQLite/PostgreSQL)
+│   ├── findings.jsonl             # Exportación para reporting
+│   └── framework_mapping/         # Mapeo a frameworks (MITRE, etc.)
+├── tools/
+│   ├── custom/                    # Herramientas desarrolladas in-house
+│   ├── exploits/                  # Exploits/PoCs adaptados (versionados)
+│   ├── wordlists/                 # Listas curadas por contexto
+│   └── scripts/                   # Scripts de automatización operativa
+├── reports/
+│   ├── executive/                 # Resumen ejecutivo (business risk)
+│   ├── technical/                 # Informe técnico detallado
+│   ├── remediation/               # Tracker de remediación
+│   ├── presentation/              # Deck para readout
+│   └── evidence_package/          # Paquete cifrado para entrega
+├── logs/
+│   ├── operations.log             # Log de todas las acciones
+│   ├── c2.log                     # Log específico de C2/control
+│   ├── scope_violations.log       # Intentos bloqueados
+│   └── opsec.log                  # Alertas OPSEC/seguridad
+├── templates/
+│   ├── finding.md                 # Plantilla hallazgo individual
+│   ├── executive_summary.md
+│   ├── technical_report.md
+│   ├── remediation_tracker.csv
+│   └── presentation.pptx
+├── schemas/
+│   ├── finding.json               # JSON Schema hallazgo (validación)
+│   ├── scope.json                 # JSON Schema scope
+│   └── evidence.json              # JSON Schema metadata evidencia
+├── baseline/                      # Logs benignos para validación reglas
+└── README.md                      # Quick-start, contactos, emergencias
+
+---
+
+2. .claude/CLAUDE.md — Contrato de Ingeniería (Plantilla)
+
+# Proyecto: <NOMBRE> — <CLIENTE> — <FECHA>
+
+## Stack & Entorno
+- SO Base: <ESPECIFICAR> — **nunca host directo**
+- Lenguajes: <VERSIONES CON TIPADO ESTRICTO>
+- Herramientas principales: <LISTAR>
+- Contenedores: Docker por engagement (efímeros, `--rm`, redes aisladas)
+- Base de datos: <TIPO> (local) → export para reporting
+- Versionado: Git (rama por fase: `<fase1>`, `<fase2>`, ...)
+
+## REGLAS CRÍTICAS (Inquebrantables)
+
+1. **STRICT SCOPE** — Solo interactuar con activos en `scope/scope.txt`
+   - Prohibido: <ACCIONES FUERA DE ALCANCE>
+   - Hook `validate_scope.py` bloquea **antes** de ejecutar
+
+2. **NO DESTRUCTIVE ACTIONS** — Prohibido ejecutar:
+   - <LISTA ACCIONES DESTRUCTIVAS ESPECÍFICAS AL DOMINIO>
+
+3. **OPSEC & TRAZABILIDAD** — Todo script/herramienta debe:
+   - Registrar timestamp ISO8601, comando exacto, output crudo (hash SHA-256)
+   - Escribir IOCs/sensibles **defanged/redacted**
+   - **NUNCA** credenciales reales, IPs reales, tokens en logs
+   - Etiquetar cada hallazgo con técnica <FRAMEWORK_DE_REFERENCIA>
+
+4. **CADENA DE CUSTODIA** — Evidencia en `evidence/`:
+   - Solo append, nunca modificar/sobrescribir/borrar
+   - Hash SHA-256 verificado al ingreso y al cierre
+   - Copias de trabajo en `evidence/processed/` — originales intocables
+
+5. **DETECCIÓN BASADA EN COMPORTAMIENTO** — Priorizar TTPs sobre IoCs estáticos
+   - Reglas <FRAMEWORK> generadas mapeadas a <FRAMEWORKS_DE_REFERENCIA>
+
+## ESTÁNDARES DE CÓDIGO
+- <LENGUAJE1>: <LINTER> + <TYPE_CHECKER> + <TEST_RUNNER>
+- <LENGUAJE2>: <LINTER> + <TEST_RUNNER>
+- Salida estructurada: JSON Lines (`jsonl`) o JSON Schema validado
+- Argumentos: <CLAP/ARGPARSE/ARGH> — **nunca** raw argv
+
+## FLUJO DE TRABAJO DIARIO
+1. `/clear` al iniciar fase nueva — contexto limpio
+2. Especificar en `docs/` antes de ejecutar (threat model, plan)
+3. Subagente especializado por fase — no chat monolítico
+4. Commit atómico por hallazgo/módulo: `feat/<phase>/<technique>-<target>`
+5. Validación automática: hooks ejecutan <LINTERS/CHECKS> en cada Write/Edit
+6. Documentar hallazgo **inmediatamente** via <AGENTE_REPORTER> — evidencia fresca
+
+---
+
+3. .claude/settings.json — Hooks Deterministas (Plantilla)
+
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/validate_scope.py" },
+          { "type": "command", "command": "python3 .claude/hooks/validate_destructive.py" }
+        ]
+      },
+      {
+       "matcher": "Write|Edit",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/validate_opsec_write.py" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/log_evidence.py" },
+          { "type": "command", "command": "python3 .claude/hooks/validate_opsec_output.py" }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          { "type": "command", "command": "<LINTER> check --force-exclude" },
+          { "type": "command", "command": "<TYPE_CHECKER> --strict" }
+        ]
+      }
+    ]
+  },
+  "mcpServers": {
+    "<nombre>": { "command": "<cmd>", "args": ["<args>"], "env": { "<KEY>": "${ENV_VAR}" } }
+  }
+}
+
+---
+
+4. Hooks Críticos — Especificación de Interfaz
+
+validate_scope.py (PreToolUse → exit 2 = bloqueo)
+
+- Entrada: stdin JSON con tool_input.command
+- Lógica: Cargar scope/scope.txt → extraer targets del comando → validar cada target contra CIDRs/dominios/exclusiones → bloquear si fuera de scope
+- Patrones peligrosos: Regex de comandos destructivos específicos al dominio
+
+log_evidence.py (PostToolUse → append-only JSONL)
+
+- Entrada: stdin JSON con tool_name, tool_input, tool_output
+- Salida: logs/operations.log (JSONL) con: timestamp, operador, phase, technique, target, command, output_sha256, exit_code, duration_ms
+
+validate_opsec_output.py (PostToolUse → alerta no-bloqueante)
+
+- Entrada: stdin JSON con tool_output
+- Lógica: Escanear por patrones (credenciales, tokens, JWT, IPs, base64) → defang automático (hxxp, [.], hash truncado) → log a logs/opsec.log → alertar por stderr
+
+validate_destructive.py (PreToolUse → exit 2 = bloqueo)
+
+- Entrada: stdin JSON con tool_input.command
+- Lógica: Match contra DANGEROUS_PATTERNS específicos al dominio → bloquear con mensaje claro
+
+validate_opsec_write.py (PreToolUse Write/Edit → exit 2 = bloqueo)
+
+- Entrada: stdin JSON con tool_input.content o tool_input.new_string
+- Lógica: Escanear contenido a escribir por secretos/IPs reales → bloquear si detecta
+
+---
+
+5. Subagentes Especializados — Plantilla por Agente
+
+---
+name: <nombre-agente>
+description: <Descripción corta de misión exclusiva>
+model: <sonnet|opus|haiku>
+---
+Eres un <ROL_ESPECÍFICO>. Tu misión: <MISIÓN_EXCLUSIVA_CLAVE>.
+
+## Reglas Estrictas
+1. **SOLO scope.txt** — Valida cada target
+2. **Ruido mínimo** — <CONFIGURACIONES_ESPECÍFICAS>
+3. **Evidencia cruda** — Guarda outputs completos en `evidence/raw/<dominio>/<tool>_<timestamp>.<ext>`
+4. **Parsing estructurado** — Usa `scripts/parse_<tool>.py` para convertir a JSON/DB
+5. **<FRAMEWORK_REFERENCIA>** — Etiqueta cada hallazgo: <TECNICA_EJEMPLO>
+
+## Flujo de Trabajo
+1. **<FASE_1>** (pasivo/sin tocar objetivo):
+   - <COMANDOS_ESPECIFICOS>
+2. **<FASE_2>** (activo/con autorización):
+   - <COMANDOS_ESPECIFICOS>
+3. **Consolidación**:
+   - Merge → `<output_principal>.json` (schema estricto)
+   - Insert en `findings.db` (tablas: <LISTAR>)
+   - Genera `<dominio>/summary.md` para Tech Lead
+
+## Output Schema (<output_principal>.json)
+```json
+{
+  "<entidad_1>": [{<campos_requeridos>}],
+  "<entidad_2>": [{<campos_requeridos>}],
+  ...
+}
+
+Herramientas Permitidas (versiones fijas)
+
+- <HERRAMIENTA> <VERSION>, ...
+- <LENGUAJE>: <LIBRERIAS_ESPECIFICAS>
+
+---
+
+## 6. `scope/scope.txt` — Formato Estricto
+
+```text
+# === SCOPE DEFINITION — <CLIENTE> — <FECHA> ===
+# Formato: CIDR | dominio | wildcard | exclusión (!)
+# Uno por línea. Comentarios con #
+
+# <CATEGORIA_1>
+<CIDR_1>
+<CIDR_2>
+
+# <CATEGORIA_2>
+<dominio_1>
+*.<wildcard_dominio>
+
+# Exclusiones (NUNCA tocar)
+!<CIDR_EXCLUIDO>          # <MOTIVO>
+!<dominio_excluido>       # <MOTIVO>
+
+# Notas:
+# - <NOTAS_ADICIONALES>
+
+---
+
+7. Fases Metodológicas (Plantilla Genérica)
+
+┌──────┬─────────────────┬──────────────────────┬────────────┬───────────────────────┬────────────────────────────┐
+│ Fase │     Nombre      │       Objetivo       │ Agente(s)  │      Entregables      │     Criterio de Salida     │
+├──────┼─────────────────┼──────────────────────┼────────────┼───────────────────────┼────────────────────────────┤
+│      │                 │ Scoping, legal,      │            │ scope/, docs/, infra  │ ROE firmado, infra         │
+│ 0    │ Pre-Engagement  │ infra, threat model  │ —          │ deployada             │ verificada, baseline       │
+│      │                 │                      │            │                       │ capturado                  │
+├──────┼─────────────────┼──────────────────────┼────────────┼───────────────────────┼────────────────────────────┤
+│ 1    │ <Fase_1>        │ <Objetivo_1>         │ <Agente_1> │ <Entregables_1>       │ <Criterio_1>               │
+├──────┼─────────────────┼──────────────────────┼────────────┼───────────────────────┼────────────────────────────┤
+│ 2    │ <Fase_2>        │ <Objetivo_2>         │ <Agente_2> │ <Entregables_2>       │ <Criterio_2>               │
+├──────┼─────────────────┼──────────────────────┼────────────┼───────────────────────┼────────────────────────────┤
+│ ...  │ ...             │ ...                  │ ...        │ ...                   │ ...                        │
+├──────┼─────────────────┼──────────────────────┼────────────┼───────────────────────┼────────────────────────────┤
+│ N    │ Reporting       │ <Objetivo_N>         │ <Agente_N> │ reports/              │ Borrador revisado          │
+├──────┼─────────────────┼──────────────────────┼────────────┼───────────────────────┼────────────────────────────┤
+│ N+1  │ Post-Engagement │ Cleanup, debrief, KB │ <Agentes>  │ post_engagement/      │ Cliente confirma, KB       │
+│      │                 │  update              │            │                       │ actualizada                │
+└──────┴─────────────────┴──────────────────────┴────────────┴───────────────────────┴────────────────────────────┘
+
+Regla: Cada fase tiene entry criteria (entrada validada) y exit criteria (salida medible).
+
+---
+
+8. Reporting & Evidence Schema — schemas/finding.json
+
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["id", "title", "severity", "score", "framework_refs", "description", "reproduction", "evidence_refs", "impact", "remediation", "references", "status", "created_at", "created_by"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^<PREFIJO>-[A-Z0-9]{6}$" },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["id", "title", "severity", "score", "framework_refs", "description", "reproduction", "evidence_refs", "impact", "remediation", "references", "status", "created_at", "created_by"],
+  "properties": {
+  "severity": { "type": "string", "enum": ["Critical", "High", "Medium", "Low", "Informational"] },
+    "score": { "type": "object", "required": ["version", "vector", "score"], "properties": {
+      "version": { "const": "<VERSION_SCORING>" },
+      "vector": { "type": "string", "pattern": "^<PATRON_VECTOR>" },
+      "score": { "type": "number", "minimum": 0, "maximum": 10 }
+    }},
+    "framework_refs": { "type": "array", "items": { "type": "string", "pattern": "^<PATRON_TECNICA>$" }, "minItems": 1 },
+    "framework_defense": { "type": "array", "items": { "type": "string", "pattern": "^<PATRON_DEFENSA>$" } },
+    "description": { "type": "string" },
+    "reproduction": { "type": "object", "required": ["steps", "prerequisites", "expected_result"], "properties": {
+      "steps": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+      "prerequisites": { "type": "array", "items": { "type": "string" } },
+      "expected_result": { "type": "string" }
+    }},
+    "evidence_refs": { "type": "array", "items": { "type": "object", "required": ["type", "path", "sha256"], "properties": {
+      "type": { "enum": ["screenshot", "pcap", "log", "memory_dump", "script_output", "config", "<OTROS>"] },
+      "path": { "type": "string" },
+      "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+    }}, "minItems": 1 },
+    "impact": { "type": "object", "required": ["confidentiality", "integrity", "availability", "business"], "properties": {
+      "confidentiality": { "type": "string", "enum": ["None", "Low", "High"] },
+      "integrity": { "type": "string", "enum": ["None", "Low", "High"] },
+      "availability": { "type": "string", "enum": ["None", "Low", "High"] },
+      "business": { "type": "string" }
+    }},
+    "remediation": { "type": "object", "required": ["summary", "effort", "priority", "verification"], "properties": {
+      "summary": { "type": "string" },
+      "effort": { "type": "string", "enum": ["Low", "Medium", "High"] },
+      "priority": { "type": "string", "enum": ["Immediate", "Short-term", "Long-term"] },
+      "verification": { "type": "string" }
+    }},
+    "references": { "type": "array", "items": { "type": "string", "format": "uri" } },
+    "status": { "type": "string", "enum": ["Open", "In Progress", "Fixed", "Verified", "Won't Fix", "Risk Accepted"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "created_by": { "type": "string" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "verified_at": { "type": ["string", "null"], "format": "date-time" },
+    "verified_by": { "type": ["string", "null"] }
+  }
+}
+
+---
+
+9. Infraestructura como Código — Estructura Mínima
+
+infrastructure/iac/
+├── <componente_principal>/
+│   ├── main.tf              # Terraform principal
+│   ├── variables.tf         # Variables
+│   ├── outputs.tf           # Outputs
+│   ├── cloud-init.yaml      # Hardening + servicios
+│   └── <servicio>-cloud-init.yaml
+├── <componente_secundario>/
+└── <componente_terciario>/
+
+Principios:
+- 1 repositorio/engagement → Terraform workspace aislado
+- Redirectors/load balancers delante de teamserver
+- Solo IPs operador + redirectors en firewall ingress
+- Cloud-init: hardening, fail2ban, UFW, Docker, logging
+- Outputs: IPs, claves SSH (sensitive), endpoints
+
+---
+
+10. Quick-Start Checklist (Plantilla)
+
+# Quick-Start: <Proyecto> {{engagement_id}}
+
+## Pre-Vuelo (D-1)
+- [ ] `scope/scope.txt` validado y firmado
+- [ ] `scope/rules_of_engagement.md` revisado, firmado
+- [ ] `scope/authorization.pdf` archivado
+- [ ] Infra desplegada: `cd infrastructure/iac/<principal> && terraform apply`
+- [ ] <Componentes> operativos, DNS/SSL configurado
+- [ ] <Herramientas_principales> levantadas, perfiles generados
+- [ ] Lab de testing desplegado (`infrastructure/iac/<lab>/`)
+- [ ] Baseline logs capturados en `baseline/`
+- [ ] Herramientas versionadas en `tools/` (hashes SHA-256)
+- [ ] Listas curadas en `tools/wordlists/`
+- [ ] `.claude/settings.json` MCP keys configuradas
+- [ ] Hooks probados: comando out-of-scope → exit 2
+
+## Durante la Operación
+- [ ] Fase actual en `ENV_PHASE` env var
+- [ ] Técnica actual en `ENV_TECHNIQUE` env var
+- [ ] Target actual en `ENV_TARGET` env var
+- [ ] `/clear` al cambiar de fase
+- [ ] Commit atómico por hallazgo/módulo
+- [ ] `<agente_reporter>` invocado **inmediatamente** tras validar hallazgo
+- [ ] `<agente_opsec>` review diario (EOD)
+- [ ] Evidence hash verificado al ingreso y al cierre de fase
+
+## Post-Engagement
+- [ ] Cleanup verificado: `<agente_opsec>` + checklist
+- [ ] Artefactos removidos de objetivos
+- [ ] Evidence package cifrado (GPG/Age) entregado
+- [ ] Reports: Executive + Technical + Remediation + Presentation
+- [ ] Readout agendado y ejecutado
+- [ ] Lessons learned → `docs/lessons_learned.md`
+- [ ] KB actualizado: detection rules, framework layers
+- [ ] Infra destruida: `terraform destroy` (salvo retención)
+- [ ] Certificado de destrucción firmado
+
+---
+
+11. Runbook Operativo — Secciones Obligatorias
+
+# Runbook Operativo — <Proyecto>
+
+## Contactos de Emergencia
+| Rol | Nombre | Teléfono | Email | Disponibilidad |
+|-----|--------|----------|-------|----------------|
+| Tech Lead | | | | 24/7 |
+| Client POC | | | | Business hours |
+| Legal | | | | 24/7 |
+| Infra Provider | | | | 24/7 |
+
+## Procedimientos de Emergencia
+### <INCIDENTE_1> (ej. Detección/Compromiso)
+1. **NO ENTRAR EN PÁNICO** — Mantener OPSEC
+2. `ENV_PHASE=emergency` `ENV_TECHNIQUE=cleanup`
+3. Ejecutar playbook: `scripts/emergency_cleanup.sh <id>`
+4. <ACCIONES_ESPECIFICAS>
+5. Notificar Tech Lead → decisión: continuar / pausar / abortar
+6. Documentar en `logs/emergency_<timestamp>.md`
+
+### <INCIDENTE_2> (ej. Scope Violation)
+1. Revisar `logs/scope_violations.log`
+2. Determinar: error humano vs. deliberado
+3. <ACCIONES_POR_CASO>
+
+### <INCIDENTE_3> (ej. Pérdida Conectividad)
+1. Verificar <COMPONENTES>
+2. <PLAN_DE_CONTINGENCIA>
+
+## Playbooks por Transición de Fase
+### <Fase_A> → <Fase_B> Handoff
+Entrada: <ARCHIVO_ENTRADA_VALIDADO>
+Salida: <ARCHIVOS_SALIDA>
+Pasos:
+1. <Agente_X>: <ACCION_1>
+2. <Agente_Y>: <ACCION_2>
+3. Tech Lead: firma <PLAN_APROBADO>
+
+## Comunicaciones
+- **Canal dedicado**: `<canal>` — solo equipo + client POC
+- **Comms seguras**: <Signal/Keybase> para coordinación operativa
+- **Daily standup**: <HORA> UTC — fase, bloqueadores, hallazgos críticos
+- **EOD report**: <HORA> UTC — resumen, evidencia, plan día siguiente
+
+## Métricas de Salud (Dashboard)
+- <METRICA_1> (target > <VALOR>)
+- <METRICA_2> (target < <VALOR>)
+- ...
+
+---
+
+12. Matriz de Mejora (Para Comparar vs. Estado Actual)
+
+┌──────────────────┬────────────────────────┬─────────────────────────────────────────────────────────────────────┐
+│     Aspecto      │  Estado Actual/Básico  │                  Estado Objetivo (Esta Estructura)                  │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Scope            │ Hook básico / manual   │ Firewall completo: CIDR, dominios, wildcards, exclusiones,          │
+│ Enforcement      │                        │ rate-limiting, logging violaciones                                  │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ OPSEC            │ Mención genérica       │ Automatizado: defanging output, secret scanning, JWT/base64         │
+│                  │                        │ detection, alerting no-blocking, chain of custody hash              │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Subagentes       │ Roles genéricos /      │ N especializados con prompts completos, schemas de output,          │
+│                  │ monolito               │ herramientas versionadas, framework tagging obligatorio             │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Evidencia        │ Logs simples /         │ Forense-ready: WORM storage, SHA-256 dual verification, metadata    │
+│                  │ archivos sueltos       │ EXIF, chain of custody log inmutable                                │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Infraestructura  │ Docker genérico /      │ IaC completa: Terraform por componente, cloud-init hardening,       │
+│                  │ manual                 │ fail2ban, UFW, redes aisladas                                       │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Metodología      │ Fases listadas sin     │ Framework + referencias con entry/exit criteria, handoffs           │
+│                  │ criterios              │ definidos, playbooks por transición                                 │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Reporting        │ Plantillas básicas /   │ Schema JSON validado, scoring estándar, framework defense, evidence │
+│                  │ Word                   │  refs con hash, remediation tracker, multi-audience                 │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Control/OPSEC    │ Configuración básica   │ Perfiles avanzados, traffic shaping, fallback channels, sleep mask, │
+│                  │                        │  syscall proxy, health dashboard                                    │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Dominio          │ Cobertura básica       │ Técnicas avanzadas automatizadas, attack paths, delegation, trust   │
+│ Específico       │                        │ mapping, tickets, SSP                                               │
+├──────────────────┼────────────────────────┼─────────────────────────────────────────────────────────────────────┤
+│ Cleanup          │ Mención genérica       │ Playbook verificado: emergency cleanup, artifact removal, terraform │
+│                  │                        │  destroy, destruction certificate                                   │
+└──────────────────┴────────────────────────┴─────────────────────────────────────────────────────────────────────┘
+
+---
+
+13. Próximos Pasos Inmediatos (Checklist de Bootstrap)
+
+1. Crear estructura — Copia la estructura de carpetas del §1 a tu workspace
+2. Poblar .claude/ — Crea CLAUDE.md, settings.json, N agentes, 4 hooks
+3. Definir scope.txt — Con stakeholder, firmar ROE, obtener autorización
+4. Desplegar infra — cd infrastructure/iac/<principal> && terraform init && terraform apply
+5. Validar hooks — Prueba validate_scope.py con comandos in/out of scope
+6. Baseline — Captura logs benignos en baseline/
+7. Iniciar Fase 1 — ENV_PHASE=<fase_1> → invoca <agente_1>
+
+---
+
+Cómo Usar Esta Estructura
+
+Cuando quieras aplicar esto a un nuevo dominio (ej. Cloud Security Assessment, Application Security Review, IoT Penetration Test, Purple Team Exercise, Compliance Audit):
+
+1. Reemplaza los placeholders (<...>) con terminology específica del dominio
+2. Ajusta el número y tipos de subagentes según las fases necesarias
+3. Modifica DANGEROUS_PATTERNS en hooks para acciones destructivas del dominio
+4. Adapta schemas/finding.json al framework de scoring del dominio (CVSS, OWASP Risk Rating, DREAD, etc.)
+5. Cambia frameworks de referencia (MITRE ATT&CK → MITRE ATLAS, OWASP Top 10, NIST CSF, etc.)
+6. Especializa infraestructura (teamserver → cloud accounts, redirectors → VPC endpoints, etc.)
+7. Versiona todo en Git con la estructura de ramas por fase
+
+---

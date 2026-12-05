@@ -1,0 +1,148 @@
+import { NextAuthOptions } from 'next-auth';
+import CredentialsProvider from 'next-auth/providers/credentials';
+import GoogleProvider from 'next-auth/providers/google';
+import GitHubProvider from 'next-auth/providers/github';
+import { PrismaAdapter } from '@next-auth/prisma-adapter';
+import { prisma } from '@kbeauty/database';
+import { verifyPassword, hashPassword } from './password';
+import { createAccessToken, verifyAccessToken, createRefreshToken, verifyRefreshToken } from './jwt';
+import { UserRole } from '@prisma/client';
+
+// Extend NextAuth types
+declare module 'next-auth' {
+  interface User {
+    id: string;
+    email: string;
+    name: string;
+    role: UserRole;
+    isActive: boolean;
+    image?: string;
+  }
+
+  interface Session {
+    user: {
+      id: string;
+      email: string;
+      name: string;
+      role: UserRole;
+      isActive: boolean;
+      image?: string;
+    };
+  }
+}
+
+declare module 'next-auth/jwt' {
+  interface JWT {
+    id: string;
+    role: UserRole;
+    isActive: boolean;
+  }
+}
+
+export const authOptions: NextAuthOptions = {
+  adapter: PrismaAdapter(prisma),
+  providers: [
+    CredentialsProvider({
+      name: 'credentials',
+      credentials: {
+        email: { label: 'Email', type: 'email' },
+        password: { label: 'Password', type: 'password' },
+      },
+      async authorize(credentials) {
+        if (!credentials?.email || !credentials?.password) {
+          throw new Error('Email and password are required');
+        }
+
+        const user = await prisma.user.findUnique({
+          where: { email: credentials.email },
+        });
+
+        if (!user || !user.passwordHash) {
+          throw new Error('Invalid credentials');
+        }
+
+        if (!user.isActive) {
+          throw new Error('Account is deactivated');
+        }
+
+        const isValid = await verifyPassword(credentials.password, user.passwordHash);
+        if (!isValid) {
+          throw new Error('Invalid credentials');
+        }
+
+        // Update last login
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { lastLoginAt: new Date() },
+        });
+
+        return {
+          id: user.id,
+          email: user.email,
+          name: `${user.firstName} ${user.lastName}`,
+          role: user.role,
+          isActive: user.isActive,
+        };
+      },
+    }),
+    GoogleProvider({
+      clientId: process.env.GOOGLE_CLIENT_ID!,
+      clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+    }),
+    GitHubProvider({
+      clientId: process.env.GITHUB_CLIENT_ID!,
+      clientSecret: process.env.GITHUB_CLIENT_SECRET!,
+    }),
+  ],
+  callbacks: {
+    async jwt({ token, user, trigger, session }) {
+      if (user) {
+        token.id = user.id;
+        token.role = user.role;
+        token.isActive = user.isActive;
+      }
+      
+      if (trigger === 'update' && session) {
+        token.name = session.user.name;
+      }
+      
+      return token;
+    },
+    async session({ session, token }) {
+      if (token) {
+        session.user.id = token.id;
+        session.user.role = token.role;
+        session.user.isActive = token.isActive;
+      }
+      return session;
+    },
+  },
+  pages: {
+    signIn: '/auth/signin',
+    error: '/auth/error',
+  },
+  session: {
+    strategy: 'jwt',
+    maxAge: 30 * 24 * 60 * 60, // 30 days
+  },
+  secret: process.env.NEXTAUTH_SECRET,
+};
+
+// Password utilities
+export { hashPassword, verifyPassword } from './password';
+
+// JWT utilities
+export {
+  createAccessToken,
+  verifyAccessToken,
+  createRefreshToken,
+  verifyRefreshToken,
+  decodeToken
+} from './jwt';
+export type { TokenPayload } from './jwt';
+
+// Role utilities
+export { hasPermission, hasRole, ROLE_PERMISSIONS } from './roles';
+
+// API key utilities
+export { generateApiKey, hashApiKey, verifyApiKey } from './api-keys';

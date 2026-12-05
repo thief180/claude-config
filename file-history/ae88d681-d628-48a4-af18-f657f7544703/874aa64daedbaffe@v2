@@ -1,0 +1,81 @@
+{
+  "site": "computrabajo",
+  "base_url": "https://ar.computrabajo.com",
+  "country": "ar",
+  "search": {
+    "url_template": "https://ar.computrabajo.com/trabajo-de-{keyword}-en-{location}",
+    "method": "GET",
+    "pagination": {
+      "param": "p",
+      "start": 1,
+      "max_pages": 50
+    },
+    "selectors": {
+      "job_cards": ".box_offer",
+      "job_card_link": "a",
+      "job_card_title": ".box_offer h2, .box_offer .title, .box_offer [class*=\"title\"]",
+      "job_card_company": ".box_offer [class*=\"company\"], .box_offer [class*=\"empresa\"]",
+      "job_card_location": ".box_offer [class*=\"location\"], .box_offer [class*=\"ubication\"]",
+      "job_card_salary": ".box_offer [class*=\"salary\"], .box_offer [class*=\"sueldo\"]"
+    }
+  },
+  "job_detail": {
+    "container": ".box_detail[data-offers-grid-box-detail]",
+    "selectors": {
+      "job_id": "div[data-id]@data-id",
+      "title": ".title_offer[data-offers-grid-detail-title]",
+      "company": ".header_detail a[href*=\"/empleos\"]",
+      "company_logo": ".logo_company img@src",
+      "location": ".header_detail p.fs16.mb5",
+      "description": ".description_offer[data-testid=\"offer-description\"]",
+      "requirements": ".description_offer ul.fs16.disc.mbB li",
+      "contract_type": ".description_offer .icon.i_find + *",
+      "schedule": ".description_offer .icon.i_clock + *",
+      "modality": ".description_offer .icon.i_company + *",
+      "salary": "[class*=\"salary\"]",
+      "posted_date": "[data-testid*=\"date\"], [class*=\"date\"]",
+      "apply_button": "span[data-href-offer-apply]",
+      "apply_url": "span[data-href-offer-apply]@data-href-offer-apply",
+      "already_applied": ".b_primary.big.postulated[offer-detail-applied]"
+    }
+  },
+  "apply_flow": {
+    "type": "external_redirect",
+    "apply_url_pattern": "https://candidato.ar.computrabajo.com/candidate/apply/?oi={job_id}&p=280&idb=1&d=32",
+    "target_domain": "candidato.ar.computrabajo.com",
+    "requires_login": true,
+    "login_url": "https://candidato.ar.computrabajo.com/acceso/",
+    "steps": [
+      "navigate_to_apply_url",
+      "handle_login_if_needed",
+      "fill_application_form",
+      "upload_cv",
+      "submit_application",
+      "capture_confirmation"
+    ]
+  },
+  "auth": {
+    "type": "cookie_based",
+    "cookie_domain": ".computrabajo.com",
+    "required_cookies": ["CTK", "CTS", "CTL"],
+    "login_selectors": {
+      "email": "input[type=\"email\"], input[name=\"email\"]",
+      "password": "input[type=\"password\"]",
+      "submit": "button[type=\"submit\"], input[type=\"submit\"]"
+    }
+  },
+  "rate_limits": {
+    "min_search_interval_sec": 30,
+    "min_detail_interval_sec": 10,
+    "min_apply_interval_sec": 60,
+    "max_searches_per_day": 50,
+    "max_details_per_day": 100,
+    "max_applies_per_day": 10
+  },
+  "anti_bot": {
+    "cloudflare": false,
+    "recaptcha": false,
+    "user_agent_rotation": true,
+    "stealth_mode": true
+  }
+}

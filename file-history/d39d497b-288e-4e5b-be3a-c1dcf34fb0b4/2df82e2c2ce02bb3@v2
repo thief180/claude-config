@@ -1,0 +1,95 @@
+//! WiFi security module: monitor mode, rogue AP detection, PMKID/SAE analysis, client fingerprinting
+
+pub mod monitor;
+pub mod rogue_ap;
+pub mod pmkid_sae;
+pub mod fingerprinting;
+pub mod integration;
+
+use anyhow::Result;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tracing::info;
+
+/// Re-export monitor types
+pub use monitor::{MonitorStatsSnapshot, ChannelStats, InterfaceStats, WifiFrame, RadiotapParsed, ChannelHopEntry, MonitorConfig, MonitorMode, DriverCompatibility, DriverInfo, ChannelInfo, RegulatoryDomain, get_driver_compatibility_matrix};
+/// Re-export rogue AP types
+pub use rogue_ap::{RogueApAlert, RogueApAlertType, RogueApConfig, RogueApDetector};
+/// Re-export PMKID/SAE types
+pub use pmkid_sae::{PmkidSaeAlert, PmkidSaeAlertType, PmkidSaeConfig, PmkidSaeAnalyzer};
+/// Re-export fingerprinting types
+pub use fingerprinting::{FingerprintingAlert, FingerprintingAlertType, FingerprintingConfig, ClientFingerprinter};
+/// Re-export integration types
+pub use integration::{WifiIntegration, WifiIntegrationConfig, IntegrationStats, CompatibilityReport, UnifiedAlert, UnifiedAlertType, AlertSink};
+
+/// Main WiFi module entry point
+pub struct WifiModule {
+    monitor: Arc<RwLock<MonitorMode>>,
+    rogue_ap: Arc<RogueApDetector>,
+    pmkid_sae: Arc<PmkidSaeAnalyzer>,
+    fingerprinter: Arc<ClientFingerprinter>,
+}
+
+impl WifiModule {
+    /// Create a new WiFi module
+    pub async fn new(config: WifiConfig) -> Result<Self> {
+        info!("Initializing WiFi module");
+
+        let monitor = Arc::new(RwLock::new(MonitorMode::new(config.monitor).await?));
+        let rogue_ap = Arc::new(RogueApDetector::new(config.rogue_ap));
+        let pmkid_sae = Arc::new(PmkidSaeAnalyzer::new(config.pmkid_sae));
+        let fingerprinter = Arc::new(ClientFingerprinter::new(config.fingerprinting));
+
+        Ok(Self {
+            monitor,
+            rogue_ap,
+            pmkid_sae,
+            fingerprinter,
+        })
+    }
+
+    /// Start monitor mode on interface
+    pub async fn start_monitor(&self, interface: &str) -> Result<()> {
+        self.monitor.write().await.start(interface).await
+    }
+
+    /// Stop monitor mode
+    pub async fn stop_monitor(&self) -> Result<()> {
+        self.monitor.write().await.stop().await
+    }
+
+    /// Get rogue AP detector
+    pub fn rogue_ap(&self) -> &RogueApDetector {
+        &self.rogue_ap
+    }
+
+    /// Get PMKID/SAE analyzer
+    pub fn pmkid_sae(&self) -> &PmkidSaeAnalyzer {
+        &self.pmkid_sae
+    }
+
+    /// Get client fingerprinter
+    pub fn fingerprinter(&self) -> &ClientFingerprinter {
+        &self.fingerprinter
+    }
+}
+
+/// WiFi module configuration
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WifiConfig {
+    pub monitor: MonitorConfig,
+    pub rogue_ap: RogueApConfig,
+    pub pmkid_sae: PmkidSaeConfig,
+    pub fingerprinting: FingerprintingConfig,
+}
+
+impl Default for WifiConfig {
+    fn default() -> Self {
+        Self {
+            monitor: MonitorConfig::default(),
+            rogue_ap: RogueApConfig::default(),
+            pmkid_sae: PmkidSaeConfig::default(),
+            fingerprinting: FingerprintingConfig::default(),
+        }
+    }
+}

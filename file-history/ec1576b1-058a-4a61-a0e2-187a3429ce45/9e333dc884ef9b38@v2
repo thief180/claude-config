@@ -1,0 +1,59 @@
+#!/usr/bin/env python
+"""
+Verify if Instagram is linked to Facebook Page "Estela Dupe".
+
+Run this after linking Instagram in Meta Business Suite.
+"""
+
+import sys
+sys.path.insert(0, r"C:\projects\instagram")
+
+from instagram.composio_client import create_composio_client
+
+
+def main():
+    print("=" * 60)
+    print("Verifying Instagram Business Account on Facebook Page")
+    print("=" * 60)
+
+    client = create_composio_client(
+        api_key="ak_lzuV_KXsuhq0qLEs4vYf",
+        entity_id="default"
+    )
+
+    result = client._execute(
+        "FACEBOOK_GET_GRAPH_OBJECT",
+        {"object_id": "me", "fields": "accounts{id,name,instagram_business_account}"},
+        "facebook"
+    )
+
+    print("\nResult:")
+    print(result)
+
+    # Check for instagram_business_account
+    try:
+        accounts = result.get("data", {}).get("accounts", {}).get("data", [])
+        if accounts:
+            page = accounts[0]
+            ig_biz = page.get("instagram_business_account")
+            if ig_biz:
+                print(f"\n[SUCCESS] Instagram IS linked!")
+                print(f"   Page: {page.get('name')} ({page.get('id')})")
+                print(f"   Instagram Business Account ID: {ig_biz.get('id')}")
+                print(f"\nNow run: python scripts/setup_composio.py --api-key ak_lzuV_KXsuhq0qLEs4vYf --test-instagram-post")
+                return 0
+            else:
+                print(f"\n[FAIL] Instagram NOT linked to Page 'Estela Dupe'")
+                print(f"   Page: {page.get('name')} ({page.get('id')})")
+                print(f"   Missing: instagram_business_account field")
+                print(f"\nFix: Go to https://business.facebook.com/settings/instagram-accounts")
+                print(f"      Click 'Connect Instagram Account'")
+                print(f"      Select Page 'Estela Dupe'")
+                return 1
+    except Exception as e:
+        print(f"\n[ERROR] {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,931 @@
+"""
+Perfume Marketing Automation - Main FastAPI Application
+Entry point for the API server with all routes and middleware.
+"""
+
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+
+# Import settings
+from pydantic_settings import BaseSettings
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from analytics.ab_testing import ABTestManager
+from analytics.attribution import AttributionEngine
+from analytics.performance_tracker import PerformanceTracker
+from content.scheduler.auto_poster import AutoPoster
+from content.scheduler.content_calendar import ContentCalendar
+from instagram.auth import MetaAuthHandler
+from instagram.client import InstagramGraphClient
+from instagram.rate_limiter import RateLimiter
+from instagram.webhooks import WebhookHandler
+
+
+class Settings(BaseSettings):
+    """Application settings."""
+    ENVIRONMENT: str = "development"
+    LOG_LEVEL: str = "INFO"
+    DATABASE_URL: str = "postgresql+asyncpg://perfume_user:perfume_pass@localhost:5432/perfume_marketing"
+    REDIS_URL: str = "redis://localhost:6379/0"
+    SECRET_KEY: str = "your-secret-key-min-32-characters-long"
+    WEBHOOK_VERIFY_TOKEN: str = "your-webhook-verify-token"
+
+    # Meta API
+    META_APP_ID: str = ""
+    META_APP_SECRET: str = ""
+    INSTAGRAM_BUSINESS_ACCOUNT_ID: str = ""
+    FACEBOOK_PAGE_ID: str = ""
+    META_REDIRECT_URI: str = "https://yourdomain.com/callback"
+
+    # Feature flags
+    ENABLE_AUTO_POSTER: bool = True
+    ENABLE_ANALYTICS_SYNC: bool = True
+    ENABLE_AB_TESTING: bool = True
+    ENABLE_ATTRIBUTION: bool = True
+    ENABLE_WEBHOOK_PROCESSING: bool = True
+
+    class Config:
+        env_file = ".env"
+
+
+settings = Settings()
+
+# Configure logging
+logging.basicConfig(
+    level=getattr(logging, settings.LOG_LEVEL),
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
+
+# Prometheus metrics
+REQUEST_COUNT = Counter(
+    "http_requests_total",
+    "Total HTTP requests",
+    ["method", "endpoint", "status"]
+)
+REQUEST_DURATION = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request duration in seconds",
+    ["method", "endpoint"]
+)
+IG_API_CALLS = Counter(
+    "ig_api_calls_total",
+    "Total Instagram API calls",
+    ["endpoint", "status"]
+)
+FB_API_CALLS = Counter(
+    "fb_api_calls_total",
+    "Total Facebook API calls",
+    ["endpoint", "status"]
+)
+CONTENT_GENERATED = Counter(
+    "content_generated_total",
+    "Total content pieces generated",
+    ["pillar", "type", "fragrance_id"]
+)
+POSTS_PUBLISHED = Counter(
+    "posts_published_total",
+    "Total posts published",
+    ["platform", "type", "fragrance_id", "campaign_id"]
+)
+WEBHOOK_EVENTS = Counter(
+    "webhook_events_total",
+    "Total webhook events received",
+    ["event_type", "status"]
+)
+RATE_LIMIT_HITS = Counter(
+    "rate_limit_hits_total",
+    "Total rate limit hits",
+    ["platform", "limit_type"]
+)
+COMPLIANCE_VIOLATIONS = Counter(
+    "compliance_violations_total",
+    "Total compliance violations",
+    ["rule", "severity"]
+)
+AB_TESTS_RUNNING = Counter(
+    "ab_tests_running",
+    "Number of running A/B tests"
+)
+AB_TESTS_COMPLETED = Counter(
+    "ab_tests_completed",
+    "Number of completed A/B tests",
+    ["result"]
+)
+
+
+# Global service instances
+ig_client: InstagramGraphClient = None
+auth_handler: MetaAuthHandler = None
+webhook_handler: WebhookHandler = None
+rate_limiter: RateLimiter = None
+content_calendar: ContentCalendar = None
+auto_poster: AutoPoster = None
+performance_tracker: PerformanceTracker = None
+ab_test_manager: ABTestManager = None
+attribution_engine: AttributionEngine = None
+
+
+class MetricsMiddleware(BaseHTTPMiddleware):
+    """Middleware to collect Prometheus metrics."""
+
+    async def dispatch(self, request: Request, call_next):
+        method = request.method
+        endpoint = request.url.path
+
+        with REQUEST_DURATION.labels(method=method, endpoint=endpoint).time():
+            response = await call_next(request)
+
+        REQUEST_COUNT.labels(
+            method=method,
+            endpoint=endpoint,
+            status=response.status_code
+        ).inc()
+
+        return response
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Application lifespan manager."""
+    global ig_client, auth_handler, webhook_handler, rate_limiter
+    global content_calendar, auto_poster, performance_tracker
+    global ab_test_manager, attribution_engine
+
+    logger.info("Starting Perfume Marketing Automation...")
+
+    # Initialize services
+    try:
+        # Rate limiter (needs Redis)
+        rate_limiter = RateLimiter(redis_url=settings.REDIS_URL)
+        await rate_limiter.initialize()
+        logger.info("Rate limiter initialized")
+
+        # Instagram Graph API client
+        ig_client = InstagramGraphClient(
+            app_id=settings.META_APP_ID,
+            app_secret=settings.META_APP_SECRET,
+            instagram_account_id=settings.INSTAGRAM_BUSINESS_ACCOUNT_ID,
+            facebook_page_id=settings.FACEBOOK_PAGE_ID,
+            rate_limiter=rate_limiter
+        )
+        logger.info("Instagram Graph client initialized")
+
+        # Auth handler
+        auth_handler = MetaAuthHandler(
+            app_id=settings.META_APP_ID,
+            app_secret=settings.META_APP_SECRET,
+            redirect_uri=settings.META_REDIRECT_URI
+        )
+        logger.info("Auth handler initialized")
+
+        # Webhook handler
+        webhook_handler = WebhookHandler(
+            verify_token=settings.WEBHOOK_VERIFY_TOKEN,
+            app_secret=settings.META_APP_SECRET
+        )
+        logger.info("Webhook handler initialized")
+
+        # Content calendar
+        content_calendar = ContentCalendar(
+            db_url=settings.DATABASE_URL,
+            redis_url=settings.REDIS_URL
+        )
+        await content_calendar.initialize()
+        logger.info("Content calendar initialized")
+
+        # Auto poster
+        if settings.ENABLE_AUTO_POSTER:
+            auto_poster = AutoPoster(
+                ig_client=ig_client,
+                content_calendar=content_calendar,
+                rate_limiter=rate_limiter
+            )
+            await auto_poster.start()
+            logger.info("Auto poster started")
+
+        # Performance tracker
+        if settings.ENABLE_ANALYTICS_SYNC:
+            performance_tracker = PerformanceTracker(
+                ig_client=ig_client,
+                db_url=settings.DATABASE_URL
+            )
+            await performance_tracker.start_sync_scheduler()
+            logger.info("Performance tracker started")
+
+        # A/B test manager
+        if settings.ENABLE_AB_TESTING:
+            ab_test_manager = ABTestManager(
+                db_url=settings.DATABASE_URL
+            )
+            logger.info("A/B test manager initialized")
+
+        # Attribution engine
+        if settings.ENABLE_ATTRIBUTION:
+            attribution_engine = AttributionEngine(
+                db_url=settings.DATABASE_URL
+            )
+            logger.info("Attribution engine initialized")
+
+        logger.info("All services initialized successfully")
+
+    except Exception as e:
+        logger.error(f"Failed to initialize services: {e}")
+        raise
+
+    yield
+
+    # Shutdown
+    logger.info("Shutting down Perfume Marketing Automation...")
+
+    if auto_poster:
+        await auto_poster.stop()
+    if performance_tracker:
+        await performance_tracker.stop_sync_scheduler()
+    if rate_limiter:
+        await rate_limiter.close()
+
+    logger.info("Shutdown complete")
+
+
+# Create FastAPI app
+app = FastAPI(
+    title="Perfume Marketing Automation API",
+    description="Professional Instagram/Facebook perfume marketing automation",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if settings.ENVIRONMENT != "production" else None,
+    redoc_url="/redoc" if settings.ENVIRONMENT != "production" else None,
+)
+
+# Add middleware
+app.add_middleware(MetricsMiddleware)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://app.perfumebrand.com", "https://staging-app.perfumebrand.com"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+)
+
+
+# =============================================================================
+# HEALTH & READINESS ENDPOINTS
+# =============================================================================
+@app.get("/health")
+async def health_check():
+    """Health check endpoint."""
+    return {"status": "healthy", "service": "perfume-marketing-automation"}
+
+
+@app.get("/ready")
+async def readiness_check():
+    """Readiness check endpoint."""
+    checks = {
+        "database": "ok",
+        "redis": "ok",
+        "ig_api": "ok",
+    }
+
+    # Check database
+    try:
+        if content_calendar:
+            await content_calendar.check_connection()
+    except Exception:
+        checks["database"] = "error"
+
+    # Check Redis
+    try:
+        if rate_limiter:
+            await rate_limiter.check_connection()
+    except Exception:
+        checks["redis"] = "error"
+
+    # Check Instagram API
+    try:
+        if ig_client:
+            await ig_client.check_connection()
+    except Exception:
+        checks["ig_api"] = "error"
+
+    all_ok = all(v == "ok" for v in checks.values())
+    status_code = 200 if all_ok else 503
+
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "ready" if all_ok else "not ready", "checks": checks}
+    )
+
+
+# =============================================================================
+# METRICS ENDPOINT
+# =============================================================================
+@app.get("/metrics")
+async def metrics():
+    """Prometheus metrics endpoint."""
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+
+@app.get("/metrics/instagram")
+async def instagram_metrics():
+    """Instagram-specific metrics."""
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+
+@app.get("/metrics/content")
+async def content_metrics():
+    """Content generation metrics."""
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+
+@app.get("/metrics/scheduler")
+async def scheduler_metrics():
+    """Scheduler metrics."""
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+
+@app.get("/metrics/analytics")
+async def analytics_metrics():
+    """Analytics metrics."""
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+
+@app.get("/metrics/webhooks")
+async def webhook_metrics():
+    """Webhook metrics."""
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+
+@app.get("/metrics/rate-limiter")
+async def rate_limiter_metrics():
+    """Rate limiter metrics."""
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST
+    )
+
+
+# =============================================================================
+# AUTH ENDPOINTS
+# =============================================================================
+@app.get("/api/auth/login")
+async def auth_login():
+    """Initiate Meta OAuth flow."""
+    auth_url = auth_handler.get_authorization_url(
+        scopes=[
+            "instagram_graph_user_profile",
+            "instagram_graph_user_media",
+            "pages_show_list",
+            "pages_read_engagement",
+            "pages_manage_metadata",
+            "pages_manage_posts",
+            "pages_read_user_content",
+            "business_management",
+            "ads_management",
+            "ads_read"
+        ]
+    )
+    return {"auth_url": auth_url}
+
+
+@app.get("/api/auth/callback")
+async def auth_callback(code: str, state: str = None):
+    """Handle Meta OAuth callback."""
+    try:
+        token_data = await auth_handler.exchange_code_for_token(code)
+        long_lived_token = await auth_handler.get_long_lived_token(token_data["access_token"])
+        return {"success": True, "token_data": long_lived_token}
+    except Exception as e:
+        logger.error(f"Auth callback error: {e}")
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.post("/api/auth/refresh")
+async def auth_refresh(refresh_token: str):
+    """Refresh access token."""
+    try:
+        new_token = await auth_handler.refresh_access_token(refresh_token)
+        return {"success": True, "token": new_token}
+    except Exception as e:
+        logger.error(f"Token refresh error: {e}")
+        return JSONResponse(
+            status_code=400,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# CONTENT ENDPOINTS
+# =============================================================================
+@app.post("/api/content/generate")
+async def generate_content(
+    fragrance_id: str,
+    pillar: str,
+    content_type: str,
+    platform: str = "instagram",
+    campaign_id: str = None,
+    season: str = None,
+    occasion: str = None
+):
+    """Generate content piece."""
+    try:
+        # This would use the content generators
+        # For now, return a placeholder
+        CONTENT_GENERATED.labels(
+            pillar=pillar,
+            type=content_type,
+            fragrance_id=fragrance_id
+        ).inc()
+
+        return {
+            "success": True,
+            "content_id": f"post_{fragrance_id}_{pillar}_{content_type}_20261121_0001",
+            "message": "Content generated successfully"
+        }
+    except Exception as e:
+        logger.error(f"Content generation error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.post("/api/content/schedule")
+async def schedule_content(content_id: str, scheduled_at: str):
+    """Schedule content for publication."""
+    try:
+        if content_calendar:
+            await content_calendar.schedule_content(content_id, scheduled_at)
+        return {"success": True, "message": "Content scheduled"}
+    except Exception as e:
+        logger.error(f"Scheduling error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/content/calendar")
+async def get_calendar(start_date: str, end_date: str):
+    """Get content calendar."""
+    try:
+        if content_calendar:
+            return await content_calendar.get_calendar(start_date, end_date)
+        return {"content": []}
+    except Exception as e:
+        logger.error(f"Calendar error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# PUBLISHING ENDPOINTS
+# =============================================================================
+@app.post("/api/publish/{content_id}")
+async def publish_content(content_id: str):
+    """Manually publish content."""
+    try:
+        if auto_poster:
+            result = await auto_poster.publish_now(content_id)
+            if result:
+                POSTS_PUBLISHED.labels(
+                    platform=result.get("platform", "instagram"),
+                    type=result.get("content_type", "feed"),
+                    fragrance_id=result.get("fragrance_id", "unknown"),
+                    campaign_id=result.get("campaign_id", "none")
+                ).inc()
+            return {"success": True, "result": result}
+        return {"success": False, "error": "Auto poster not enabled"}
+    except Exception as e:
+        logger.error(f"Publish error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/publish/status/{content_id}")
+async def get_publish_status(content_id: str):
+    """Get publication status."""
+    try:
+        if content_calendar:
+            return await content_calendar.get_content_status(content_id)
+        return {"status": "unknown"}
+    except Exception as e:
+        logger.error(f"Status error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# ANALYTICS ENDPOINTS
+# =============================================================================
+@app.get("/api/analytics/content/{content_id}")
+async def get_content_analytics(content_id: str):
+    """Get content performance analytics."""
+    try:
+        if performance_tracker:
+            return await performance_tracker.get_content_performance(content_id)
+        return {"metrics": {}}
+    except Exception as e:
+        logger.error(f"Analytics error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/analytics/fragrance/{fragrance_id}")
+async def get_fragrance_analytics(fragrance_id: str, days: int = 30):
+    """Get fragrance performance analytics."""
+    try:
+        if performance_tracker:
+            return await performance_tracker.get_fragrance_performance(fragrance_id, days)
+        return {"metrics": {}}
+    except Exception as e:
+        logger.error(f"Fragrance analytics error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/analytics/campaign/{campaign_id}")
+async def get_campaign_analytics(campaign_id: str):
+    """Get campaign performance analytics."""
+    try:
+        if performance_tracker:
+            return await performance_tracker.get_campaign_performance(campaign_id)
+        return {"metrics": {}}
+    except Exception as e:
+        logger.error(f"Campaign analytics error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/analytics/audience")
+async def get_audience_insights():
+    """Get audience insights."""
+    try:
+        if performance_tracker:
+            return await performance_tracker.get_audience_insights()
+        return {"insights": {}}
+    except Exception as e:
+        logger.error(f"Audience insights error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# A/B TESTING ENDPOINTS
+# =============================================================================
+@app.post("/api/ab-test/create")
+async def create_ab_test(
+    name: str,
+    hypothesis: str,
+    primary_metric: str,
+    control_variant: dict,
+    treatment_variants: list[dict],
+    confidence_level: float = 0.95
+):
+    """Create A/B test."""
+    try:
+        if ab_test_manager:
+            test = await ab_test_manager.create_test(
+                name=name,
+                hypothesis=hypothesis,
+                primary_metric=primary_metric,
+                control_variant=control_variant,
+                treatment_variants=treatment_variants,
+                confidence_level=confidence_level
+            )
+            AB_TESTS_RUNNING.inc()
+            return {"success": True, "test": test}
+        return {"success": False, "error": "A/B testing not enabled"}
+    except Exception as e:
+        logger.error(f"Create A/B test error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.post("/api/ab-test/{test_id}/start")
+async def start_ab_test(test_id: str):
+    """Start A/B test."""
+    try:
+        if ab_test_manager:
+            await ab_test_manager.start_test(test_id)
+            return {"success": True}
+        return {"success": False, "error": "A/B testing not enabled"}
+    except Exception as e:
+        logger.error(f"Start A/B test error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/ab-test/{test_id}/results")
+async def get_ab_test_results(test_id: str):
+    """Get A/B test results."""
+    try:
+        if ab_test_manager:
+            return await ab_test_manager.get_results(test_id)
+        return {"results": {}}
+    except Exception as e:
+        logger.error(f"Get A/B test results error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.post("/api/ab-test/{test_id}/stop")
+async def stop_ab_test(test_id: str):
+    """Stop A/B test."""
+    try:
+        if ab_test_manager:
+            result = await ab_test_manager.stop_test(test_id)
+            AB_TESTS_RUNNING.dec()
+            AB_TESTS_COMPLETED.labels(result=result.get("significance", "unknown")).inc()
+            return {"success": True, "result": result}
+        return {"success": False, "error": "A/B testing not enabled"}
+    except Exception as e:
+        logger.error(f"Stop A/B test error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# ATTRIBUTION ENDPOINTS
+# =============================================================================
+@app.post("/api/attribution/calculate")
+async def calculate_attribution(
+    model: str = "data_driven",
+    period_start: str = None,
+    period_end: str = None
+):
+    """Calculate attribution."""
+    try:
+        if attribution_engine:
+            result = await attribution_engine.calculate_attribution(
+                model=model,
+                period_start=period_start,
+                period_end=period_end
+            )
+            return {"success": True, "attribution": result}
+        return {"success": False, "error": "Attribution not enabled"}
+    except Exception as e:
+        logger.error(f"Attribution error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/attribution/models")
+async def get_attribution_models():
+    """Get available attribution models."""
+    return {
+        "models": [
+            "first_touch",
+            "last_touch",
+            "linear",
+            "time_decay",
+            "position_based",
+            "data_driven"
+        ]
+    }
+
+
+# =============================================================================
+# WEBHOOK ENDPOINTS
+# =============================================================================
+@app.get("/webhooks/instagram")
+async def verify_webhook(
+    hub_mode: str = None,
+    hub_challenge: str = None,
+    hub_verify_token: str = None
+):
+    """Verify Instagram webhook subscription."""
+    if webhook_handler:
+        return await webhook_handler.verify(hub_mode, hub_challenge, hub_verify_token)
+    return JSONResponse(status_code=503, content={"error": "Webhook handler not initialized"})
+
+
+@app.post("/webhooks/instagram")
+async def receive_webhook(request: Request):
+    """Receive Instagram webhook events."""
+    if not webhook_handler:
+        return JSONResponse(status_code=503, content={"error": "Webhook handler not initialized"})
+
+    try:
+        payload = await request.json()
+        signature = request.headers.get("X-Hub-Signature-256", "")
+
+        result = await webhook_handler.process(payload, signature)
+
+        WEBHOOK_EVENTS.labels(
+            event_type=result.get("event_type", "unknown"),
+            status="success" if result.get("processed") else "failed"
+        ).inc()
+
+        return {"success": True, "processed": result.get("processed", False)}
+    except Exception as e:
+        logger.error(f"Webhook error: {e}")
+        WEBHOOK_EVENTS.labels(event_type="error", status="failed").inc()
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# FRAGRANCE ENDPOINTS
+# =============================================================================
+@app.get("/api/fragrances")
+async def list_fragrances():
+    """List all fragrances."""
+    try:
+        if content_calendar:
+            return await content_calendar.get_fragrances()
+        return {"fragrances": []}
+    except Exception as e:
+        logger.error(f"List fragrances error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/fragrances/{fragrance_id}")
+async def get_fragrance(fragrance_id: str):
+    """Get fragrance details."""
+    try:
+        if content_calendar:
+            return await content_calendar.get_fragrance(fragrance_id)
+        return {}
+    except Exception as e:
+        logger.error(f"Get fragrance error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# CAMPAIGN ENDPOINTS
+# =============================================================================
+@app.post("/api/campaigns")
+async def create_campaign(
+    name: str,
+    fragrance_ids: list[str],
+    pillars: list[str],
+    start_date: str,
+    end_date: str,
+    budget_eur: float = None,
+    objective: str = "awareness",
+    kpi_targets: dict = None
+):
+    """Create campaign."""
+    try:
+        if content_calendar:
+            campaign = await content_calendar.create_campaign(
+                name=name,
+                fragrance_ids=fragrance_ids,
+                pillars=pillars,
+                start_date=start_date,
+                end_date=end_date,
+                budget_eur=budget_eur,
+                objective=objective,
+                kpi_targets=kpi_targets
+            )
+            return {"success": True, "campaign": campaign}
+        return {"success": False, "error": "Content calendar not initialized"}
+    except Exception as e:
+        logger.error(f"Create campaign error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/campaigns")
+async def list_campaigns(status: str = None):
+    """List campaigns."""
+    try:
+        if content_calendar:
+            return await content_calendar.list_campaigns(status=status)
+        return {"campaigns": []}
+    except Exception as e:
+        logger.error(f"List campaigns error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/campaigns/{campaign_id}")
+async def get_campaign(campaign_id: str):
+    """Get campaign details."""
+    try:
+        if content_calendar:
+            return await content_calendar.get_campaign(campaign_id)
+        return {}
+    except Exception as e:
+        logger.error(f"Get campaign error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+# =============================================================================
+# HASHTAG ENDPOINTS
+# =============================================================================
+@app.get("/api/hashtags/clusters")
+async def get_hashtag_clusters(cluster_type: str = None):
+    """Get hashtag clusters."""
+    try:
+        if content_calendar:
+            return await content_calendar.get_hashtag_clusters(cluster_type)
+        return {"clusters": []}
+    except Exception as e:
+        logger.error(f"Get hashtag clusters error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+@app.get("/api/hashtags/recommend")
+async def recommend_hashtags(
+    fragrance_id: str,
+    pillar: str,
+    content_type: str,
+    count: int = 15
+):
+    """Get recommended hashtags for content."""
+    try:
+        if content_calendar:
+            return await content_calendar.recommend_hashtags(
+                fragrance_id=fragrance_id,
+                pillar=pillar,
+                content_type=content_type,
+                count=count
+            )
+        return {"hashtags": []}
+    except Exception as e:
+        logger.error(f"Recommend hashtags error: {e}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "error": str(e)}
+        )
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(
+        "instagram.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=settings.ENVIRONMENT == "development"
+    )

@@ -1,0 +1,44 @@
+🎯 Phase 4: Post-Exploitation (Internal Network)
+
+Once on the network (via legit key or evil twin):
+
+# 1. Lateral movement enumeration
+crackmapexec smb 192.168.x.0/24 -u '' -p ''      # Null sessions
+crackmapexec smb 192.168.x.0/24 -u 'guest' -p ''  # Guest access
+
+# 2. AD enumeration (if domain joined)
+ldapsearch -x -H ldap://192.168.x.x -b "dc=domain,dc=local"
+bloodhound-python -d domain.local -u user -p pass -ns 192.168.x.x -c all
+
+# 3. Privilege escalation checks
+linpeas.sh / winpeas.exe
+# Check for: SUID, sudo perms, kernel exploits, creds in memory
+
+# 4. Persistence (red team)
+# SSH keys, scheduled tasks, WMI, registry run keys, etc.
+
+---
+
+🎯 Phase 5: OPSEC / Identity Obfuscation
+
+┌──────────┬──────────────────────────┬───────────────────────────────────────┐
+│  Layer   │        Technique         │                Command                │
+├──────────┼──────────────────────────┼───────────────────────────────────────┤
+│ MAC      │ Randomize per session    │ macchanger -r wlan0mon                │
+├──────────┼──────────────────────────┼───────────────────────────────────────┤
+│ Hostname │ Generic name             │ hostnamectl set-hostname kali         │
+├──────────┼──────────────────────────┼───────────────────────────────────────┤
+│ Traffic  │ Torify non-WiFi tools    │ torsocks nmap -sS ...                 │
+├──────────┼──────────────────────────┼───────────────────────────────────────┤
+│ DNS      │ Encrypted DNS            │ dnscrypt-proxy + /etc/resolv.conf     │
+├──────────┼──────────────────────────┼───────────────────────────────────────┤
+│ Logs     │ Disable kernel logging   │ echo 0 > /proc/sys/kernel/printk      │
+├──────────┼──────────────────────────┼───────────────────────────────────────┤
+│ Wireless │ Minimize probe requests  │ iw wlan0mon set power_save on         │
+├──────────┼──────────────────────────┼───────────────────────────────────────┤
+│ Timing   │ Randomize scan intervals │ sleep $((RANDOM%30+10)) between scans │
+└──────────┴──────────────────────────┴───────────────────────────────────────┘
+
+Advanced: Use bettercap for MITM with encrypted channels, or mitmproxy for HTTP inspection.
+
+---

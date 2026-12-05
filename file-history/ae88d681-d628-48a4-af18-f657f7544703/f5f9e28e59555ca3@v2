@@ -1,0 +1,179 @@
+# LinkedIn Job Auto-Applier — Project Summary
+
+## 🎯 Objetivo
+Automatización **ética, trazable y honesta** de búsqueda y aplicación a empleos en LinkedIn basada en tu CV real (CV_LSthioulNov2026.docx), usando Composio para la integración con LinkedIn.
+
+## 🏗️ Arquitectura (Análoga a Plan Red Team)
+
+```
+linkedin-job-applier/
+├── .claude/
+│   ├── agents/           # 11 subagentes especializados
+│   ├── hooks/            # 4 hooks deterministas (guards éticos/técnicos)
+│   ├── settings.json     # Config MCP (Composio, SQLite, GitHub)
+│   └── CLAUDE.md         # Reglas de engagement, ética, estándares
+├── scope/                # Fuente de verdad (criterios, límites, selectores)
+├── cv/                   # CV original + estructurado validado
+├── evidence/             # WORM storage (append-only, SHA-256)
+├── findings/             # SQLite + JSONL para analytics
+├── logs/                 # Operations, OPSEC, scope violations
+├── reports/              # Weekly, monthly, evidence packages
+├── tailored/             # CVs y CLs generados por job
+├── templates/            # Templates CV, CL, findings, recruiter responses
+├── schemas/              # JSON Schemas (cv, job, matching, application)
+├── docs/                 # Architecture, methodology, threat model, runbook
+├── scripts/              # quickstart.py, utilidades, tests
+├── tests/                # Tests para hooks (opsec_write, opsec_output, scope, destructive)
+├── pyproject.toml        # Dependencias Python
+├── .env.example          # Variables de entorno template
+└── .gitignore            # Excluye secrets, evidence raw, tailored, logs
+```
+
+## 🤖 11 Subagentes Especializados
+
+| Agente | Modelo | Fase | Responsabilidad |
+|--------|--------|------|-----------------|
+| `cv-parser` | Sonnet | 0 | Parsear CV → structured JSON validado |
+| `job-scraper` | Sonnet | 1 | Buscar jobs en LinkedIn vía Composio |
+| `job-analyzer` | Opus | 2 | Extraer requirements, tech stack, culture signals |
+| `matching-engine` | Opus | 3 | Score CV↔JD (5 componentes, pesos configurables) |
+| `cv-tailor` | Opus | 4 | Generar 3 versiones CV honestas (technical/impact/hybrid) |
+| `cover-letter-writer` | Sonnet | 4 | CL personalizada: hook, evidence, motivation, CTA |
+| `ats-optimizer` | Sonnet | 4 | Validar ATS compliance (score ≥85) |
+| `application-submitter` | Sonnet | 5 | Easy Apply + external, upload CV/CL, capture evidence |
+| `application-tracker` | Sonnet | 6 | Status polling, status machine, analytics feed |
+| `recruiter-responder` | Opus | 6 | Responder inbound: templates + personalización |
+| `opsec-validator` | Opus | All | Auditoría ética/legal: rate limits, TOS, no false claims |
+
+## 🛡️ 4 Hooks Deterministas (Guards)
+
+| Hook | Trigger | Función |
+|------|---------|---------|
+| `validate_scope.py` | PreToolUse (Bash) | Rate limits, job scope, anti-TOS patterns |
+| `validate_destructive.py` | PreToolUse (Bash) | Bloquea spam, captcha bypass, fake profiles, data exfil |
+| `validate_opsec_write.py` | PreToolUse (Write) | **Cero invención**: diff vs CV estructurado, bloquea skills/claims falsos |
+| `validate_opsec_output.py` | PostToolUse (Bash) | Detecta PII/secrets en output, defanging, alerting |
+| `log_evidence.py` | PostToolUse (Bash) | Cadena de custodia: timestamp, hash, operator, phase |
+
+## 📋 Fases del Pipeline (8 fases + auditoría)
+
+| Fase | Descripción | Output Principal | Criterio de Salida |
+|------|-------------|------------------|-------------------|
+| **0** | CV Ingestion | `cv/structured_cv.json` | Schema válido |
+| **1** | Job Discovery | `recon/jobs_deduped.jsonl` | 0 jobs nuevos en 2h |
+| **2** | JD Analysis | `analysis/jobs_analyzed.jsonl` | 100% jobs analizados |
+| **3** | Matching | `matching/auto_apply_queue.jsonl` | Queue > 0 |
+| **4** | Tailoring | `tailored/cv_<job>_v<N>.pdf` | ATS ≥85 todas versiones |
+| **5** | Application | `applications/applications_log.jsonl` | Confirmación + screenshot |
+| **6** | Tracking & Response | Status updates, recruiter replies | 0 unread > 24h |
+| **7** | Reporting | `reports/weekly/`, `reports/monthly/` | KPIs, insights, actions |
+| **8** | Opsec Audit | `logs/opsec.log`, `reports/opsec/` | 0 critical alerts |
+
+## ⚙️ Configuración Clave (scope/)
+
+| Archivo | Propósito |
+|---------|-----------|
+| `job_criteria.json` | Keywords, locations, seniority, exclusions, salary |
+| `daily_limits.json` | 50 searches/day, 10 applies/day, 30s/60s intervals |
+| `matching_thresholds.json` | auto_apply ≥70, pending 50-69, pesos componentes |
+| `linkedin_selectors.json` | Selectores DOM con fallbacks para Composio/Playwright |
+
+## 🔐 Seguridad y Ética (Inquebrantable)
+
+1. **Honestidad Absoluta**: `validate_opsec_write.py` hace diff semántico vs CV original — **bloquea cualquier skill/claim no real**
+2. **TOS Compliance**: Rate limits estrictos, no spam, no captcha bypass, no fake profiles
+3. **Privacidad**: Secrets en 1Password/Bitwarden, PII terceros mínima, purge 90 días
+4. **Trazabilidad**: Append-only logs + SHA-256 chain (`evidence/chain_of_custody.log`)
+5. **Auditoría**: `opsec-validator` daily + weekly deep audit
+
+## 🚀 Quick Start
+
+```bash
+# 1. Instalar dependencias
+pip install -e ".[all]"
+playwright install chromium
+
+# 2. Configurar credenciales
+cp .env.example .env
+# Editar .env con: COMPOSIO_API_KEY, LI_AT_COOKIE
+
+# 3. Verificar prerequisitos
+python scripts/quickstart.py check
+
+# 4. Ejecutar pipeline completo (fases 0-6)
+python scripts/quickstart.py all
+
+# O fase por fase:
+python scripts/quickstart.py 0  # CV ingest
+python scripts/quickstart.py 1  # Job discovery
+python scripts/quickstart.py 2  # JD analysis
+python scripts/quickstart.py 3  # Matching
+python scripts/quickstart.py 4  # Tailoring
+python scripts/quickstart.py 5  # Application
+python scripts/quickstart.py 6  # Tracking
+```
+
+## 📊 Métricas Objetivo (KPIs)
+
+| Métrica | Target | Frecuencia |
+|---------|--------|------------|
+| Applications/week | 20-50 | Weekly |
+| Response rate (viewed/applied) | >30% | Weekly |
+| Interview rate | >10% | Weekly |
+| Offer rate | >2% | Monthly |
+| Avg match score (auto_apply) | >75 | Weekly |
+| ATS pass rate | 100% | Per application |
+| Opsec critical alerts | 0 | Daily |
+| Rate limit compliance | 100% | Daily |
+
+## 🧪 Tests
+
+```bash
+# Tests de hooks (validan guards éticos/técnicos)
+pytest tests/test_opsec_write.py -v
+pytest tests/test_opsec_output.py -v
+pytest tests/test_validate_scope.py -v
+pytest tests/test_validate_destructive.py -v
+
+# Todos los tests
+pytest tests/ -v
+```
+
+## 📚 Documentación
+
+| Archivo | Descripción |
+|---------|-------------|
+| `docs/architecture.md` | Arquitectura completa, data flow, componentes |
+| `docs/methodology.md` | Metodología por fases, decision gates, KPIs |
+| `docs/threat_model.md` | Threat model STRIDE, mitigaciones, incident response |
+| `docs/runbook.md` | Procedimientos operativos, emergencias, playbooks |
+
+## 🔧 Personalización para tu Perfil
+
+Tu CV (Luciano Sthioull) ya fue parseado. Skills detectadas:
+- **Frontend**: HTML, CSS, JavaScript, Astro, Tailwind, WordPress
+- **Backend**: Python (básico), Node.js, MySQL
+- **DevOps**: Docker, Git, Linux, CI/CD
+- **Other**: Arduino/C++, Automatización WhatsApp API, SEO, Performance
+- **Soft**: Atención cliente, comunicación técnica, venta consultiva, negociación
+- **Idiomas**: Español nativo, Inglés B2
+- **Experiencia**: Crow Advance (2026), Freelance (2025-26), ULagos (2025), Retail (2023-24)
+- **Proyectos**: Agenda WhatsApp legal, Portfolio Astro, Monitor red Arduino
+
+Ajusta `scope/job_criteria.json` según tus preferencias:
+- Keywords must-have/nice-to-have/exclude
+- Locations (Chile, Remote, ciudades específicas)
+- Seniority (entry, associate, mid, junior)
+- Excluded titles (senior, lead, manager, etc.)
+
+## ⚠️ Recordatorios Importantes
+
+- **NUNCA** commitees `.env`, `evidence/raw/`, `tailored/`, `logs/*.log`
+- Revisa `logs/opsec.log` diariamente
+- Ejecuta `python scripts/quickstart.py check` antes de cada sesión
+- Weekly review los lunes, monthly retrospective el 1ro de mes
+- Backup cifrado mensual: `python scripts/full_backup.py --encrypt`
+
+---
+
+*Generado con arquitectura análoga a Plan Maestro Red Team Professional — ética, trazabilidad y calidad sobre cantidad.*

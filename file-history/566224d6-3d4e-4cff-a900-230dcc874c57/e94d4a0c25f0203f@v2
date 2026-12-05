@@ -1,0 +1,367 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { Prisma } from '@prisma/client';
+import { prisma } from '@kbeauty/database';
+import { asyncHandler, HttpError } from '../middleware/error-handler';
+import { requireAuth, requireRole, requirePermission } from '../middleware/auth';
+import { paginationSchema, PaginationParams } from '@kbeauty/utils';
+import { buildProductWhereClause } from '@kbeauty/utils';
+
+export const productRoutes = Router();
+
+// Validation schemas
+const variantSchema = z.object({
+  sku: z.string().min(1),
+  name: z.string().min(1),
+  barcode: z.string().optional(),
+  costPrice: z.number().positive().optional(),
+  retailPrice: z.number().positive().optional(),
+  salePrice: z.number().positive().optional(),
+  weight: z.number().positive().optional(),
+  dimensions: z.object({
+    length: z.number().positive(),
+    width: z.number().positive(),
+    height: z.number().positive(),
+  }).optional(),
+  trackInventory: z.boolean().default(true),
+  minStockLevel: z.number().int().nonnegative().default(10),
+  attributes: z.record(z.unknown()).optional(),
+});
+
+const productCreateSchema = z.object({
+  name: z.string().min(1).max(255),
+  description: z.string().optional(),
+  shortDescription: z.string().max(500).optional(),
+  categoryId: z.string().cuid(),
+  brandId: z.string().cuid().optional(),
+  supplierId: z.string().cuid().optional(),
+  costPrice: z.number().positive(),
+  retailPrice: z.number().positive(),
+  salePrice: z.number().positive().optional(),
+  mapPrice: z.number().positive().optional(),
+  weight: z.number().positive().optional(),
+  dimensions: z.object({
+    length: z.number().positive(),
+    width: z.number().positive(),
+    height: z.number().positive(),
+  }).optional(),
+  trackInventory: z.boolean().default(true),
+  minStockLevel: z.number().int().nonnegative().default(10),
+  maxStockLevel: z.number().int().positive().optional(),
+  metaTitle: z.string().max(60).optional(),
+  metaDescription: z.string().max(160).optional(),
+  metaKeywords: z.string().optional(),
+  variants: z.array(variantSchema).optional(),
+  images: z.array(z.object({
+    url: z.string().url(),
+    altText: z.string().optional(),
+    sortOrder: z.number().int().default(0),
+    isPrimary: z.boolean().default(false),
+  })).optional(),
+});
+
+const productUpdateSchema = productCreateSchema.partial().extend({
+  status: z.enum(['DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED', 'OUT_OF_STOCK', 'DISCONTINUED']).optional(),
+});
+
+// Helper to transform attributes to Prisma Json type
+function transformAttributes(data: any): any {
+  if (data.variants) {
+    return {
+      ...data,
+      variants: data.variants.map((v: any) => ({
+        ...v,
+        attributes: v.attributes as Prisma.InputJsonValue | undefined,
+      })),
+    };
+  }
+  return data;
+}
+
+const productQuerySchema = paginationSchema.extend({
+  search: z.string().optional(),
+  categoryId: z.string().cuid().optional(),
+  brandId: z.string().cuid().optional(),
+  supplierId: z.string().cuid().optional(),
+  status: z.array(z.enum(['DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED', 'OUT_OF_STOCK', 'DISCONTINUED'])).optional(),
+  minPrice: z.number().positive().optional(),
+  maxPrice: z.number().positive().optional(),
+  inStock: z.boolean().optional(),
+  onSale: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
+});
+
+// List products
+productRoutes.get('/', asyncHandler(async (req, res) => {
+  const params = productQuerySchema.parse(req.query);
+  
+  const where = buildProductWhereClause({
+    categoryId: params.categoryId,
+    brandId: params.brandId,
+    supplierId: params.supplierId,
+    status: params.status,
+    minPrice: params.minPrice,
+    maxPrice: params.maxPrice,
+    inStock: params.inStock,
+    onSale: params.onSale,
+    tags: params.tags,
+  }, params.search);
+  
+  const [products, total] = await Promise.all([
+    prisma.product.findMany({
+      where,
+      include: {
+        category: { select: { id: true, name: true, slug: true } },
+        brand: { select: { id: true, name: true, slug: true } },
+        supplier: { select: { id: true, companyName: true } },
+        variants: { where: { isActive: true } },
+        images: { where: { isPrimary: true }, take: 1 },
+        inventory: { select: { quantity: true, reserved: true, available: true } },
+        _count: { select: { orderItems: true } },
+      },
+      orderBy: { [params.sortBy || 'createdAt']: params.sortOrder || 'desc' },
+      skip: (params.page - 1) * params.limit,
+      take: params.limit,
+    }),
+    prisma.product.count({ where }),
+  ]);
+  
+  res.json({
+    products,
+    pagination: {
+      page: params.page,
+      limit: params.limit,
+      total,
+      totalPages: Math.ceil(total / params.limit),
+      hasNext: params.page < Math.ceil(total / params.limit),
+      hasPrev: params.page > 1,
+    },
+  });
+}));
+
+// Get product by ID
+productRoutes.get('/:id', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  
+  const product = await prisma.product.findUnique({
+    where: { id },
+    include: {
+      category: true,
+      brand: true,
+      supplier: true,
+      variants: { where: { isActive: true }, include: { inventory: true } },
+      images: { orderBy: { sortOrder: 'asc' } },
+      inventory: true,
+      supplierProducts: { include: { supplier: true } },
+      channelMappings: { include: { channel: true } },
+    },
+  });
+  
+  if (!product) {
+    throw new HttpError('Product not found', 404, 'PRODUCT_NOT_FOUND');
+  }
+  
+  res.json({ product });
+}));
+
+// Get product by SKU
+productRoutes.get('/sku/:sku', asyncHandler(async (req, res) => {
+  const { sku } = req.params;
+  
+  const product = await prisma.product.findUnique({
+    where: { sku },
+    include: {
+      category: true,
+      brand: true,
+      variants: { where: { isActive: true }, include: { inventory: true } },
+      images: { where: { isPrimary: true }, take: 1 },
+      inventory: true,
+    },
+  });
+  
+  if (!product) {
+    throw new HttpError('Product not found', 404, 'PRODUCT_NOT_FOUND');
+  }
+  
+  res.json({ product });
+}));
+
+// Create product
+productRoutes.post('/', requireAuth, requirePermission('products:write'), asyncHandler(async (req, res) => {
+  const data = transformAttributes(productCreateSchema.parse(req.body));
+  
+  // Generate SKU if not provided
+  const baseSku = data.name
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .substring(0, 8);
+  const sku = `${baseSku}-${Date.now().toString(36).toUpperCase()}`;
+  
+  // Generate slug
+  const { createProductSlug } = require('@kbeauty/utils');
+  const slug = createProductSlug(data.name, sku);
+  
+  const product = await prisma.product.create({
+    data: {
+      sku,
+      slug,
+      name: data.name,
+      description: data.description,
+      shortDescription: data.shortDescription,
+      categoryId: data.categoryId,
+      brandId: data.brandId,
+      supplierId: data.supplierId,
+      costPrice: data.costPrice,
+      retailPrice: data.retailPrice,
+      salePrice: data.salePrice,
+      mapPrice: data.mapPrice,
+      weight: data.weight,
+      length: data.dimensions?.length,
+      width: data.dimensions?.width,
+      height: data.dimensions?.height,
+      trackInventory: data.trackInventory,
+      minStockLevel: data.minStockLevel,
+      maxStockLevel: data.maxStockLevel,
+      metaTitle: data.metaTitle,
+      metaDescription: data.metaDescription,
+      metaKeywords: data.metaKeywords,
+      status: 'DRAFT',
+      variants: data.variants ? {
+        create: data.variants.map(v => ({
+          sku: v.sku,
+          name: v.name,
+          barcode: v.barcode,
+          costPrice: v.costPrice,
+          retailPrice: v.retailPrice,
+          salePrice: v.salePrice,
+          weight: v.weight,
+          length: v.dimensions?.length,
+          width: v.dimensions?.width,
+          height: v.dimensions?.height,
+          trackInventory: v.trackInventory,
+          minStockLevel: v.minStockLevel,
+          attributes: v.attributes,
+        })),
+      } : undefined,
+      images: data.images ? {
+        create: data.images,
+      } : undefined,
+    },
+    include: {
+      variants: true,
+      images: true,
+    },
+  });
+
+  // Create inventory records
+  if (product.trackInventory) {
+    await prisma.inventory.create({
+      data: {
+        productId: product.id,
+        quantity: 0,
+        reserved: 0,
+        available: 0,
+      },
+    });
+
+    if (product.variants) {
+      for (const variant of product.variants) {
+        if (variant.trackInventory) {
+          await prisma.inventory.create({
+            data: {
+              productId: product.id,
+              variantId: variant.id,
+              quantity: 0,
+              reserved: 0,
+              available: 0,
+            },
+          });
+        }
+      }
+    }
+  }
+  
+  res.status(201).json({ product });
+}));
+
+// Update product
+productRoutes.patch('/:id', requireAuth, requirePermission('products:write'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const data = transformAttributes(productUpdateSchema.parse(req.body));
+  
+  const product = await prisma.product.findUnique({ where: { id } });
+  if (!product) {
+    throw new HttpError('Product not found', 404, 'PRODUCT_NOT_FOUND');
+  }
+  
+  // Update slug if name changed
+  let slug = product.slug;
+  if (data.name && data.name !== product.name) {
+    const { createProductSlug } = require('@kbeauty/utils');
+    slug = createProductSlug(data.name, product.sku);
+  }
+  
+  const updated = await prisma.product.update({
+    where: { id },
+    data: {
+      ...data,
+      slug,
+      length: data.dimensions?.length,
+      width: data.dimensions?.width,
+      height: data.dimensions?.height,
+    },
+    include: {
+      variants: true,
+      images: true,
+    },
+  });
+  
+  res.json({ product: updated });
+}));
+
+// Update product status
+productRoutes.patch('/:id/status', requireAuth, requirePermission('products:write'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { status } = z.object({
+    status: z.enum(['DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED', 'OUT_OF_STOCK', 'DISCONTINUED']),
+  }).parse(req.body);
+  
+  const product = await prisma.product.findUnique({ where: { id } });
+  if (!product) {
+    throw new HttpError('Product not found', 404, 'PRODUCT_NOT_FOUND');
+  }
+  
+  const updated = await prisma.product.update({
+    where: { id },
+    data: { status },
+  });
+  
+  res.json({ product: updated });
+}));
+
+// Delete product
+productRoutes.delete('/:id', requireAuth, requirePermission('products:delete'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  
+  const product = await prisma.product.findUnique({ where: { id } });
+  if (!product) {
+    throw new HttpError('Product not found', 404, 'PRODUCT_NOT_FOUND');
+  }
+  
+  await prisma.product.delete({ where: { id } });
+  
+  res.json({ message: 'Product deleted successfully' });
+}));
+
+// Bulk import products
+productRoutes.post('/bulk-import', requireAuth, requirePermission('products:write'), asyncHandler(async (req, res) => {
+  // This would handle CSV/JSON bulk import
+  // Implementation would parse file, validate, and create products
+  res.json({ message: 'Bulk import endpoint - implementation needed' });
+}));
+
+// Bulk export products
+productRoutes.get('/bulk-export', requireAuth, requirePermission('products:read'), asyncHandler(async (req, res) => {
+  // This would generate CSV/JSON export
+  res.json({ message: 'Bulk export endpoint - implementation needed' });
+}));

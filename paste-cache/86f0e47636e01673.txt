@@ -1,0 +1,37 @@
+zsh: corrupt history file /home/thief180/.zsh_history
+┌──(thief180㉿kali)-[~]
+└─$ sudo aireplay-ng --deauth 0 -a 9A:5C:98:27:19:DC -c FF:FF:FF:FF:FF:FF -i 0 wlan0
+[sudo] contraseña para thief180: 
+ioctl(SIOCSIWMODE) failed: Device or resource busy
+Interface 0: 
+ioctl(SIOCGIFINDEX) failed: No such device
+                                                                                                                                                                                                                                           
+┌──(thief180㉿kali)-[~]
+└─$ iw dev
+phy#0
+        Interface wlan0
+                ifindex 3
+                wdev 0x1
+                addr 24:ec:99:b9:aa:58
+                type monitor
+                channel 1 (2412 MHz), width: 20 MHz (no HT), center1: 2412 MHz
+                txpower 30.00 dBm
+                multicast TXQ:
+                        qsz-byt qsz-pkt flows   drops   marks   overlmt hashcol tx-bytes        tx-packets
+                        0       0       0       0       0       0       0       0               0
+                                                                                                                                                                                                                                           
+┌──(thief180㉿kali)-[~]
+└─$ 
+
+
+
+
+
+
+
+
+
+
+
+
+

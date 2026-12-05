@@ -1,0 +1,486 @@
+"""
+ATS Optimizer - validates CV against ATS (Applicant Tracking System) requirements.
+"""
+import re
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ATSResult:
+    """ATS validation result."""
+    score: float
+    passed: bool
+    checks: dict = field(default_factory=dict)
+    issues: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    recommendations: list[str] = field(default_factory=list)
+
+
+class ATSOptimizer:
+    """Validate and optimize CV for ATS compatibility."""
+
+    # ATS-friendly section headers (standard names)
+    STANDARD_HEADERS = {
+        'experience': ['experience', 'work experience', 'professional experience', 'employment history', 'work history'],
+        'education': ['education', 'academic background', 'academic qualifications'],
+        'skills': ['skills', 'technical skills', 'core competencies', 'technologies', 'tech stack'],
+        'summary': ['summary', 'professional summary', 'profile', 'objective', 'career objective'],
+        'projects': ['projects', 'key projects', 'selected projects', 'personal projects'],
+        'certifications': ['certifications', 'certificates', 'licenses', 'credentials'],
+        'languages': ['languages', 'language skills']
+    }
+
+    # Problematic elements for ATS
+    ATS_ISSUES = {
+        'graphics': ['images', 'charts', 'graphs', 'logos', 'icons'],
+        'columns': ['multi-column', 'two-column', 'sidebar'],
+        'tables': ['tables', 'tabular'],
+        'text_boxes': ['text boxes', 'floating text'],
+        'headers_footers': ['headers', 'footers', 'page numbers'],
+        'special_chars': ['special characters', 'unicode symbols', 'emoji'],
+        'fonts': ['custom fonts', 'non-standard fonts'],
+        'pdf_security': ['password protected', 'encrypted', 'restricted']
+    }
+
+    def __init__(self):
+        self.keyword_weights = self._load_keyword_weights()
+
+    def _load_keyword_weights(self) -> dict:
+        """Load keyword importance weights."""
+        return {
+            'hard_skills': 1.5,
+            'soft_skills': 1.0,
+            'action_verbs': 1.2,
+            'metrics': 1.3,
+            'certifications': 1.1
+        }
+
+    def validate(self, cv_path_or_content, job=None) -> ATSResult:
+        """Validate CV against ATS requirements. Accepts file path or TailoredCV object."""
+        issues = []
+        warnings = []
+        recommendations = []
+        checks = {}
+
+        # Read CV content - handle TailoredCV object or file path
+        if hasattr(cv_path_or_content, 'content'):
+            # TailoredCV object
+            content = cv_path_or_content.content
+            cv_path = cv_path_or_content.pdf_path if cv_path_or_content.pdf_path else ""
+        elif isinstance(cv_path_or_content, str):
+            cv_path = cv_path_or_content
+            if cv_path.endswith('.pdf'):
+                content = self._extract_pdf_text(cv_path)
+            elif cv_path.endswith('.docx'):
+                content = self._extract_docx_text(cv_path)
+            elif cv_path.endswith('.md') or cv_path.endswith('.txt'):
+                content = Path(cv_path).read_text(encoding='utf-8')
+            else:
+                content = ""
+        else:
+            content = ""
+            cv_path = ""
+
+        content_lower = content.lower()
+
+        # Run all checks
+        checks['file_format'] = self._check_file_format(cv_path_or_content)
+        checks['sections'] = self._check_sections(content)
+        checks['keywords'] = self._check_keywords(content, job)
+        checks['formatting'] = self._check_formatting(content)
+        checks['contact_info'] = self._check_contact_info(content)
+        checks['dates'] = self._check_dates(content)
+        checks['bullet_points'] = self._check_bullet_points(content)
+        checks['length'] = self._check_length(content)
+        checks['readability'] = self._check_readability(content)
+
+        # Collect issues and warnings
+        for check_name, result in checks.items():
+            if not result.get('passed', True):
+                if result.get('severity') == 'error':
+                    issues.append(result['message'])
+                else:
+                    warnings.append(result['message'])
+
+            if 'recommendation' in result:
+                recommendations.append(result['recommendation'])
+
+        # Calculate score
+        score = self._calculate_score(checks, job)
+
+        return ATSResult(
+            score=score,
+            passed=score >= 85 and len(issues) == 0,
+            checks=checks,
+            issues=issues,
+            warnings=warnings,
+            recommendations=recommendations[:10]  # Top 10
+        )
+
+    def _extract_pdf_text(self, path: str) -> str:
+        """Extract text from PDF."""
+        try:
+            import pdfplumber
+            text = ""
+            with pdfplumber.open(path) as pdf:
+                for page in pdf.pages:
+                    page_text = page.extract_text()
+                    if page_text:
+                        text += page_text + "\n"
+            return text
+        except:
+            try:
+                import PyPDF2
+                text = ""
+                with open(path, 'rb') as f:
+                    reader = PyPDF2.PdfReader(f)
+                    for page in reader.pages:
+                        text += page.extract_text() + "\n"
+                return text
+            except:
+                return ""
+
+    def _extract_docx_text(self, path: str) -> str:
+        """Extract text from DOCX."""
+        try:
+            import docx
+            doc = docx.Document(path)
+            text = ""
+            for para in doc.paragraphs:
+                text += para.text + "\n"
+            return text
+        except:
+            return ""
+
+    def _check_file_format(self, cv_path_or_content) -> dict:
+        """Check if file format is ATS-friendly. Accepts file path or TailoredCV object."""
+        if hasattr(cv_path_or_content, 'pdf_path') and cv_path_or_content.pdf_path:
+            cv_path = cv_path_or_content.pdf_path
+        elif isinstance(cv_path_or_content, str):
+            cv_path = cv_path_or_content
+        else:
+            cv_path = ""
+
+        ext = Path(cv_path).suffix.lower() if cv_path else ".md"
+        ats_friendly = ['.pdf', '.docx', '.doc', '.txt', '.md']
+
+        if ext in ats_friendly:
+            return {'passed': True, 'message': f'Format {ext} is ATS-compatible'}
+        else:
+            return {'passed': False, 'severity': 'error', 'message': f'Format {ext} may not be ATS-readable', 'recommendation': 'Convert to PDF or DOCX'}
+
+    def _check_sections(self, content: str) -> dict:
+        """Check for standard section headers."""
+        content_lower = content.lower()
+        found_sections = {}
+        missing_standard = []
+
+        for standard, variants in self.STANDARD_HEADERS.items():
+            found = False
+            for variant in variants:
+                # Look for header pattern (line with just the header or header followed by newline)
+                patterns = [
+                    rf'^{re.escape(variant)}[:\s]*$',
+                    rf'^{re.escape(variant.upper())}[:\s]*$',
+                    rf'\n{re.escape(variant)}[:\s]*\n'
+                ]
+                for pattern in patterns:
+                    if re.search(pattern, content_lower, re.MULTILINE):
+                        found = True
+                        found_sections[standard] = variant
+                        break
+                if found:
+                    break
+
+            if not found and standard in ['experience', 'education', 'skills']:
+                missing_standard.append(standard)
+
+        if missing_standard:
+            return {
+                'passed': False,
+                'severity': 'error',
+                'message': f'Missing standard sections: {", ".join(missing_standard)}',
+                'recommendation': f'Add clear section headers for: {", ".join(missing_standard)}'
+            }
+
+        return {'passed': True, 'message': f'Found {len(found_sections)} standard sections', 'sections': found_sections}
+
+    def _check_keywords(self, content: str, job) -> dict:
+        """Check keyword density and relevance."""
+        content_lower = content.lower()
+
+        if not job:
+            return {'passed': True, 'message': 'No job provided for keyword matching'}
+
+        # Extract job keywords - handle both Job and AnalyzedJob objects
+        job_obj = job.job if hasattr(job, 'job') else job
+        job_text = f"{job_obj.title} {job_obj.description} {' '.join(job_obj.requirements)}".lower()
+        job_words = set(re.findall(r'\b\w{3,}\b', job_text))
+
+        # Remove common stop words
+        stop_words = {'the', 'and', 'for', 'are', 'with', 'you', 'your', 'our', 'will', 'this', 'that', 'have', 'has', 'had', 'was', 'were', 'been', 'from', 'they', 'their', 'what', 'when', 'where', 'who', 'which', 'there', 'here', 'then', 'than', 'also', 'into', 'over', 'under', 'after', 'before', 'during', 'while', 'since', 'until', 'through', 'between', 'among', 'within', 'without', 'against', 'toward', 'across', 'behind', 'beyond', 'about', 'above', 'below', 'beneath', 'beside', 'around', 'outside', 'inside', 'throughout', 'underneath', 'amid', 'amidst', 'versus', 'via', 'per', 'plus', 'minus', 'times', 'divided', 'equals', 'less', 'more', 'most', 'least', 'few', 'many', 'much', 'some', 'any', 'all', 'each', 'every', 'either', 'neither', 'both', 'such', 'own', 'same', 'other', 'another', 'different', 'various', 'several', 'certain', 'specific', 'particular', 'general', 'common', 'usual', 'normal', 'standard', 'typical', 'regular', 'normal', 'average', 'mean', 'median', 'mode', 'range', 'variance', 'deviation', 'correlation', 'regression', 'analysis', 'synthesis', 'evaluation', 'assessment', 'measurement', 'calculation', 'computation', 'estimation', 'approximation', 'prediction', 'forecast', 'projection', 'trend', 'pattern', 'anomaly', 'outlier', 'cluster', 'group', 'segment', 'category', 'class', 'type', 'kind', 'form', 'shape', 'structure', 'organization', 'arrangement', 'configuration', 'composition', 'constitution', 'construction', 'formation', 'development', 'evolution', 'growth', 'expansion', 'increase', 'decrease', 'reduction', 'improvement', 'enhancement', 'optimization', 'maximization', 'minimization', 'efficiency', 'effectiveness', 'productivity', 'performance', 'quality', 'reliability', 'availability', 'scalability', 'maintainability', 'usability', 'accessibility', 'security', 'privacy', 'compliance', 'governance', 'risk', 'management', 'control', 'monitoring', 'auditing', 'reporting', 'documentation', 'communication', 'collaboration', 'coordination', 'leadership', 'supervision', 'mentoring', 'coaching', 'training', 'development', 'learning', 'education', 'knowledge', 'skill', 'ability', 'competency', 'expertise', 'proficiency', 'mastery', 'experience', 'background', 'history', 'track record', 'achievement', 'accomplishment', 'success', 'result', 'outcome', 'impact', 'value', 'benefit', 'advantage', 'contribution', 'deliverable', 'milestone', 'deadline', 'timeline', 'schedule', 'budget', 'resource', 'capacity', 'capability', 'potential', 'opportunity', 'challenge', 'problem', 'issue', 'risk', 'threat', 'vulnerability', 'weakness', 'strength', 'gap', 'need', 'requirement', 'specification', 'criteria', 'standard', 'benchmark', 'target', 'goal', 'objective', 'aim', 'purpose', 'mission', 'vision', 'strategy', 'plan', 'roadmap', 'initiative', 'project', 'program', 'portfolio', 'workstream', 'workflow', 'process', 'procedure', 'method', 'technique', 'approach', 'framework', 'model', 'architecture', 'design', 'implementation', 'deployment', 'release', 'delivery', 'operation', 'maintenance', 'support', 'monitoring', 'optimization', 'improvement', 'innovation', 'transformation', 'change', 'adaptation', 'evolution', 'growth', 'development', 'expansion', 'scaling', 'automation', 'integration', 'migration', 'modernization', 'refactoring', 'redesign', 'rearchitecture', 'replatforming', 'containerization', 'orchestration', 'virtualization', 'cloud', 'hybrid', 'multi-cloud', 'edge', 'iot', 'ai', 'ml', 'dl', 'nlp', 'cv', 'rl', 'gan', 'transformer', 'bert', 'gpt', 'llm', 'rag', 'fine-tuning', 'prompt engineering', 'vector database', 'embedding', 'semantic search', 'knowledge graph', 'ontology', 'taxonomy', 'metadata', 'data lake', 'data warehouse', 'etl', 'elt', 'pipeline', 'streaming', 'batch', 'real-time', 'near-real-time', 'event-driven', 'message queue', 'pub/sub', 'kafka', 'rabbitmq', 'redis', 'memcached', 'postgresql', 'mysql', 'mongodb', 'cassandra', 'dynamodb', 'elasticsearch', 'solr', 'splunk', 'datadog', 'new relic', 'prometheus', 'grafana', 'jaeger', 'zipkin', 'opentelemetry', 'logging', 'tracing', 'metrics', 'alerting', 'dashboards', 'visualization', 'reporting', 'analytics', 'bi', 'business intelligence', 'data science', 'machine learning', 'deep learning', 'statistics', 'probability', 'hypothesis testing', 'a/b testing', 'experimentation', 'feature flag', 'canary release', 'blue-green deployment', 'rolling update', 'kubernetes', 'docker', 'helm', 'istio', 'linkerd', 'consul', 'vault', 'terraform', 'ansible', 'packer', 'vagrant', 'jenkins', 'gitlab ci', 'github actions', 'circleci', 'travis ci', 'azure devops', 'aws codepipeline', 'gcp cloud build', 'argo cd', 'flux', 'helmfile', 'kustomize', 'kubeval', 'kubeconform', 'polaris', 'gatekeeper', 'opa', 'kyverno', 'falco', 'aquasec', 'sysdig', 'twistlock', 'prisma cloud', 'snyk', 'dependabot', 'renovate', 'github dependabot', 'gitlab dependabot', 'semantic versioning', 'conventional commits', 'changelog', 'release notes', 'documentation', 'readme', 'contributing', 'code of conduct', 'license', 'security policy', 'vulnerability disclosure', 'bug bounty', 'penetration testing', 'security audit', 'compliance audit', 'soc 2', 'iso 27001', 'gdpr', 'ccpa', 'hipaa', 'pci dss', 'fedramp', 'stateramp', 'csa star', 'nist', 'csf', 'rmf', 'crm', 'erp', 'hris', 'ats', 'lms', 'cms', 'dxp', 'pim', 'dam', 'mdm', 'cdp', 'dmp', 'esp', 'mta', 'sms', 'push', 'email', 'whatsapp', 'telegram', 'signal', 'slack', 'teams', 'discord', 'zoom', 'meet', 'webex', 'gotomeeting', 'bluejeans', 'jitsi', 'matrix', 'element', 'rocket.chat', 'mattermost', 'zulip', 'irc', 'xmpp', 'mqtt', 'coap', 'http', 'https', 'websocket', 'grpc', 'graphql', 'rest', 'soap', 'rpc', 'api', 'sdk', 'cli', 'gui', 'tui', 'web', 'mobile', 'desktop', 'cross-platform', 'native', 'hybrid', 'pwa', 'spa', 'mvc', 'mvvm', 'flux', 'redux', 'mobx', 'recoil', 'zustand', 'jotai', 'valtio', 'xstate', 'robotics', 'automation', 'rpa', 'cobot', 'industrial iot', 'industry 4.0', 'digital twin', 'simulation', 'modeling', 'cad', 'cam', 'cae', 'plm', 'erp', 'mes', 'scada', 'hmi', 'plc', 'dcs', 'rtu', 'modbus', 'profinet', 'ethernet/ip', 'devicenet', 'canopen', 'cc-link', 'aser', 'harp', 'opc ua', 'mqtt', 'coap', 'http', 'https', 'websocket', 'grpc', 'graphql', 'rest', 'soap', 'rpc', 'api', 'sdk', 'cli', 'gui', 'tui', 'web', 'mobile', 'desktop', 'cross-platform', 'native', 'hybrid', 'pwa', 'spa', 'mvc', 'mvvm', 'flux', 'redux', 'mobx', 'recoil', 'zustand', 'jotai', 'valtio', 'xstate'}
+
+        job_keywords = job_words - stop_words
+
+        # Count matches
+        matched = 0
+        for kw in job_keywords:
+            if kw in content_lower:
+                matched += 1
+
+        total_keywords = len(job_keywords)
+        density = (matched / total_keywords * 100) if total_keywords > 0 else 100
+
+        if density < 50:
+            return {
+                'passed': False,
+                'severity': 'warning',
+                'message': f'Low keyword match: {density:.0f}% ({matched}/{total_keywords} keywords found)',
+                'recommendation': 'Include more relevant keywords from the job description'
+            }
+        elif density < 70:
+            return {
+                'passed': True,
+                'severity': 'warning',
+                'message': f'Moderate keyword match: {density:.0f}% ({matched}/{total_keywords} keywords found)',
+                'recommendation': 'Consider adding more job-specific keywords'
+            }
+
+        return {'passed': True, 'message': f'Good keyword match: {density:.0f}% ({matched}/{total_keywords} keywords found)'}
+
+    def _check_formatting(self, content: str) -> dict:
+        """Check for ATS-problematic formatting."""
+        issues = []
+
+        # Check for columns (indicated by consistent spacing patterns)
+        lines = content.split('\n')
+        col_pattern = 0
+        for line in lines:
+            if len(line) > 100 and '  ' in line:  # Multiple spaces might indicate columns
+                col_pattern += 1
+
+        if col_pattern > len(lines) * 0.3:
+            issues.append('Possible multi-column layout detected')
+
+        # Check for special characters that might not parse
+        special_chars = len(re.findall(r'[^\x00-\x7F]', content))
+        if special_chars > 50:
+            issues.append(f'High count of non-ASCII characters ({special_chars})')
+
+        # Check for tables (tabs or consistent pipe separators)
+        table_indicators = content.count('|') + content.count('\t')
+        if table_indicators > 20:
+            issues.append('Possible table structures detected')
+
+        if issues:
+            return {
+                'passed': False,
+                'severity': 'warning',
+                'message': '; '.join(issues),
+                'recommendation': 'Use simple single-column layout with standard formatting'
+            }
+
+        return {'passed': True, 'message': 'Formatting appears ATS-friendly'}
+
+    def _check_contact_info(self, content: str) -> dict:
+        """Check for required contact information."""
+        content_lower = content.lower()
+        missing = []
+
+        # Email
+        if not re.search(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', content):
+            missing.append('email')
+
+        # Phone
+        if not re.search(r'[\+]?[(]?[0-9]{1,3}[)]?[-\s\.]?[(]?[0-9]{1,3}[)]?[-\s\.]?[0-9]{4,6}', content):
+            missing.append('phone')
+
+        # LinkedIn (optional but recommended)
+        linkedin = bool(re.search(r'linkedin\.com/in/[\w-]+', content, re.IGNORECASE))
+
+        if missing:
+            return {
+                'passed': False,
+                'severity': 'error',
+                'message': f'Missing contact info: {", ".join(missing)}',
+                'recommendation': f'Add {" and ".join(missing)} at the top of your CV'
+            }
+
+        msg = 'All required contact info present'
+        if not linkedin:
+            msg += ' (LinkedIn recommended)'
+
+        return {'passed': True, 'message': msg}
+
+    def _check_dates(self, content: str) -> dict:
+        """Check for proper date formatting in experience."""
+        # Look for date patterns
+        date_patterns = [
+            r'\d{1,2}/\d{4}',
+            r'\d{4}\s*[-–]\s*\d{4}',
+            r'\d{4}\s*[-–]\s*(?:present|actualidad|current)',
+            r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}',
+        ]
+
+        date_count = 0
+        for pattern in date_patterns:
+            date_count += len(re.findall(pattern, content, re.IGNORECASE))
+
+        # Should have dates for each job
+        exp_keywords = ['experience', 'employment', 'work history']
+        has_experience_section = any(kw in content.lower() for kw in exp_keywords)
+
+        if has_experience_section and date_count < 2:
+            return {
+                'passed': False,
+                'severity': 'warning',
+                'message': 'Experience section may lack proper date formatting',
+                'recommendation': 'Use consistent date format (MM/YYYY or Month YYYY) for all positions'
+            }
+
+        return {'passed': True, 'message': f'Found {date_count} date entries'}
+
+    def _check_bullet_points(self, content: str) -> dict:
+        """Check for proper bullet point usage."""
+        bullet_chars = ['•', '●', '■', '□', '▪', '▫', '-', '*', '–', '—']
+        bullet_count = sum(content.count(c) for c in bullet_chars)
+
+        # Also check for dash/asterisk at line start
+        lines = content.split('\n')
+        list_items = sum(1 for line in lines if re.match(r'^[\s]*[-*•]\s+', line))
+
+        total_bullets = bullet_count + list_items
+
+        if total_bullets < 5:
+            return {
+                'passed': False,
+                'severity': 'warning',
+                'message': f'Few bullet points found ({total_bullets})',
+                'recommendation': 'Use bullet points to describe achievements and responsibilities'
+            }
+
+        return {'passed': True, 'message': f'Good use of bullet points ({total_bullets} found)'}
+
+    def _check_length(self, content: str) -> dict:
+        """Check CV length."""
+        word_count = len(content.split())
+        page_estimate = word_count / 350  # Rough estimate
+
+        if word_count < 200:
+            return {
+                'passed': False,
+                'severity': 'warning',
+                'message': f'CV may be too short ({word_count} words, ~{page_estimate:.1f} pages)',
+                'recommendation': 'Expand on experience and achievements'
+            }
+        elif word_count > 1000:
+            return {
+                'passed': False,
+                'severity': 'warning',
+                'message': f'CV may be too long ({word_count} words, ~{page_estimate:.1f} pages)',
+                'recommendation': 'Condense to 1-2 pages maximum'
+            }
+
+        return {'passed': True, 'message': f'Appropriate length ({word_count} words, ~{page_estimate:.1f} pages)'}
+
+    def _check_readability(self, content: str) -> dict:
+        """Basic readability check."""
+        sentences = re.split(r'[.!?]+', content)
+        sentences = [s.strip() for s in sentences if len(s.strip()) > 10]
+
+        if not sentences:
+            return {'passed': False, 'severity': 'error', 'message': 'No readable sentences found'}
+
+        avg_sentence_length = sum(len(s.split()) for s in sentences) / len(sentences)
+
+        if avg_sentence_length > 30:
+            return {
+                'passed': False,
+                'severity': 'warning',
+                'message': f'Long average sentence length ({avg_sentence_length:.1f} words)',
+                'recommendation': 'Use shorter, clearer sentences for better ATS parsing'
+            }
+
+        return {'passed': True, 'message': f'Good readability (avg {avg_sentence_length:.1f} words/sentence)'}
+
+    def _calculate_score(self, checks: dict, job) -> float:
+        """Calculate overall ATS score."""
+        weights = {
+            'file_format': 10,
+            'sections': 20,
+            'keywords': 25,
+            'formatting': 15,
+            'contact_info': 10,
+            'dates': 5,
+            'bullet_points': 5,
+            'length': 5,
+            'readability': 5
+        }
+
+        total_weight = sum(weights.values())
+        earned = 0
+
+        for check_name, weight in weights.items():
+            result = checks.get(check_name, {})
+            if result.get('passed', False):
+                earned += weight
+            elif result.get('severity') == 'warning':
+                earned += weight * 0.5  # Partial credit for warnings
+
+        return round((earned / total_weight) * 100, 1)
+
+    def optimize(self, cv_path: str, job=None, output_path: str = None) -> ATSResult:
+        """Validate and provide optimization recommendations."""
+        result = self.validate(cv_path, job)
+
+        if output_path and result.recommendations:
+            # Generate optimized version
+            self._generate_optimized_cv(cv_path, result.recommendations, output_path)
+
+        return result
+
+    def _generate_optimized_cv(self, cv_path: str, recommendations: list[str], output_path: str):
+        """Generate an ATS-optimized version of the CV."""
+        content = ""
+        if cv_path.endswith('.pdf'):
+            content = self._extract_pdf_text(cv_path)
+        elif cv_path.endswith('.docx'):
+            content = self._extract_docx_text(cv_path)
+        else:
+            content = Path(cv_path).read_text(encoding='utf-8')
+
+        # Add recommendations as comments
+        optimized = content + "\n\n<!-- ATS Optimization Recommendations -->\n"
+        for i, rec in enumerate(recommendations, 1):
+            optimized += f"<!-- {i}. {rec} -->\n"
+
+        if output_path.endswith('.md'):
+            Path(output_path).write_text(optimized, encoding='utf-8')
+        else:
+            Path(output_path.replace('.pdf', '.md')).write_text(optimized, encoding='utf-8')
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1:
+        cv_path = sys.argv[1]
+        job_path = sys.argv[2] if len(sys.argv) > 2 else None
+
+        optimizer = ATSOptimizer()
+
+        job = None
+        if job_path:
+            import json
+            with open(job_path) as f:
+                job_data = json.load(f)
+            from core.models import Job
+            job = Job.from_dict(job_data)
+
+        result = optimizer.validate(cv_path, job)
+        print(f"ATS Score: {result.score}%")
+        print(f"Passed: {result.passed}")
+        print(f"Issues: {result.issues}")
+        print(f"Warnings: {result.warnings}")
+        print(f"Recommendations: {result.recommendations}")

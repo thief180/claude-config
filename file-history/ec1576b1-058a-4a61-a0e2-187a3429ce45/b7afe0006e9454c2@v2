@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""
+Content structure validation for pre-commit hook.
+Validates content JSON files against the content schema.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    from jsonschema import Draft7Validator, ValidationError, validate
+except ImportError:
+    print("ERROR: jsonschema not installed. Run: pip install jsonschema")
+    sys.exit(1)
+
+
+# Content schema path
+SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "content_schema.json"
+
+# Valid enum values
+VALID_PILLARS = ["educational", "lifestyle", "ugc", "promotional", "behind_scenes", "expert_tips"]
+VALID_CONTENT_TYPES = ["feed", "reel", "story", "carousel", "live"]
+VALID_PLATFORMS = ["instagram", "facebook", "both"]
+VALID_FRAGRANCES = ["AMBER_NOIR", "VANILLE_OUD", "CITRUS_VERBENA", "ROSE_SANDALWOOD", "OUD_WOOD", "WHITE_TEA_FIG"]
+VALID_DISCLOSURES = ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand"]
+VALID_OCCASIONS = ["daily_wear", "office", "date_night", "formal_event", "gym", "beach", "wedding", "travel", "layering"]
+VALID_SEASONS = ["spring", "summer", "autumn", "winter"]
+VALID_STATUSES = ["draft", "scheduled", "published", "failed", "archived"]
+
+
+def validate_content_structure(content: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate content structure beyond JSON schema."""
+    violations = []
+
+    # Validate ID format
+    content_id = content.get("id", "")
+    id_pattern = r"^post_[A-Z0-9_]+_[a-z_]+_[a-z]+_\d{8}_\d{4}$"
+    if content_id and not re.match(id_pattern, content_id):
+        violations.append({
+            "rule": "invalid_id_format",
+            "severity": "blocking",
+            "message": f"Content ID '{content_id}' doesn't match required pattern: post_{{CAMPAIGN}}_{{PILLAR}}_{{TYPE}}_{{DATE}}_{{SEQ}}",
+            "location": "id",
+            "fix": "Use format: post_CAMPAIGN_pillar_type_YYYYMMDD_NNNN"
+        })
+
+    # Validate campaign_id format if present
+    campaign_id = content.get("campaign_id")
+    if campaign_id:
+        camp_pattern = r"^camp_[a-z0-9_]+_\d{8}$"
+        if not re.match(camp_pattern, campaign_id):
+            violations.append({
+                "rule": "invalid_campaign_id_format",
+                "severity": "warning",
+                "message": f"Campaign ID '{campaign_id}' doesn't match pattern: camp_{{name}}_{{YYYYMMDD}}",
+                "location": "campaign_id",
+                "fix": "Use format: camp_name_YYYYMMDD"
+            })
+
+    # Validate enum values
+    if content.get("pillar") not in VALID_PILLARS:
+        violations.append({
+            "rule": "invalid_pillar",
+            "severity": "blocking",
+            "message": f"Invalid pillar: '{content.get('pillar')}'. Must be one of: {', '.join(VALID_PILLARS)}",
+            "location": "pillar",
+            "fix": f"Use one of: {', '.join(VALID_PILLARS)}"
+        })
+
+    if content.get("content_type") not in VALID_CONTENT_TYPES:
+        violations.append({
+            "rule": "invalid_content_type",
+            "severity": "blocking",
+            "message": f"Invalid content_type: '{content.get('content_type')}'. Must be one of: {', '.join(VALID_CONTENT_TYPES)}",
+            "location": "content_type",
+            "fix": f"Use one of: {', '.join(VALID_CONTENT_TYPES)}"
+        })
+
+    if content.get("platform") not in VALID_PLATFORMS:
+        violations.append({
+            "rule": "invalid_platform",
+            "severity": "blocking",
+            "message": f"Invalid platform: '{content.get('platform')}'. Must be one of: {', '.join(VALID_PLATFORMS)}",
+            "location": "platform",
+            "fix": f"Use one of: {', '.join(VALID_PLATFORMS)}"
+        })
+
+    if content.get("fragrance_id") and content.get("fragrance_id") not in VALID_FRAGRANCES:
+        violations.append({
+            "rule": "invalid_fragrance",
+            "severity": "blocking",
+            "message": f"Invalid fragrance_id: '{content.get('fragrance_id')}'. Must be one of: {', '.join(VALID_FRAGRANCES)}",
+            "location": "fragrance_id",
+            "fix": f"Use one of: {', '.join(VALID_FRAGRANCES)}"
+        })
+
+    # Validate metadata
+    metadata = content.get("metadata", {})
+    if metadata:
+        disclosure = metadata.get("disclosure")
+        if disclosure and disclosure not in VALID_DISCLOSURES:
+            violations.append({
+                "rule": "invalid_disclosure",
+                "severity": "blocking",
+                "message": f"Invalid disclosure: '{disclosure}'. Must be one of: {', '.join(VALID_DISCLOSURES)}",
+                "location": "metadata.disclosure",
+                "fix": f"Use one of: {', '.join(VALID_DISCLOSURES)}"
+            })
+
+        occasion = metadata.get("occasion")
+        if occasion and occasion not in VALID_OCCASIONS:
+            violations.append({
+                "rule": "invalid_occasion",
+                "severity": "warning",
+                "message": f"Invalid occasion: '{occasion}'. Must be one of: {', '.join(VALID_OCCASIONS)}",
+                "location": "metadata.occasion",
+                "fix": f"Use one of: {', '.join(VALID_OCCASIONS)}"
+            })
+
+        season = metadata.get("season")
+        if season and season not in VALID_SEASONS:
+            violations.append({
+                "rule": "invalid_season",
+                "severity": "warning",
+                "message": f"Invalid season: '{season}'. Must be one of: {', '.join(VALID_SEASONS)}",
+                "location": "metadata.season",
+                "fix": f"Use one of: {', '.join(VALID_SEASONS)}"
+            })
+
+        # Check required metadata fields
+        required_metadata = ["hook_used", "cta_used", "disclosure", "char_count"]
+        for field in required_metadata:
+            if field not in metadata:
+                violations.append({
+                    "rule": "missing_metadata_field",
+                    "severity": "warning",
+                    "message": f"Missing required metadata field: '{field}'",
+                    "location": f"metadata.{field}",
+                    "fix": f"Add '{field}' to metadata"
+                })
+
+        # Validate char_count
+        char_count = metadata.get("char_count")
+        if char_count is not None:
+            if not isinstance(char_count, int) or char_count < 0 or char_count > 2200:
+                violations.append({
+                    "rule": "invalid_char_count",
+                    "severity": "warning",
+                    "message": f"char_count must be integer between 0 and 2200, got: {char_count}",
+                    "location": "metadata.char_count",
+                    "fix": "Set correct character count"
+                })
+
+    # Validate hashtags
+    hashtags = content.get("hashtags", [])
+    if hashtags:
+        if len(hashtags) < 5:
+            violations.append({
+                "rule": "too_few_hashtags",
+                "severity": "warning",
+                "message": f"Only {len(hashtags)} hashtags, minimum 5 recommended",
+                "location": "hashtags",
+                "fix": "Add more relevant hashtags (5-30)"
+            })
+        if len(hashtags) > 30:
+            violations.append({
+                "rule": "too_many_hashtags",
+                "severity": "warning",
+                "message": f"{len(hashtags)} hashtags exceeds Instagram limit of 30",
+                "location": "hashtags",
+                "fix": "Reduce to 30 or fewer hashtags"
+            })
+
+        for tag in hashtags:
+            if not re.match(r'^#[\wÀ-ſ]+$', tag):
+                violations.append({
+                    "rule": "invalid_hashtag_format",
+                    "severity": "warning",
+                    "message": f"Invalid hashtag format: '{tag}'. Must start with # and contain only word characters",
+                    "location": "hashtags",
+                    "fix": "Fix hashtag format"
+                })
+
+    # Validate media_urls
+    media_urls = content.get("media_urls", [])
+    if media_urls:
+        if len(media_urls) < 1:
+            violations.append({
+                "rule": "missing_media",
+                "severity": "warning",
+                "message": "No media URLs provided",
+                "location": "media_urls",
+                "fix": "Add at least one media URL"
+            })
+        if len(media_urls) > 10:
+            violations.append({
+                "rule": "too_many_media",
+                "severity": "warning",
+                "message": f"{len(media_urls)} media URLs exceeds maximum of 10",
+                "location": "media_urls",
+                "fix": "Reduce to 10 or fewer media URLs"
+            })
+
+        for url in media_urls:
+            if not re.match(r'^https?://', url):
+                violations.append({
+                    "rule": "invalid_media_url",
+                    "severity": "warning",
+                    "message": f"Invalid media URL format: '{url}'",
+                    "location": "media_urls",
+                    "fix": "Use valid HTTP/HTTPS URLs"
+                })
+
+    # Validate caption length
+    caption = content.get("caption", "")
+    if caption and len(caption) > 2200:
+        violations.append({
+            "rule": "caption_too_long",
+            "severity": "blocking",
+            "message": f"Caption is {len(caption)} characters, exceeds Instagram limit of 2200",
+            "location": "caption",
+            "fix": "Shorten caption to 2200 characters or less"
+        })
+
+    # Validate visual_prompt
+    visual_prompt = content.get("visual_prompt", "")
+    if not visual_prompt:
+        violations.append({
+            "rule": "missing_visual_prompt",
+            "severity": "warning",
+            "message": "Visual prompt is empty - needed for image generation",
+            "location": "visual_prompt",
+            "fix": "Add Midjourney/DALL-E prompt for visual generation"
+        })
+
+    # Cross-field validation: promotional content must have disclosure
+    if content.get("pillar") in ["promotional", "ugc"]:
+        metadata = content.get("metadata", {})
+        if metadata.get("disclosure") not in VALID_DISCLOSURES:
+            violations.append({
+                "rule": "promotional_missing_disclosure",
+                "severity": "blocking",
+                "message": f"Promotional content (pillar: {content.get('pillar')}) requires valid FTC disclosure in metadata",
+                "location": "metadata.disclosure",
+                "fix": "Add disclosure: #ad, #sponsored, #gifted, #affiliate, or #ownbrand"
+            })
+
+    return violations
+
+
+def validate_file(filepath: Path) -> tuple[bool, list[dict[str, Any]]]:
+    """Validate a single content file."""
+    try:
+        with open(filepath) as f:
+            content = json.load(f)
+    except json.JSONDecodeError as e:
+        return False, [{
+            "rule": "invalid_json",
+            "severity": "blocking",
+            "message": f"Invalid JSON: {e}",
+            "location": "file",
+            "fix": "Fix JSON syntax"
+        }]
+
+    # First validate against JSON schema
+    schema_violations = []
+    try:
+        with open(SCHEMA_PATH) as f:
+            schema = json.load(f)
+
+        validator = Draft7Validator(schema)
+        for error in validator.iter_errors(content):
+            path = " -> ".join(str(p) for p in error.absolute_path)
+            schema_violations.append({
+                "rule": "schema_validation",
+                "severity": "blocking",
+                "message": f"{path}: {error.message}" if path else error.message,
+                "location": path or "root",
+                "fix": "Fix schema validation error"
+            })
+    except Exception as e:
+        schema_violations.append({
+            "rule": "schema_load_error",
+            "severity": "blocking",
+            "message": f"Failed to load/validate schema: {e}",
+            "location": "schema",
+            "fix": "Check schema file exists and is valid"
+        })
+
+    # Then validate content structure
+    structure_violations = validate_content_structure(content)
+
+    all_violations = schema_violations + structure_violations
+    return len(all_violations) == 0, all_violations
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: validate_content_structure.py <file1.json> [file2.json ...]")
+        return 1
+
+    all_passed = True
+
+    for arg in sys.argv[1:]:
+        filepath = Path(arg)
+        if not filepath.exists():
+            print(f"❌ {arg}: File not found")
+            all_passed = False
+            continue
+
+        passed, violations = validate_file(filepath)
+        if passed:
+            print(f"✅ {arg}")
+        else:
+            print(f"❌ {arg}")
+            for v in violations:
+                print(f"   [{v['severity'].upper()}] {v['rule']}: {v['message']} (in {v['location']})")
+                print(f"      Fix: {v['fix']}")
+            all_passed = False
+
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

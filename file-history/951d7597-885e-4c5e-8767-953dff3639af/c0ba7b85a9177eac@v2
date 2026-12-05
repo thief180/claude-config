@@ -1,0 +1,216 @@
+//! Integration tests for telemetry
+
+use anyhow::Result;
+use netsword_telemetry::{TelemetryModule, types::*};
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::SystemTime;
+use tokio;
+
+#[tokio::test]
+async fn test_telemetry_module_creation() -> Result<()> {
+    let config = TelemetryConfig::default();
+    let module = TelemetryModule::new(config).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_metrics_recording() -> Result<()> {
+    let config = TelemetryConfig {
+        metrics: MetricsConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = TelemetryModule::new(config).await?;
+
+    module.record_metric(
+        "test.counter",
+        1.0,
+        vec![("key".to_string(), "value".to_string())],
+    );
+
+    module.record_metric(
+        "test.gauge",
+        42.0,
+        vec![("host".to_string(), "server1".to_string())],
+    );
+
+    module.record_metric(
+        "test.histogram",
+        123.45,
+        vec![],
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_span_creation() -> Result<()> {
+    let config = TelemetryConfig {
+        traces: TracesConfig {
+            enabled: true,
+            sample_rate: 1.0, // 100% for testing
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = TelemetryModule::new(config).await?;
+
+    let span = module.create_span("test.operation");
+    span.in_scope(|| {
+        // Do work within span
+    });
+    drop(span);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_redaction() -> Result<()> {
+    let config = TelemetryConfig {
+        redaction: RedactionConfig {
+            enabled: true,
+            rules: vec![
+                RedactionRule {
+                    name: "test".to_string(),
+                    pattern: r#"secret=(\w+)"#.to_string(),
+                    replacement: "secret=[REDACTED]".to_string(),
+                    fields: vec!["message".to_string()],
+                },
+            ],
+            ip_anonymization: IpAnonymizationMode::PrefixPreserving,
+            preserve_prefix_length: 24,
+        },
+        ..Default::default()
+    };
+    let module = TelemetryModule::new(config).await?;
+
+    let mut json = serde_json::json!({
+        "message": "User login with secret=abc123",
+        "ip": "192.168.1.100",
+        "nested": {
+            "token": "Bearer xyz789"
+        }
+    });
+
+    module.redaction().redact_json(&mut json);
+
+    let msg = json["message"].as_str().unwrap();
+    assert!(msg.contains("[REDACTED]"));
+    assert!(!msg.contains("abc123"));
+
+    let ip = json["ip"].as_str().unwrap();
+    assert_eq!(ip, "192.168.1.0"); // /24 prefix preserved
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_ip_anonymization_modes() -> Result<()> {
+    let ip: IpAddr = "192.168.1.100".parse().unwrap();
+
+    // Test full redaction
+    let mut config = RedactionConfig::default();
+    config.ip_anonymization = IpAnonymizationMode::Full;
+    let engine = netsword_telemetry::redaction::RedactionEngine::new(config)?;
+    let anonymized = engine.anonymize_ip(ip);
+    assert_eq!(anonymized, "0.0.0.0".parse::<IpAddr>().unwrap());
+
+    // Test prefix preserving
+    let mut config = RedactionConfig::default();
+    config.ip_anonymization = IpAnonymizationMode::PrefixPreserving;
+    config.preserve_prefix_length = 24;
+    let engine = netsword_telemetry::redaction::RedactionEngine::new(config)?;
+    let anonymized = engine.anonymize_ip(ip);
+    assert_eq!(anonymized, "192.168.1.0".parse::<IpAddr>().unwrap());
+
+    // Test hash-based
+    let mut config = RedactionConfig::default();
+    config.ip_anonymization = IpAnonymizationMode::Hash;
+    let engine = netsword_telemetry::redaction::RedactionEngine::new(config)?;
+    let anonymized = engine.anonymize_ip(ip);
+    // Should be in 10.x.x.x range
+    assert!(matches!(anonymized, IpAddr::V4(v4) if v4.octets()[0] == 10));
+
+    // Test IPv6
+    let ip6: IpAddr = "2001:db8::1".parse().unwrap();
+    let mut config = RedactionConfig::default();
+    config.ip_anonymization = IpAnonymizationMode::PrefixPreserving;
+    config.preserve_prefix_length = 64;
+    let engine = netsword_telemetry::redaction::RedactionEngine::new(config)?;
+    let anonymized = engine.anonymize_ip(ip6);
+    assert_eq!(anonymized, "2001:db8::".parse::<IpAddr>().unwrap());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_structured_logging() -> Result<()> {
+    let config = TelemetryConfig {
+        logs: LogsConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = TelemetryModule::new(config).await?;
+
+    module.logs().log_structured(
+        Severity::Info,
+        "test",
+        vec![
+            ("key1".to_string(), serde_json::Value::String("value1".to_string())),
+            ("key2".to_string(), serde_json::Value::Number(42.into())),
+            ("key3".to_string(), serde_json::Value::Bool(true)),
+        ],
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_network_attributes() -> Result<()> {
+    let attrs = NetworkAttributes {
+        src_ip: Some("192.168.1.1".parse().unwrap()),
+        dst_ip: Some("192.168.1.2".parse().unwrap()),
+        src_port: Some(12345),
+        dst_port: Some(80),
+        protocol: Some(6),
+        flow_id: Some("flow-123".to_string()),
+        direction: Some("inbound".to_string()),
+        bytes: Some(1024),
+        packets: Some(10),
+        duration_ms: Some(500),
+    };
+
+    let json = serde_json::to_value(&attrs)?;
+    assert_eq!(json["src_ip"], "192.168.1.1");
+    assert_eq!(json["dst_port"], 80);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_detection_attributes() -> Result<()> {
+    let attrs = DetectionAttributes {
+        rule_id: "rule-1".to_string(),
+        rule_type: "sigma".to_string(),
+        severity: "high".to_string(),
+        mitre_techniques: vec!["T1021".to_string(), "T1021.001".to_string()],
+        action_taken: Some("block_ip".to_string()),
+        action_status: Some("completed".to_string()),
+    };
+
+    let json = serde_json::to_value(&attrs)?;
+    assert_eq!(json["rule_id"], "rule-1");
+    assert_eq!(json["mitre_techniques"].as_array().unwrap().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_shutdown() -> Result<()> {
+    let config = TelemetryConfig::default();
+    let module = TelemetryModule::new(config).await?;
+    module.shutdown().await?;
+    Ok(())
+}

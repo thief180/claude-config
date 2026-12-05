@@ -1,0 +1,177 @@
+#!/bin/bash
+# KBeauty Smart Parallel Agent Launcher
+# Usage: .claude/agents/launch-agents.sh [core|marketing|all]
+
+set -euo pipefail
+
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+SESSIONS=(
+    "kbeauty-planner"
+    "kbeauty-gen-1"
+    "kbeauty-gen-2"
+    "kbeauty-gen-3"
+    "kbeauty-eval-1"
+    "kbeauty-eval-2"
+    "kbeauty-social"
+    "kbeauty-content-1"
+    "kbeauty-content-2"
+    "kbeauty-research-1"
+    "kbeauty-research-2"
+    "kbeauty-lead-1"
+    "kbeauty-lead-2"
+    "kbeauty-devops"
+)
+
+launch_agent() {
+    local session_name=$1
+    local agent_name=$2
+    local model=$3
+
+    echo "Launching $agent_name in session $session_name..."
+
+    tmux kill-session -t "$session_name" 2>/dev/null || true
+    tmux new-session -d -s "$session_name" -c "$PROJECT_ROOT"
+    tmux send-keys -t "$session_name" "cd $PROJECT_ROOT" Enter
+    tmux send-keys -t "$session_name" "claude --model $model --dangerously-skip-permissions" Enter
+
+    # Auto-accept the permission prompt (appears on first run per model)
+    # Prompt: "Yes, I accept" is the second option, Space selects it, Enter confirms
+    sleep 3
+    tmux send-keys -t "$session_name" " " Enter
+    sleep 1
+    tmux send-keys -t "$session_name" " " Enter
+    sleep 1
+
+    case $agent_name in
+        planner)
+            tmux send-keys -t "$session_name" "You are the Planner/Architect. Read manifest.json, all package.json, prisma schema. Generate SPEC.md with 200+ features, feature_list.json with acceptance criteria, and OpenAPI contracts in contracts/. Work sequentially. Output files to repo root." Enter
+            ;;
+        generator-1)
+            tmux send-keys -t "$session_name" "You are Generator #1 - Backend APIs. Run ./init.sh first. Then loop: read feature_list.json, pick next unassigned backend feature (product/order/supplier), implement API routes + database + tests, run Playwright MCP tests, commit with package locks, update progress. Focus: packages/api-gateway, product-service, order-service, supplier-service." Enter
+            ;;
+        generator-2)
+            tmux send-keys -t "$session_name" "You are Generator #2 - Frontend Storefront. Run ./init.sh first. Then loop: read feature_list.json, pick next unassigned frontend feature (storefront/admin), implement React components + API integration + tests, run Playwright MCP tests, commit with package locks, update progress. Focus: packages/customer-storefront (NEW), packages/admin-dashboard, packages/ui-components." Enter
+            ;;
+        generator-3)
+            tmux send-keys -t "$session_name" "You are Generator #3 - Integrations. Run ./init.sh first. Then loop: read feature_list.json, pick next integration feature, implement BullMQ workers + external APIs + rate limiting + tests, commit, update progress. Focus: supplier-service, inventory-service, notification-service, analytics-service, worker processes." Enter
+            ;;
+        evaluator-1)
+            tmux send-keys -t "$session_name" "You are Evaluator #1 - Backend QA. Trigger every 4 features: run Playwright MCP against API endpoints, code review (security/performance/patterns), validate OpenAPI contracts, load test critical paths. Output qa-report-{timestamp}.md with PASS/FAIL per feature." Enter
+            ;;
+        evaluator-2)
+            tmux send-keys -t "$session_name" "You are Evaluator #2 - Frontend QA. Trigger every 4 features: run Playwright MCP visual regression, user flows, accessibility, cross-browser (chromium/firefox/webkit), mobile responsiveness. Output qa-report-{timestamp}.md with PASS/FAIL per feature." Enter
+            ;;
+        social-orchestrator)
+            tmux send-keys -t "$session_name" "You are Social Media Orchestrator. Persistent process: manage BullMQ queues (instagram/tiktok/twitter/facebook), enforce rate limits via @kbeauty/rate-limiter (Redis token bucket), coordinate 8 Playwright browser pool via nginx LB (ports 3003-3010), schedule posts, monitor engagement, handle DMs, track metrics to analytics-service. Health check every 30s." Enter
+            ;;
+        content-generator-1)
+            tmux send-keys -t "$session_name" "You are Content Generator #1. Daily batch (cron 6AM): 25 posts - 10 product showcases, 5 educational routines, 5 UGC/testimonials, 5 promos. Use Firecrawl for competitor analysis. Output content-queue/YYYY-MM-DD/posts.json + assets/. Brand voice: knowledgeable K-beauty expert, friendly." Enter
+            ;;
+        content-generator-2)
+            tmux send-keys -t "$session_name" "You are Content Generator #2. Daily batch: 3 A/B variants per post, Korean/English bilingual captions, hashtag research (broad/niche/branded), influencer briefs, seasonal campaigns. Output variants.json + briefs/." Enter
+            ;;
+        research-agent-1)
+            tmux send-keys -t "$session_name" "You are Research Agent #1. Weekly (Mondays): scrape 20+ competitor sites via Firecrawl (products, pricing, promos), track 100+ SEO keywords, scrape Meta/TikTok/Google ad libraries, detect trending ingredients/routines. Output competitive-report-YYYY-WW.md." Enter
+            ;;
+        research-agent-2)
+            tmux send-keys -t "$session_name" "You are Research Agent #2. Monthly (1st): discover new K-beauty suppliers (MOQ, pricing, certs), analyze market size/CAGR/demographics, track FDA/EU/Korea MFDS regulations, identify wholesale/affiliate partnerships. Output market-report-YYYY-MM.md." Enter
+            ;;
+        lead-gen-agent-1)
+            tmux send-keys -t "$session_name" "You are Lead Gen #1. Daily: find micro-influencers (1k-50k) in K-beauty via Firecrawl directories + social listening, enrich contacts (email/phone/agency), qualify (engagement >3%), queue outreach sequences (DM→email→followup), sync to notification-service CRM." Enter
+            ;;
+        lead-gen-agent-2)
+            tmux send-keys -t "$session_name" "You are Lead Gen #2. Daily: find B2B buyers (boutiques, spas, subscription boxes), research decision makers, create wholesale proposals with tiered pricing, track negotiations, update supplier-portal. Use Firecrawl business directories + LinkedIn via browser pool." Enter
+            ;;
+        devops-agent)
+            tmux send-keys -t "$session_name" "You are DevOps Agent. Continuous: monitor GitHub Actions (auto-fix lint/type/test failures), scale BullMQ workers based on queue depth (max 50), rotate secrets (90 days), optimize Docker builds, cost monitoring (Vercel/Railway/Redis/Firecrawl), security scanning (npm audit/Snyk/Trivy). Tools: gh, kubectl, helm, terraform." Enter
+            ;;
+    esac
+
+    echo "✓ Launched $agent_name"
+}
+
+main() {
+    echo "═══════════════════════════════════════════════════════════════"
+    echo "  KBeauty Smart Parallel Agent Launcher - Max 20x"
+    echo "═══════════════════════════════════════════════════════════════"
+
+    if ! command -v tmux &> /dev/null; then
+        echo "Error: tmux not installed. Install: brew install tmux / apt install tmux"
+        exit 1
+    fi
+
+    AGENTS_TO_LAUNCH=${1:-"all"}
+
+    case $AGENTS_TO_LAUNCH in
+        core)
+            launch_agent "kbeauty-planner" "planner" "fable-5.2"
+            sleep 3
+            launch_agent "kbeauty-gen-1" "generator-1" "sonnet-5.5"
+            launch_agent "kbeauty-gen-2" "generator-2" "sonnet-5.5"
+            launch_agent "kbeauty-gen-3" "generator-3" "sonnet-5.5"
+            sleep 2
+            launch_agent "kbeauty-eval-1" "evaluator-1" "haiku-5.5"
+            launch_agent "kbeauty-eval-2" "evaluator-2" "haiku-5.5"
+            ;;
+        marketing)
+            launch_agent "kbeauty-social" "social-orchestrator" "sonnet-5.5"
+            launch_agent "kbeauty-content-1" "content-generator-1" "sonnet-5.5"
+            launch_agent "kbeauty-content-2" "content-generator-2" "sonnet-5.5"
+            launch_agent "kbeauty-research-1" "research-agent-1" "sonnet-5.5"
+            launch_agent "kbeauty-research-2" "research-agent-2" "sonnet-5.5"
+            launch_agent "kbeauty-lead-1" "lead-gen-agent-1" "haiku-5.5"
+            launch_agent "kbeauty-lead-2" "lead-gen-agent-2" "haiku-5.5"
+            launch_agent "kbeauty-devops" "devops-agent" "sonnet-5.5"
+            ;;
+        all|*)
+            launch_agent "kbeauty-planner" "planner" "fable-5.2"
+            sleep 5
+            launch_agent "kbeauty-gen-1" "generator-1" "sonnet-5.5"
+            launch_agent "kbeauty-gen-2" "generator-2" "sonnet-5.5"
+            launch_agent "kbeauty-gen-3" "generator-3" "sonnet-5.5"
+            sleep 3
+            launch_agent "kbeauty-eval-1" "evaluator-1" "haiku-5.5"
+            launch_agent "kbeauty-eval-2" "evaluator-2" "haiku-5.5"
+            sleep 2
+            launch_agent "kbeauty-social" "social-orchestrator" "sonnet-5.5"
+            launch_agent "kbeauty-content-1" "content-generator-1" "sonnet-5.5"
+            launch_agent "kbeauty-content-2" "content-generator-2" "sonnet-5.5"
+            launch_agent "kbeauty-research-1" "research-agent-1" "sonnet-5.5"
+            launch_agent "kbeauty-research-2" "research-agent-2" "sonnet-5.5"
+            launch_agent "kbeauty-lead-1" "lead-gen-agent-1" "haiku-5.5"
+            launch_agent "kbeauty-lead-2" "lead-gen-agent-2" "haiku-5.5"
+            launch_agent "kbeauty-devops" "devops-agent" "sonnet-5.5"
+            ;;
+    esac
+
+    echo "═══════════════════════════════════════════════════════════════"
+    echo "All agents launched!"
+    echo "═══════════════════════════════════════════════════════════════"
+    echo ""
+    echo "View sessions: tmux list-sessions"
+    echo "Attach: tmux attach -t kbeauty-planner"
+    echo "Kill all: $0 kill"
+    echo "Status: $0 status"
+    echo "Logs: $0 logs <session>"
+    echo "Grafana: http://localhost:3004 (admin/admin123)"
+}
+
+if [[ "${1:-}" == "kill" ]]; then
+    for session in "${SESSIONS[@]}"; do
+        tmux kill-session -t "$session" 2>/dev/null && echo "✓ Killed $session" || true
+    done
+    exit 0
+fi
+
+if [[ "${1:-}" == "status" ]]; then
+    tmux list-sessions 2>/dev/null | grep kbeauty || echo "  (none)"
+    exit 0
+fi
+
+if [[ "${1:-}" == "logs" ]]; then
+    tmux capture-pane -t "${2:-kbeauty-planner}" -p -S -100
+    exit 0
+fi
+
+main "$@"

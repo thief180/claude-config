@@ -1,0 +1,231 @@
+# Pre-commit hooks for Perfume Marketing Automation
+# Run: pre-commit install && pre-commit install --hook-type commit-msg
+
+repos:
+  # =============================================================================
+  # GENERAL HOOKS
+  # =============================================================================
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^.*\.(j2|jinja2)$
+      - id: end-of-file-fixer
+        exclude: ^.*\.(j2|jinja2)$
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-json
+      - id: check-toml
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+      - id: debug-logger
+      - id: detect-private-key
+      - id: mixed-line-ending
+        args: ['--fix=lf']
+
+  # =============================================================================
+  # PYTHON - RUFF (Linting & Formatting)
+  # =============================================================================
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.0
+    hooks:
+      # Lint
+      - id: ruff
+        args: [--fix, --show-fixes]
+        types_or: [python, pyi]
+      # Format
+      - id: ruff-format
+        types_or: [python, pyi]
+
+  # =============================================================================
+  # PYTHON - MYPY (Type Checking)
+  # =============================================================================
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.10.0
+    hooks:
+      - id: mypy
+        additional_dependencies:
+          - pydantic>=2.8.0
+          - pydantic-settings>=2.3.0
+          - aiohttp>=3.9.0
+          - sqlalchemy>=2.0.0
+          - redis>=5.0.0
+          - typer>=0.12.0
+          - jinja2>=3.1.0
+          - types-requests>=2.31.0
+          - types-PyYAML>=6.0.0
+          - types-python-dateutil>=2.9.0
+          - types-aiofiles>=23.2.0
+          - types-redis>=5.0.0
+        args: [--strict, --show-error-codes, --pretty]
+        types_or: [python, pyi]
+        exclude: ^(tests|scripts|migrations)/
+
+  # =============================================================================
+  # PYTHON - BANDIT (Security)
+  # =============================================================================
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.7.5
+    hooks:
+      - id: bandit
+        args: [-r, -ll, -f, json, -o, bandit-report.json]
+        exclude: ^(tests|scripts|migrations)/
+
+  # =============================================================================
+  # PYTHON - SAFETY (Dependency Vulnerabilities)
+  # =============================================================================
+  - repo: https://github.com/pycqa/safety
+    rev: 2.3.5
+    hooks:
+      - id: safety
+        args: [--json, --output, safety-report.json]
+        exclude: ^(tests|scripts|migrations)/
+
+  # =============================================================================
+  # PYTHON - PYTEST (Quick tests on commit)
+  # =============================================================================
+  - repo: local
+    hooks:
+      - id: pytest-unit
+        name: pytest unit tests
+        entry: poetry run pytest tests/unit -x --tb=short -q
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [commit]
+        always_run: false
+
+  # =============================================================================
+  # SECRETS DETECTION
+  # =============================================================================
+  - repo: https://github.com/trufflesecurity/trufflehog
+    rev: v3.70.0
+    hooks:
+      - id: trufflehog
+        args: [--no-verification, --fail]
+        exclude: ^.*\.(json|md|txt|yaml|yml|toml|ini)$
+        # Skip these files that may contain example keys
+        exclude: ^(\.env\.example|docs/.*|.*fixtures/.*)$
+
+  # =============================================================================
+  # DOCKER
+  # =============================================================================
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.12.0
+    hooks:
+      - id: hadolint
+        args: [--failure-threshold=error]
+        files: ^Dockerfile
+
+  # =============================================================================
+  # MARKDOWN LINTING
+  # =============================================================================
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.41.0
+    hooks:
+      - id: markdownlint
+        args: [--config, .markdownlint.json]
+        exclude: ^(CHANGELOG\.md|README\.md)$
+
+  # =============================================================================
+  # JINJA2 TEMPLATE LINTING
+  # =============================================================================
+  - repo: local
+    hooks:
+      - id: jinja2-lint
+        name: Jinja2 template syntax check
+        entry: python -m scripts.lint_jinja2
+        language: system
+        types: [file]
+        files: \.(j2|jinja2)$
+        pass_filenames: true
+
+  # =============================================================================
+  # JSON SCHEMA VALIDATION
+  # =============================================================================
+  - repo: local
+    hooks:
+      - id: validate-content-schema
+        name: Validate content JSON against schema
+        entry: python -m scripts.validate_json_schemas
+        language: system
+        types: [file]
+        files: ^evidence/processed/.*\.json$
+        pass_filenames: true
+        stages: [commit]
+
+  # =============================================================================
+  # COMMIT MESSAGE LINTING
+  # =============================================================================
+  - repo: https://github.com/commitizen-tools/commitizen
+    rev: v3.13.0
+    hooks:
+      - id: commitizen
+        stages: [commit-msg]
+        args: [--config, pyproject.toml]
+
+  # =============================================================================
+  # SPELL CHECK (optional, for docs)
+  # =============================================================================
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.21.0
+    hooks:
+      - id: typos
+        args: [--config, .typos.toml]
+        exclude: ^(\.env.*|.*\.lock|.*\.json|.*\.toml)$
+
+  # =============================================================================
+  # CUSTOM HOOKS FOR PERFUME MARKETING
+  # =============================================================================
+  - repo: local
+    hooks:
+      # Validate brand safety before committing content
+      - id: brand-safety-check
+        name: Brand safety validation
+        entry: python -m scripts.validate_brand_safety
+        language: system
+        types: [file]
+        files: ^(content|evidence)/.*\.(json|j2)$
+        pass_filenames: true
+        stages: [commit]
+
+      # Validate compliance
+      - id: compliance-check
+        name: Compliance validation
+        entry: python -m scripts.validate_compliance
+        language: system
+        types: [file]
+        files: ^(content|evidence)/.*\.(json|j2)$
+        pass_filenames: true
+        stages: [commit]
+
+      # Validate content structure
+      - id: content-structure-check
+        name: Content structure validation
+        entry: python -m scripts.validate_content_structure
+        language: system
+        types: [file]
+        files: ^content/.*\.json$
+        pass_filenames: true
+        stages: [commit]
+
+# =============================================================================
+# CONFIGURATION
+# =============================================================================
+# Run hooks in parallel where possible
+fail_fast: false
+
+# Only run on changed files
+# (default behavior, but explicit for clarity)
+default_stages: [commit]
+
+# CI stages
+ci:
+  autofix_commit_msg: "chore: apply pre-commit auto-fixes"
+  autofix_prs: true
+  autoupdate_branch: ''
+  autoupdate_commit_msg: "chore: update pre-commit hooks"
+  autoupdate_schedule: weekly
+  skip: []
+  submodules: false

@@ -1,0 +1,30 @@
+{# Lifestyle Feed Post Template - Perfume Marketing #}
+{% set disclosure = disclosure_tag or "#ad" %}
+{% set fragrance = fragrance_data %}
+{% set hook = hook_data %}
+{% set occasion = occasion_tag or fragrance.occasions[0] if fragrance.occasions else "daily_wear" %}
+{% set season = current_season or fragrance.season %}
+
+{{ hook.text }}
+
+There's something about {{ season }} that calls for {{ fragrance.name }}. The way {{ fragrance.top_notes[0] if fragrance.top_notes else "the top notes" }} dances with {{ fragrance.heart_notes[0] if fragrance.heart_notes else "the heart" }} creates a moment that feels like {{ hook.emotional_hook or "pure intention" }}.
+
+{% if occasion == "date_night" %}
+Perfect for those evenings when you want to leave a trace of mystery.
+{% elif occasion == "office" %}
+Sophisticated enough for the boardroom, memorable enough for after-hours.
+{% elif occasion == "wedding" %}
+A scent that becomes part of the memory — yours and everyone near you.
+{% elif occasion == "travel" %}
+Your olfactory passport. One spritz and you're grounded, wherever you land.
+{% else %}
+The kind of fragrance that makes ordinary days feel intentional.
+{% endif %}
+
+🌿 Notes: {{ fragrance.top_notes | join(" → ") }} → {{ fragrance.heart_notes | join(" → ") }} → {{ fragrance.base_notes | join(" → ") }}
+
+{{ disclosure }} {% if is_own_brand %}#ownbrand{% else %}#sponsored{% endif %}
+
+{{ hashtags | join(" ") }}
+
+#{{ fragrance.brand | lower | replace(" ", "") }} #{{ fragrance.name | lower | replace(" ", "") }} #{{ season }}vibes #{{ occasion | replace("_", "") }} #perfumelifestyle #signature scent #{{ fragrance.family | lower }} #fragrancecommunity

@@ -1,0 +1,424 @@
+"""
+Instagram Graph API Client
+Production-ready client for Instagram Business/Creator accounts.
+"""
+import asyncio
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlencode
+
+import aiohttp
+import backoff
+from pydantic import BaseModel, Field, validator
+
+logger = logging.getLogger(__name__)
+
+GRAPH_API_VERSION = "v20.0"
+BASE_URL = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+
+class InstagramConfig(BaseModel):
+    app_id: str = Field(..., env="IG_APP_ID")
+    app_secret: str = Field(..., env="IG_APP_SECRET")
+    access_token: str = Field(..., env="IG_ACCESS_TOKEN")
+    business_account_id: str = Field(..., env="IG_BUSINESS_ACCOUNT_ID")
+    page_id: Optional[str] = Field(None, env="IG_PAGE_ID")
+    user_id: Optional[str] = Field(None, env="IG_USER_ID")
+
+    @classmethod
+    def from_env(cls) -> "InstagramConfig":
+        return cls(
+            app_id=os.getenv("IG_APP_ID", ""),
+            app_secret=os.getenv("IG_APP_SECRET", ""),
+            access_token=os.getenv("IG_ACCESS_TOKEN", ""),
+            business_account_id=os.getenv("IG_BUSINESS_ACCOUNT_ID", ""),
+            page_id=os.getenv("IG_PAGE_ID"),
+            user_id=os.getenv("IG_USER_ID"),
+        )
+
+class MediaType(str):
+    IMAGE = "IMAGE"
+    VIDEO = "VIDEO"
+    CAROUSEL_ALBUM = "CAROUSEL_ALBUM"
+    REELS = "REELS"
+    STORIES = "STORIES"
+
+class MediaStatus(str):
+    PUBLISHED = "published"
+    SCHEDULED = "scheduled"
+    DRAFT = "draft"
+    FAILED = "failed"
+
+@dataclass
+class MediaObject:
+    id: str
+    media_type: str
+    media_url: Optional[str] = None
+    permalink: Optional[str] = None
+    caption: Optional[str] = None
+    timestamp: Optional[datetime] = None
+    username: Optional[str] = None
+    like_count: int = 0
+    comments_count: int = 0
+    insights: Dict[str, Any] = field(default_factory=dict)
+    children: List["MediaObject"] = field(default_factory=list)
+
+    @classmethod
+    def from_api(cls, data: Dict) -> "MediaObject":
+        children = [cls.from_api(c) for c in data.get("children", {}).get("data", [])]
+        timestamp = None
+        if data.get("timestamp"):
+            timestamp = datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00"))
+        return cls(
+            id=data["id"],
+            media_type=data.get("media_type", "UNKNOWN"),
+            media_url=data.get("media_url"),
+            permalink=data.get("permalink"),
+            caption=data.get("caption"),
+            timestamp=timestamp,
+            username=data.get("username"),
+            like_count=data.get("like_count", 0),
+            comments_count=data.get("comments_count", 0),
+            insights=data.get("insights", {}),
+            children=children,
+        )
+
+@dataclass
+class InsightValue:
+    name: str
+    period: str
+    values: List[Dict]
+    title: str
+    description: str
+
+@dataclass
+class Paging:
+    cursors: Dict[str, str] = field(default_factory=dict)
+    next: Optional[str] = None
+    previous: Optional[str] = None
+
+class InstagramAPIError(Exception):
+    def __init__(self, message: str, code: int = 0, subcode: int = 0, fbtrace_id: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.subcode = subcode
+        self.fbtrace_id = fbtrace_id
+
+class RateLimitError(InstagramAPIError):
+    pass
+
+class InstagramClient:
+    def __init__(self, config: Optional[InstagramConfig] = None, session: Optional[aiohttp.ClientSession] = None):
+        self.config = config or InstagramConfig.from_env()
+        self._session = session
+        self._own_session = session is None
+        self._rate_limit_remaining = 200
+        self._rate_limit_reset = 0
+
+    async def __aenter__(self):
+        if self._own_session:
+            timeout = aiohttp.ClientTimeout(total=30, connect=10)
+            self._session = aiohttp.ClientSession(timeout=timeout)
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if self._own_session and self._session:
+            await self._session.close()
+
+    def _build_url(self, endpoint: str, params: Optional[Dict] = None) -> str:
+        url = f"{BASE_URL}/{endpoint}"
+        if params:
+            query = urlencode({k: v for k, v in params.items() if v is not None})
+            url = f"{url}?{query}"
+        return url
+
+    @backoff.on_exception(
+        backoff.expo,
+        (aiohttp.ClientError, asyncio.TimeoutError),
+        max_tries=3,
+        base=2,
+    )
+    async def _request(
+        self,
+        method: str,
+        endpoint: str,
+        params: Optional[Dict] = None,
+        data: Optional[Dict] = None,
+        headers: Optional[Dict] = None,
+    ) -> Dict:
+        if not self._session:
+            raise RuntimeError("Session not initialized. Use async context manager.")
+
+        url = self._build_url(endpoint, params)
+        req_headers = {"Authorization": f"Bearer {self.config.access_token}"}
+        if headers:
+            req_headers.update(headers)
+
+        logger.debug(f"{method} {url}")
+
+        async with self._session.request(method, url, json=data, headers=req_headers) as resp:
+            response_data = await resp.json()
+
+            if resp.status == 429:
+                retry_after = int(resp.headers.get("Retry-After", 60))
+                raise RateLimitError(f"Rate limited. Retry after {retry_after}s", code=429)
+
+            if resp.status >= 400:
+                error = response_data.get("error", {})
+                raise InstagramAPIError(
+                    error.get("message", "Unknown error"),
+                    code=error.get("code", resp.status),
+                    subcode=error.get("error_subcode", 0),
+                    fbtrace_id=error.get("fbtrace_id", ""),
+                )
+
+            # Update rate limit info
+            self._rate_limit_remaining = int(resp.headers.get("X-App-Usage-Remaining", 200))
+            return response_data
+
+    async def get_user_info(self, user_id: Optional[str] = None) -> Dict:
+        uid = user_id or self.config.user_id or self.config.business_account_id
+        return await self._request("GET", f"{uid}", params={"fields": "id,username,account_type,media_count,followers_count,follows_count,profile_picture_url,biography,website"})
+
+    async def get_media_list(
+        self,
+        user_id: Optional[str] = None,
+        limit: int = 25,
+        after: Optional[str] = None,
+        fields: Optional[str] = None,
+    ) -> Dict:
+        uid = user_id or self.config.user_id or self.config.business_account_id
+        default_fields = "id,media_type,media_url,permalink,caption,timestamp,username,like_count,comments_count,children{id,media_type,media_url},insights.metric(impressions,reach,engagement,likes,comments,shares,saves,profile_visits,video_views,video_play_retention_graph)"
+        params = {"limit": limit, "fields": fields or default_fields}
+        if after:
+            params["after"] = after
+        return await self._request("GET", f"{uid}/media", params=params)
+
+    async def get_media(self, media_id: str, fields: Optional[str] = None) -> MediaObject:
+        default_fields = "id,media_type,media_url,permalink,caption,timestamp,username,like_count,comments_count,children{id,media_type,media_url},insights.metric(impressions,reach,engagement,likes,comments,shares,saves,profile_visits,video_views)"
+        data = await self._request("GET", media_id, params={"fields": fields or default_fields})
+        return MediaObject.from_api(data)
+
+    async def publish_media(
+        self,
+        media_type: str,
+        media_url: str,
+        caption: str,
+        user_id: Optional[str] = None,
+        is_carousel_item: bool = False,
+        location_id: Optional[str] = None,
+        tagged_users: Optional[List[str]] = None,
+        collaborators: Optional[List[str]] = None,
+    ) -> Dict:
+        uid = user_id or self.config.user_id or self.config.business_account_id
+        params = {
+            "media_type": media_type,
+            "caption": caption,
+        }
+
+        if media_type in ("IMAGE", "CAROUSEL_ALBUM"):
+            params["image_url"] = media_url
+        elif media_type in ("VIDEO", "REELS"):
+            params["video_url"] = media_url
+            params["media_type"] = "REELS" if media_type == "REELS" else "VIDEO"
+        elif media_type == "STORIES":
+            params["media_type"] = "STORIES"
+            params["image_url"] = media_url if media_url.endswith((".jpg", ".jpeg", ".png")) else None
+            params["video_url"] = media_url if media_url.endswith((".mp4", ".mov")) else None
+
+        if is_carousel_item:
+            params["is_carousel_item"] = "true"
+
+        if location_id:
+            params["location_id"] = location_id
+
+        if tagged_users:
+            params["tagged_users"] = ",".join(tagged_users)
+
+        if collaborators:
+            params["collaborators"] = ",".join(collaborators)
+
+        # Step 1: Create media container
+        container = await self._request("POST", f"{uid}/media", data=params)
+        creation_id = container["id"]
+
+        # Step 2: Publish (or schedule)
+        if not is_carousel_item:
+            publish = await self._request("POST", f"{uid}/media_publish", data={"creation_id": creation_id})
+            return publish
+
+        return {"id": creation_id, "status": "container_created"}
+
+    async def publish_carousel(
+        self,
+        children_urls: List[str],
+        caption: str,
+        user_id: Optional[str] = None,
+        location_id: Optional[str] = None,
+    ) -> Dict:
+        uid = user_id or self.config.user_id or self.config.business_account_id
+        child_ids = []
+
+        for url in children_urls:
+            media_type = "VIDEO" if url.endswith((".mp4", ".mov")) else "IMAGE"
+            container = await self.publish_media(
+                media_type=media_type,
+                media_url=url,
+                caption="",
+                user_id=uid,
+                is_carousel_item=True,
+            )
+            child_ids.append(container["id"])
+
+        # Create carousel container
+        carousel = await self._request("POST", f"{uid}/media", data={
+            "media_type": "CAROUSEL_ALBUM",
+            "caption": caption,
+            "children": ",".join(child_ids),
+        })
+
+        # Publish
+        publish = await self._request("POST", f"{uid}/media_publish", data={"creation_id": carousel["id"]})
+        return publish
+
+    async def get_insights(
+        self,
+        object_id: str,
+        metrics: List[str],
+        period: str = "day",
+        since: Optional[datetime] = None,
+        until: Optional[datetime] = None,
+    ) -> List[InsightValue]:
+        params = {
+            "metric": ",".join(metrics),
+            "period": period,
+        }
+        if since:
+            params["since"] = int(since.timestamp())
+        if until:
+            params["until"] = int(until.timestamp())
+
+        data = await self._request("GET", f"{object_id}/insights", params=params)
+        return [InsightValue(**item) for item in data.get("data", [])]
+
+    async def get_user_insights(
+        self,
+        user_id: Optional[str] = None,
+        metrics: Optional[List[str]] = None,
+        period: str = "day",
+        since: Optional[datetime] = None,
+        until: Optional[datetime] = None,
+    ) -> List[InsightValue]:
+        uid = user_id or self.config.user_id or self.config.business_account_id
+        default_metrics = [
+            "follower_count", "profile_views", "website_clicks",
+            "email_contacts", "phone_call_clicks", "get_directions_clicks",
+            "impressions", "reach", "engagement"
+        ]
+        return await self.get_insights(uid, metrics or default_metrics, period, since, until)
+
+    async def get_online_followers(self, user_id: Optional[str] = None) -> Dict[int, int]:
+        """Returns dict of hour -> online followers count for the last 7 days"""
+        uid = user_id or self.config.user_id or self.config.business_account_id
+        data = await self._request("GET", f"{uid}/insights", params={
+            "metric": "online_followers",
+            "period": "day",
+        })
+        result = {}
+        for item in data.get("data", []):
+            for v in item.get("values", []):
+                dt = datetime.fromisoformat(v["end_time"].replace("Z", "+00:00"))
+                hour = dt.hour
+                result[hour] = result.get(hour, 0) + v["value"]
+        return result
+
+    async def get_hashtag_search(self, q: str) -> List[Dict]:
+        return await self._request("GET", "ig_hashtag_search", params={"user_id": self.config.business_account_id, "q": q})
+
+    async def get_hashtag_info(self, hashtag_id: str) -> Dict:
+        return await self._request("GET", hashtag_id, params={"fields": "id,name,media_count"})
+
+    async def get_hashtag_media(
+        self,
+        hashtag_id: str,
+        limit: int = 25,
+        fields: Optional[str] = None,
+    ) -> Dict:
+        default_fields = "id,media_type,media_url,permalink,caption,timestamp,like_count,comments_count"
+        return await self._request("GET", f"{hashtag_id}/recent_media", params={
+            "user_id": self.config.business_account_id,
+            "limit": limit,
+            "fields": fields or default_fields,
+        })
+
+    async def reply_comment(self, comment_id: str, message: str) -> Dict:
+        return await self._request("POST", f"{comment_id}/replies", data={"message": message})
+
+    async def hide_comment(self, comment_id: str) -> Dict:
+        return await self._request("POST", comment_id, data={"hidden": "true"})
+
+    async def get_comments(
+        self,
+        media_id: str,
+        limit: int = 50,
+        after: Optional[str] = None,
+    ) -> Dict:
+        params = {"limit": limit, "fields": "id,text,username,timestamp,like_count,replies_count"}
+        if after:
+            params["after"] = after
+        return await self._request("GET", f"{media_id}/comments", params=params)
+
+    async def refresh_access_token(self) -> str:
+        """Exchange short-lived token for long-lived (60 days)"""
+        data = await self._request("GET", "oauth/access_token", params={
+            "grant_type": "fb_exchange_token",
+            "client_id": self.config.app_id,
+            "client_secret": self.config.app_secret,
+            "fb_exchange_token": self.config.access_token,
+        })
+        new_token = data.get("access_token")
+        if new_token:
+            self.config.access_token = new_token
+            logger.info("Access token refreshed successfully")
+        return new_token
+
+    async def create_media_container_reel(
+        self,
+        video_url: str,
+        caption: str,
+        user_id: Optional[str] = None,
+        share_to_feed: bool = True,
+        cover_url: Optional[str] = None,
+    ) -> Dict:
+        uid = user_id or self.config.user_id or self.config.business_account_id
+        params = {
+            "media_type": "REELS",
+            "video_url": video_url,
+            "caption": caption,
+            "share_to_feed": "true" if share_to_feed else "false",
+        }
+        if cover_url:
+            params["cover_url"] = cover_url
+        return await self._request("POST", f"{uid}/media", data=params)
+
+    async def get_media_insights_realtime(self, media_id: str) -> Dict:
+        """Get real-time insights for a media (last 24h)"""
+        return await self.get_insights(media_id, [
+            "plays", "reach", "likes", "comments", "shares", "saves",
+            "profile_visits", "video_views", "video_play_retention_graph"
+        ], period="day")
+
+async def main():
+    async with InstagramClient() as client:
+        user = await client.get_user_info()
+        print(f"Connected as @{user.get('username')} ({user.get('id')})")
+        print(f"Followers: {user.get('followers_count')}")
+        print(f"Media count: {user.get('media_count')}")
+
+if __name__ == "__main__":
+    asyncio.run(main())

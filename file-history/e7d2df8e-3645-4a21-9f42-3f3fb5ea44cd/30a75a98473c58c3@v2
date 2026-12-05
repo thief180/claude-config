@@ -1,0 +1,84 @@
+﻿import { Router } from 'express';
+import { z } from 'zod';
+import { prisma } from '@kbeauty/database';
+import { asyncHandler, HttpError } from '../middleware/error-handler';
+import { requireAuth, requirePermission } from '../middleware/auth';
+import { paginationSchema } from '@kbeauty/utils';
+
+export const analyticsRoutes = Router();
+
+const salesQuerySchema = paginationSchema.extend({
+  period: z.enum(['daily', 'weekly', 'monthly']).default('daily'),
+  days: z.coerce.number().int().positive().max(365).default(30),
+  channelId: z.string().cuid().optional(),
+  dateFrom: z.string().datetime().optional(),
+  dateTo: z.string().datetime().optional(),
+});
+
+const topProductsQuerySchema = z.object({
+  limit: z.coerce.number().int().positive().max(100).default(10),
+  period: z.string().default('30d'),
+  metric: z.enum(['revenue', 'units', 'orders']).default('revenue'),
+  categoryId: z.string().cuid().optional(),
+});
+
+const cohortsQuerySchema = z.object({ months: z.coerce.number().int().positive().max(24).default(12) });
+const kpisQuerySchema = z.object({ period: z.string().default('30d'), compareToPrevious: z.coerce.boolean().default(true) });
+
+analyticsRoutes.get('/sales', requireAuth, requirePermission('analytics:read'), asyncHandler(async (req, res) => {
+  const params = salesQuerySchema.parse(req.query);
+  const dateTo = params.dateTo ? new Date(params.dateTo) : new Date();
+  const dateFrom = params.dateFrom ? new Date(params.dateFrom) : new Date(dateTo.getTime() - params.days * 24 * 60 * 60 * 1000);
+  const where: any = { date: { gte: dateFrom, lte: dateTo } };
+  if (params.channelId) where.channelId = params.channelId;
+  const snapshots = await prisma.dailySalesSnapshot.findMany({ where, orderBy: { date: 'asc' } });
+  let data = snapshots;
+  if (params.period === 'weekly') data = aggregateByWeek(snapshots);
+  else if (params.period === 'monthly') data = aggregateByMonth(snapshots);
+  const totals = snapshots.reduce((acc, s) => ({ totalOrders: acc.totalOrders + s.totalOrders, totalRevenue: acc.totalRevenue + Number(s.totalRevenue), totalUnits: acc.totalUnits + s.totalUnits, newCustomers: acc.newCustomers + s.newCustomers, returningCustomers: acc.returningCustomers + s.returningCustomers }), { totalOrders: 0, totalRevenue: 0, totalUnits: 0, newCustomers: 0, returningCustomers: 0 });
+  const avgOrderValue = totals.totalOrders > 0 ? totals.totalRevenue / totals.totalOrders : 0;
+  res.json({ period: params.period, dateRange: { from: dateFrom.toISOString(), to: dateTo.toISOString() }, data, totals: { ...totals, avgOrderValue } });
+}));
+
+analyticsRoutes.get('/products/top', requireAuth, requirePermission('analytics:read'), asyncHandler(async (req, res) => {
+  const params = topProductsQuerySchema.parse(req.query);
+  const days = parsePeriod(params.period);
+  const dateFrom = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const where: any = { date: { gte: dateFrom } };
+  if (params.categoryId) where.product = { categoryId: params.categoryId };
+  const snapshots = await prisma.productPerformanceSnapshot.findMany({ where, include: { product: { include: { category: true, brand: true, images: { where: { isPrimary: true }, take: 1 } } }, variant: true } });
+  const productMap = new Map<string, any>();
+  for (const snap of snapshots) { const key = snap.variantId ? `${snap.productId}:${snap.variantId}` : snap.productId; const existing = productMap.get(key) || { product: snap.product, variant: snap.variant, views: 0, addToCarts: 0, orders: 0, unitsSold: 0, revenue: 0 }; existing.views += snap.views; existing.addToCarts += snap.addToCarts; existing.orders += snap.orders; existing.unitsSold += snap.unitsSold; existing.revenue += Number(snap.revenue); productMap.set(key, existing); }
+  const sorted = Array.from(productMap.values()).sort((a, b) => { switch (params.metric) { case 'revenue': return b.revenue - a.revenue; case 'units': return b.unitsSold - a.unitsSold; case 'orders': return b.orders - a.orders; } });
+  const topProducts = sorted.slice(0, params.limit).map(p => ({ product: p.product, variant: p.variant, views: p.views, addToCarts: p.addToCarts, orders: p.orders, unitsSold: p.unitsSold, revenue: p.revenue, conversionRate: p.views > 0 ? p.orders / p.views : 0, avgPrice: p.unitsSold > 0 ? p.revenue / p.unitsSold : 0 }));
+  res.json({ products: topProducts, period: params.period, metric: params.metric });
+}));
+
+analyticsRoutes.get('/customers/cohorts', requireAuth, requirePermission('analytics:read'), asyncHandler(async (req, res) => {
+  const params = cohortsQuerySchema.parse(req.query);
+  const cohorts = await prisma.customerCohortSnapshot.findMany({ where: { cohortMonth: { gte: new Date(Date.now() - params.months * 30 * 24 * 60 * 60 * 1000) } }, orderBy: [{ cohortMonth: 'desc' }, { periodMonth: 'asc' }] });
+  const cohortMap = new Map<string, any>();
+  for (const c of cohorts) { const key = c.cohortMonth.toISOString().split('T')[0]; if (!cohortMap.has(key)) { cohortMap.set(key, { cohortMonth: key, totalCustomers: c.totalCustomers, periods: [] }); } cohortMap.get(key).periods.push({ periodMonth: c.periodMonth, activeCustomers: c.activeCustomers, retentionRate: Number(c.retentionRate), revenue: Number(c.revenue), avgRevenuePerUser: Number(c.avgRevenuePerUser) }); }
+  const formatted = Array.from(cohortMap.values()).sort((a, b) => b.cohortMonth.localeCompare(a.cohortMonth));
+  res.json({ cohorts: formatted, months: params.months });
+}));
+
+analyticsRoutes.get('/kpis', requireAuth, requirePermission('analytics:read'), asyncHandler(async (req, res) => {
+  const params = kpisQuerySchema.parse(req.query);
+  const days = parsePeriod(params.period);
+  const dateFrom = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const dateTo = new Date();
+  const prevDateFrom = new Date(dateFrom.getTime() - days * 24 * 60 * 60 * 1000);
+  const prevDateTo = new Date(dateFrom);
+  const [currentOrders, currentRevenue, currentCustomers, currentAOV] = await Promise.all([prisma.order.count({ where: { createdAt: { gte: dateFrom, lte: dateTo }, status: { notIn: ['CANCELLED', 'REFUNDED'] } } }), prisma.order.aggregate({ where: { createdAt: { gte: dateFrom, lte: dateTo }, status: { notIn: ['CANCELLED', 'REFUNDED'] } }, _sum: { totalAmount: true } }), prisma.user.count({ where: { role: 'CUSTOMER', createdAt: { gte: dateFrom, lte: dateTo } } }), prisma.order.aggregate({ where: { createdAt: { gte: dateFrom, lte: dateTo }, status: { notIn: ['CANCELLED', 'REFUNDED'] } }, _avg: { totalAmount: true } })]);
+  const current = { orders: currentOrders, revenue: Number(currentRevenue._sum.totalAmount || 0), customers: currentCustomers, aov: Number(currentAOV._avg.totalAmount || 0) };
+  let previous = null;
+  if (params.compareToPrevious) { const [prevOrders, prevRevenue, prevCustomers, prevAOV] = await Promise.all([prisma.order.count({ where: { createdAt: { gte: prevDateFrom, lte: prevDateTo }, status: { notIn: ['CANCELLED', 'REFUNDED'] } } }), prisma.order.aggregate({ where: { createdAt: { gte: prevDateFrom, lte: prevDateTo }, status: { notIn: ['CANCELLED', 'REFUNDED'] } }, _sum: { totalAmount: true } }), prisma.user.count({ where: { role: 'CUSTOMER', createdAt: { gte: prevDateFrom, lte: prevDateTo } } }), prisma.order.aggregate({ where: { createdAt: { gte: prevDateFrom, lte: prevDateTo }, status: { notIn: ['CANCELLED', 'REFUNDED'] } }, _avg: { totalAmount: true } })]); previous = { orders: prevOrders, revenue: Number(prevRevenue._sum.totalAmount || 0), customers: prevCustomers, aov: Number(prevAOV._avg.totalAmount || 0) }; }
+  const growth = previous ? { orders: previous.orders > 0 ? ((current.orders - previous.orders) / previous.orders) * 100 : 0, revenue: previous.revenue > 0 ? ((current.revenue - previous.revenue) / previous.revenue) * 100 : 0, customers: previous.customers > 0 ? ((current.customers - previous.customers) / previous.customers) * 100 : 0, aov: previous.aov > 0 ? ((current.aov - previous.aov) / previous.aov) * 100 : 0 } : null;
+  res.json({ period: params.period, current, previous, growth, conversionRate: 0 });
+}));
+
+function parsePeriod(period: string): number { const match = period.match(/^(\d+)([dwmy])$/); if (!match) return 30; const value = parseInt(match[1], 10); const unit = match[2]; switch (unit) { case 'd': return value; case 'w': return value * 7; case 'm': return value * 30; case 'y': return value * 365; default: return 30; } }
+function aggregateByWeek(snapshots: any[]) { const weekMap = new Map<string, any>(); for (const s of snapshots) { const weekStart = getWeekStart(new Date(s.date)); const key = weekStart.toISOString().split('T')[0]; const existing = weekMap.get(key) || { date: weekStart, totalOrders: 0, totalRevenue: 0, totalUnits: 0, newCustomers: 0, returningCustomers: 0 }; existing.totalOrders += s.totalOrders; existing.totalRevenue += Number(s.totalRevenue); existing.totalUnits += s.totalUnits; existing.newCustomers += s.newCustomers; existing.returningCustomers += s.returningCustomers; weekMap.set(key, existing); } return Array.from(weekMap.values()).sort((a, b) => a.date.getTime() - b.date.getTime()); }
+function aggregateByMonth(snapshots: any[]) { const monthMap = new Map<string, any>(); for (const s of snapshots) { const date = new Date(s.date); const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`; const existing = monthMap.get(key) || { date: new Date(date.getFullYear(), date.getMonth(), 1), totalOrders: 0, totalRevenue: 0, totalUnits: 0, newCustomers: 0, returningCustomers: 0 }; existing.totalOrders += s.totalOrders; existing.totalRevenue += Number(s.totalRevenue); existing.totalUnits += s.totalUnits; existing.newCustomers += s.newCustomers; existing.returningCustomers += s.returningCustomers; monthMap.set(key, existing); } return Array.from(monthMap.values()).sort((a, b) => a.date.getTime() - b.date.getTime()); }
+function getWeekStart(date: Date): Date { const d = new Date(date); d.setDate(d.getDate() - d.getDay()); d.setHours(0, 0, 0, 0); return d; }

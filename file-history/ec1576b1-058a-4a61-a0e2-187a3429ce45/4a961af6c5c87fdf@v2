@@ -1,0 +1,512 @@
+"""
+Visual Prompts Generator - Midjourney/DALL-E prompts for perfume content
+Generates optimized prompts by olfactory family, format, and brand aesthetic
+"""
+import random
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from content.generators.fragrance_profiler import FragranceProfile as Fragrance
+from content.generators.fragrance_profiler import Occasion, OlfactoryFamily, Season
+from content.generators.fragrance_profiler import get_database as get_profiler
+from content.generators.hashtag_clusters import HashtagCategory
+
+
+class VisualFormat(str, Enum):
+    FEED_SQUARE = "feed_square"
+    FEED_PORTRAIT = "feed_portrait"
+    REEL = "reel"
+    STORY = "story"
+    CAROUSEL = "carousel"
+    HIGHLIGHT_COVER = "highlight_cover"
+    AD_CREATIVE = "ad_creative"
+
+
+class VisualStyle(str, Enum):
+    MINIMALIST = "minimalist"
+    LUXURY_EDITORIAL = "luxury_editorial"
+    MOODY_ATMOSPHERIC = "moody_atmospheric"
+    BRIGHT_AIRY = "bright_airy"
+    DARK_DRAMATIC = "dark_dramatic"
+    NATURAL_ORGANIC = "natural_organic"
+    SCIENTIFIC_CLINICAL = "scientific_clinical"
+    VINTAGE_NOIR = "vintage_noir"
+    DREAMY_ETHEREAL = "dreamy_ethereal"
+    BOLD_GRAPHIC = "bold_graphic"
+
+
+class CameraAngle(str, Enum):
+    MACRO = "macro"
+    HERO = "hero"
+    LIFESTYLE = "lifestyle"
+    FLATLAY = "flatlay"
+    PORTRAIT = "portrait"
+    DETAIL = "detail"
+    ENVIRONMENTAL = "environmental"
+
+
+class LightingStyle(str, Enum):
+    NATURAL_WINDOW = "natural_window_light"
+    GOLDEN_HOUR = "golden_hour"
+    STUDIO_SOFTBOX = "studio_softbox"
+    DRAMATIC_RIM = "dramatic_rim_light"
+    VOLUMETRIC = "volumetric_god_rays"
+    HIGH_KEY = "high_key_bright"
+    LOW_KEY = "low_key_chiaroscuro"
+    NEON_ACCENT = "neon_accent"
+    CANDLELIGHT = "candlelight_warm"
+
+
+@dataclass
+class PromptTemplate:
+    name: str
+    category: HashtagCategory
+    best_for: list[str]
+    template: str
+    aspect_ratio: str
+    variables: list[str]
+
+
+class VisualPromptGenerator:
+    def __init__(self):
+        self.profiler = get_profiler()
+        self._templates = self._load_templates()
+
+    def _load_templates(self) -> list[PromptTemplate]:
+        return [
+            # Hero bottle shots
+            PromptTemplate(
+                name="hero_bottle_minimalist",
+                category=HashtagCategory.FRAGRANCE_GENERAL,
+                best_for=["hero_shots", "product_focus", "feed"],
+                template="Luxury perfume bottle {bottle_description}, {brand_name} {fragrance_name}, centered composition, clean minimalist background, {lighting}, {color_palette}, ultra sharp 8k, commercial photography, advertising quality",
+                aspect_ratio="4:5",
+                variables=["bottle_description", "brand_name", "fragrance_name", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="hero_bottle_dramatic",
+                category=HashtagCategory.FRAGRANCE_GENERAL,
+                best_for=["hero_shots", "campaign_launch", "feed"],
+                template="{brand_name} {fragrance_name} perfume bottle, {bottle_description}, dramatic {lighting}, {color_palette}, volumetric fog, cinematic composition, low angle hero shot, 8k resolution, masterpiece, luxury advertising",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="hero_bottle_moody",
+                category=HashtagCategory.MOOD_VIBE,
+                best_for=["hero_shots", "mood_atmosphere", "feed"],
+                template="Moody atmospheric shot of {brand_name} {fragrance_name}, {bottle_description}, {lighting}, {color_palette}, mysterious ethereal atmosphere, selective focus, shallow depth of field, fine art photography",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+
+            # Note visualization
+            PromptTemplate(
+                name="top_notes_visualization",
+                category=HashtagCategory.NOTE_SPECIFIC,
+                best_for=["note_education", "carousel"],
+                template="Visual essence of top notes: {top_notes}, {fragrance_name} by {brand_name}, fresh bright {lighting}, {color_palette}, macro photography, ingredient visualization, particle effects, dewdrops, citrus zest, green leaves, scientific accuracy meets artistic beauty",
+                aspect_ratio="1:1",
+                variables=["top_notes", "fragrance_name", "brand_name", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="heart_notes_bloom",
+                category=HashtagCategory.NOTE_SPECIFIC,
+                best_for=["note_education", "carousel"],
+                template="Heart notes blooming: {heart_notes}, {fragrance_name} by {brand_name}, {lighting}, {color_palette}, flowers opening in slow motion, petals unfurling, golden hour warmth, romantic dreamy atmosphere, high speed photography aesthetic",
+                aspect_ratio="1:1",
+                variables=["heart_notes", "fragrance_name", "brand_name", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="base_notes_depth",
+                category=HashtagCategory.NOTE_SPECIFIC,
+                best_for=["note_education", "carousel"],
+                template="Deep base notes: {base_notes}, {fragrance_name} by {brand_name}, {lighting}, {color_palette}, rich textures, aged wood, amber resin, vanilla pods, musk, mysterious lingering presence, dark moody lighting, fine art still life",
+                aspect_ratio="1:1",
+                variables=["base_notes", "fragrance_name", "brand_name", "lighting", "color_palette"]
+            ),
+
+            # Seasonal
+            PromptTemplate(
+                name="spring_fresh",
+                category=HashtagCategory.SEASON,
+                best_for=["seasonal_campaign", "feed", "story"],
+                template="{brand_name} {fragrance_name} in spring setting, {bottle_description}, cherry blossoms, fresh green leaves, morning dew, soft natural light, pastel color palette, renewal and freshness, bright airy atmosphere, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="summer_solar",
+                category=HashtagCategory.SEASON,
+                best_for=["seasonal_campaign", "reel_planning", "feed"],
+                template="Summer vibes with {brand_name} {fragrance_name}, {bottle_description}, golden sunlight, heat haze, beach or poolside, water droplets on glass, solar flares, vibrant {color_palette}, vacation mood, high key bright, 8k",
+                aspect_ratio="9:16",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="autumn_cozy",
+                category=HashtagCategory.SEASON,
+                best_for=["seasonal_campaign", "feed", "carousel"],
+                template="Autumn atmosphere: {brand_name} {fragrance_name}, {bottle_description}, fallen leaves, warm golden light, cozy sweater texture, amber {color_palette}, intimate comforting mood, golden hour, rich textures, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="winter_elegant",
+                category=HashtagCategory.SEASON,
+                best_for=["seasonal_campaign", "feed", "campaign_launch"],
+                template="Winter elegance: {brand_name} {fragrance_name}, {bottle_description}, frost crystals, candlelight, velvet textures, deep {color_palette}, sophisticated holiday mood, low key dramatic lighting, luxury holiday campaign, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+
+            # Occasion
+            PromptTemplate(
+                name="date_night_romantic",
+                category=HashtagCategory.OCCASION,
+                best_for=["occasion_based", "feed", "story"],
+                template="Romantic date night: {brand_name} {fragrance_name} on vanity, {bottle_description}, candlelit dinner background, rose petals, champagne glasses, soft {lighting}, warm {color_palette}, intimate luxurious, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="office_professional",
+                category=HashtagCategory.OCCASION,
+                best_for=["occasion_based", "feed", "carousel"],
+                template="Professional office setting: {brand_name} {fragrance_name}, {bottle_description}, modern desk, laptop, notebook, clean {lighting}, crisp {color_palette}, sophisticated daily wear, minimalist composition, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="formal_event_glamour",
+                category=HashtagCategory.OCCASION,
+                best_for=["occasion_based", "campaign_launch", "feed"],
+                template="Black tie event: {brand_name} {fragrance_name}, {bottle_description}, evening gown tuxedo, champagne, crystal chandeliers, dramatic {lighting}, luxurious {color_palette}, glamorous red carpet ready, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+
+            # Mood/Vibe
+            PromptTemplate(
+                name="dreamy_ethereal_mood",
+                category=HashtagCategory.MOOD_VIBE,
+                best_for=["mood_atmosphere", "feed", "story"],
+                template="Dreamy ethereal: {brand_name} {fragrance_name}, {bottle_description}, floating in clouds, soft bokeh, iridescent {color_palette}, magical surreal, {lighting}, weightless, fine art fantasy, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="bold_graphic_pop",
+                category=HashtagCategory.MOOD_VIBE,
+                best_for=["mood_atmosphere", "feed"],
+                template="Bold graphic pop art: {brand_name} {fragrance_name}, {bottle_description}, high contrast, vibrant {color_palette}, geometric shapes, color blocking, modern artistic, {lighting}, commercial advertising style, 8k",
+                aspect_ratio="1:1",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+
+            # Campaign launch
+            PromptTemplate(
+                name="campaign_hero_shot",
+                category=HashtagCategory.CAMPAIGN,
+                best_for=["campaign_launch", "feed", "ad_creative"],
+                template="Campaign hero: {brand_name} {fragrance_name}, {bottle_description}, epic {lighting}, signature {color_palette}, grand scale, cinematic composition, billboard quality, luxury brand campaign, 8k masterpiece",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="campaign_lifestyle",
+                category=HashtagCategory.CAMPAIGN,
+                best_for=["campaign_launch", "feed", "carousel"],
+                template="Lifestyle campaign: {brand_name} {fragrance_name} in use, {bottle_description}, real person applying, natural moment, {lighting}, authentic {color_palette}, relatable aspirational, documentary style, 8k",
+                aspect_ratio="4:5",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+
+            # Reel concepts
+            PromptTemplate(
+                name="reel_hook_macro",
+                category=HashtagCategory.CONTENT_TYPE,
+                best_for=["reel_planning", "hook"],
+                template="Reel hook frame: Extreme macro of {top_notes} essence, liquid swirling, bubbles, {brand_name} {fragrance_name}, hypnotic, {lighting}, {color_palette}, 9:16 vertical, high speed capture, 8k",
+                aspect_ratio="9:16",
+                variables=["top_notes", "brand_name", "fragrance_name", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="reel_application",
+                category=HashtagCategory.CONTENT_TYPE,
+                best_for=["reel_planning", "application"],
+                template="Reel application: Elegant hand spraying {brand_name} {fragrance_name}, {bottle_description}, wrist/neck, slow motion, satisfaction, {lighting}, {color_palette}, 9:16 vertical, sensory ASMR visual, 8k",
+                aspect_ratio="9:16",
+                variables=["brand_name", "fragrance_name", "bottle_description", "lighting", "color_palette"]
+            ),
+            PromptTemplate(
+                name="reel_transition",
+                category=HashtagCategory.CONTENT_TYPE,
+                best_for=["reel_planning", "transition"],
+                template="Reel transition: {brand_name} {fragrance_name} bottle morphing into {heart_notes} nature scene, magical particles, {lighting}, {color_palette}, smooth seamless, 9:16 vertical, VFX quality, 8k",
+                aspect_ratio="9:16",
+                variables=["brand_name", "fragrance_name", "heart_notes", "lighting", "color_palette"]
+            ),
+
+            # Story backgrounds
+            PromptTemplate(
+                name="story_minimal_bg",
+                category=HashtagCategory.CONTENT_TYPE,
+                best_for=["story_background", "text_overlay"],
+                template="Clean minimal background for Story: {color_palette} gradient, subtle {bottle_description} silhouette, {lighting}, negative space for text, {brand_name} {fragrance_name}, 9:16 vertical, 8k",
+                aspect_ratio="9:16",
+                variables=["color_palette", "bottle_description", "lighting", "brand_name", "fragrance_name"]
+            ),
+            PromptTemplate(
+                name="story_atmospheric_bg",
+                category=HashtagCategory.CONTENT_TYPE,
+                best_for=["story_background", "mood_atmosphere"],
+                template="Atmospheric Story background: {brand_name} {fragrance_name} mood, {color_palette} fog, volumetric {lighting}, mysterious, ethereal, space for interactive elements, 9:16 vertical, 8k",
+                aspect_ratio="9:16",
+                variables=["brand_name", "fragrance_name", "color_palette", "lighting"]
+            ),
+        ]
+
+    def get_templates(
+        self,
+        category: HashtagCategory | None = None,
+        best_for: str | None = None,
+    ) -> list[PromptTemplate]:
+        """Get templates filtered by category and/or best_for."""
+        templates = self._templates
+        if category:
+            templates = [t for t in templates if t.category == category]
+        if best_for:
+            templates = [t for t in templates if best_for in t.best_for]
+        return templates
+
+    def _get_family_palette(self, family: OlfactoryFamily) -> dict:
+        palettes = {
+            OlfactoryFamily.FLORAL: {
+                "primary": ["#F8E8F0", "#E8B4D0", "#D4A5C0"],
+                "secondary": ["#FFFFFF", "#F5F5F5", "#E0E0E0"],
+                "accent": ["#C03980", "#E91E63", "#D81B60"],
+                "mood": "soft, romantic, petals, bloom, delicate",
+            },
+            OlfactoryFamily.ORIENTAL_AMBER: {
+                "primary": ["#2C1810", "#4A2C2A", "#8B4513"],
+                "secondary": ["#1A1A1A", "#2D2D2D", "#3D3D3D"],
+                "accent": ["#FFD700", "#FFA500", "#CD853F"],
+                "mood": "warm, golden, amber, resinous, opulent, spice",
+            },
+            OlfactoryFamily.WOODY: {
+                "primary": ["#3D2B1F", "#5D4E37", "#8B7355"],
+                "secondary": ["#1C1C1C", "#2F2F2F", "#4A4A4A"],
+                "accent": ["#8B4513", "#A0522D", "#CD853F"],
+                "mood": "earthy, bark, moss, forest, grounding, dry",
+            },
+            OlfactoryFamily.FRESH: {
+                "primary": ["#E8F5E9", "#C8E6C9", "#A5D6A7"],
+                "secondary": ["#FFFFFF", "#F1F8E9", "#E8F5E9"],
+                "accent": ["#4CAF50", "#2E7D32", "#009688"],
+                "mood": "crisp, green, citrus, water, air, clean, vibrant",
+            },
+            OlfactoryFamily.GOURMAND: {
+                "primary": ["#FFF8E1", "#FFECB3", "#FFE082"],
+                "secondary": ["#FFFFFF", "#FFFDE7", "#FFF8E1"],
+                "accent": ["#FFB300", "#FFA000", "#FF8F00"],
+                "mood": "creamy, sweet, vanilla, caramel, edible, comforting",
+            },
+            OlfactoryFamily.CHYPRE: {
+                "primary": ["#2F2F2F", "#4A4A4A", "#6B5B4A"],
+                "secondary": ["#1A1A1A", "#2D2D2D", "#3D3D3D"],
+                "accent": ["#8B7355", "#A0937D", "#B8860B"],
+                "mood": "sophisticated, mossy, bergamot, patchouli, vintage, elegant",
+            },
+            OlfactoryFamily.FOUGERE: {
+                "primary": ["#1B3A2F", "#2E5D4A", "#4A7C59"],
+                "secondary": ["#0D1F1A", "#1A3326", "#2D4A3A"],
+                "accent": ["#7BA05B", "#8FBC8F", "#98FB98"],
+                "mood": "herbal, lavender, coumarin, barbershop, classic, green",
+            },
+        }
+        return palettes.get(family, palettes[OlfactoryFamily.WOODY])
+
+    def _get_bottle_description(self, fragrance: Fragrance) -> str:
+        bottle_styles = {
+            OlfactoryFamily.FLORAL: "elegant curved glass bottle with silver cap, feminine silhouette",
+            OlfactoryFamily.ORIENTAL_AMBER: "heavy weighted glass bottle with gold cap, art deco geometry, amber liquid",
+            OlfactoryFamily.WOODY: "matte dark glass bottle with wooden cap, minimalist rectangular, deep brown liquid",
+            OlfactoryFamily.FRESH: "clear light glass bottle with white cap, clean lines, water-clear liquid",
+            OlfactoryFamily.GOURMAND: "creamy opaque glass bottle with rose gold cap, soft curves, golden liquid",
+            OlfactoryFamily.CHYPRE: "vintage-inspired glass bottle with bakelite cap, classic chypre silhouette",
+            OlfactoryFamily.FOUGERE: "barbershop-style glass bottle with metallic cap, fougere green liquid",
+        }
+        return bottle_styles.get(fragrance.olfactory_family, "luxury glass perfume bottle")
+
+    def _get_lighting(self, style: str | None = None) -> str:
+        lightings = {
+            "studio": "professional studio softbox lighting, even illumination",
+            "natural": "soft natural window light, gentle shadows",
+            "golden": "golden hour lighting, warm glow, long shadows",
+            "dramatic": "dramatic rim light, edge glow, separation from background",
+            "volumetric": "volumetric lighting, god rays, atmospheric",
+            "high_key": "high key lighting, bright, minimal shadows",
+            "low_key": "low key lighting, chiaroscuro, deep shadows",
+            "neon": "neon accent lighting, colorful rim, cyberpunk vibe",
+            "candle": "warm candlelight, flickering, intimate",
+        }
+        if style and style in lightings:
+            return lightings[style]
+        return random.choice(list(lightings.values()))
+
+    def _get_color_palette(self, family: OlfactoryFamily) -> str:
+        palette = self._get_family_palette(family)
+        colors = palette["primary"] + palette["accent"]
+        return ", ".join(random.sample(colors, min(3, len(colors))))
+
+    def generate_prompt(
+        self,
+        fragrance: Fragrance,
+        template_name: str | None = None,
+        category: HashtagCategory | None = None,
+        best_for: str | None = None,
+        custom_variables: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Generate a visual prompt for the fragrance."""
+        # Select template
+        if template_name:
+            template = next((t for t in self._templates if t.name == template_name), None)
+            if not template:
+                raise ValueError(f"Template {template_name} not found")
+        else:
+            templates = self.get_templates(category=category, best_for=best_for)
+            if not templates:
+                templates = self._templates
+            template = random.choice(templates)
+
+        # Build variables
+        palette = self._get_family_palette(fragrance.olfactory_family)
+        top_notes = ", ".join([n.name for n in fragrance.notes if n.position.value == "top"][:3])
+        heart_notes = ", ".join([n.name for n in fragrance.notes if n.position.value == "heart"][:3])
+        base_notes = ", ".join([n.name for n in fragrance.notes if n.position.value == "base"][:3])
+
+        variables = {
+            "brand_name": fragrance.brand,
+            "fragrance_name": fragrance.name,
+            "bottle_description": self._get_bottle_description(fragrance),
+            "top_notes": top_notes or "fresh citrus",
+            "heart_notes": heart_notes or "floral heart",
+            "base_notes": base_notes or "warm woods",
+            "lighting": self._get_lighting(),
+            "color_palette": self._get_color_palette(fragrance.olfactory_family),
+            "olfactory_family": fragrance.olfactory_family.value.replace("_", " "),
+        }
+
+        if custom_variables:
+            variables.update(custom_variables)
+
+        # Fill template
+        prompt = template.template
+        for key, value in variables.items():
+            prompt = prompt.replace(f"{{{key}}}", value)
+
+        # Build Midjourney prompt
+        mj_prompt = f"{prompt} --ar {template.aspect_ratio} --v 6.0 --style raw"
+
+        negative_prompt = (
+            "blurry, low quality, pixelated, distorted, deformed, ugly, bad anatomy, "
+            "extra limbs, missing limbs, floating, watermark, text, logo, signature, "
+            "username, border, frame, oversaturated, underexposed, overexposed, noise, "
+            "grain, artifacts, compression, jpeg artifacts, ugly bottle, cheap packaging, "
+            "plastic look, fake, synthetic, amateur, cluttered, messy, chaotic"
+        )
+
+        return {
+            "prompt": prompt,
+            "midjourney_prompt": mj_prompt,
+            "negative_prompt": negative_prompt,
+            "aspect_ratio": template.aspect_ratio,
+            "template": template.name,
+            "category": template.category.value if template.category else None,
+            "best_for": template.best_for,
+            "variables_used": variables,
+        }
+
+    def generate_prompt_set(
+        self,
+        fragrance: Fragrance,
+        count: int = 4,
+        category: HashtagCategory | None = None,
+        best_for: str | None = None,
+        diversify: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Generate a set of diverse prompts for A/B testing."""
+        templates = self.get_templates(category=category, best_for=best_for)
+        if not templates:
+            templates = self._templates
+
+        if diversify and len(templates) > count:
+            selected = random.sample(templates, count)
+        else:
+            selected = random.choices(templates, k=min(count, len(templates)))
+
+        results = []
+        for template in selected:
+            result = self.generate_prompt(fragrance, template_name=template.name)
+            results.append(result)
+
+        return results
+
+
+# Factory functions
+def create_product_photography_generator() -> VisualPromptGenerator:
+    """Factory function to create a VisualPromptGenerator optimized for product photography."""
+    return VisualPromptGenerator()
+
+
+def create_reel_concept_generator() -> VisualPromptGenerator:
+    """Factory function to create a VisualPromptGenerator optimized for Reel concepts."""
+    return VisualPromptGenerator()
+
+
+def create_campaign_visual_generator() -> VisualPromptGenerator:
+    """Factory function to create a VisualPromptGenerator optimized for campaign visuals."""
+    return VisualPromptGenerator()
+
+
+def create_story_background_generator() -> VisualPromptGenerator:
+    """Factory function to create a VisualPromptGenerator optimized for Story backgrounds."""
+    return VisualPromptGenerator()
+
+
+if __name__ == "__main__":
+    gen = VisualPromptGenerator()
+    profiler = get_profiler()
+
+    # Test with first fragrance in database
+    fragrances = list(profiler._fragrances.values())
+    if fragrances:
+        fragrance = fragrances[0]
+        print(f"=== Testing with {fragrance.name} ===")
+
+        print("\n--- Basic Prompt ---")
+        result = gen.generate_prompt(fragrance)
+        print(f"Template: {result['template']}")
+        print(f"Prompt: {result['prompt'][:200]}...")
+        print(f"MJ: {result['midjourney_prompt'][:150]}...")
+
+        print("\n--- Prompt Set (5) ---")
+        results = gen.generate_prompt_set(fragrance, count=5, diversify=True)
+        for r in results:
+            print(f"  {r['template']} ({r['aspect_ratio']}): {r['prompt'][:100]}...")
+
+        print("\n--- Reel Concepts ---")
+        reel_results = gen.generate_prompt_set(fragrance, count=3, best_for="reel_planning")
+        for r in reel_results:
+            print(f"  {r['template']}: {r['prompt'][:100]}...")
+
+        print("\n--- Templates by Category ---")
+        for cat in HashtagCategory:
+            templates = gen.get_templates(category=cat)
+            if templates:
+                print(f"  {cat.value}: {len(templates)} templates")

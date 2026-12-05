@@ -1,0 +1,267 @@
+//! Trace provider with OpenTelemetry
+
+use anyhow::Result;
+use opentelemetry::trace::{Span, SpanKind, Tracer, TracerProvider};
+use opentelemetry::KeyValue;
+use opentelemetry_sdk::trace::{SdkTracerProvider, BatchSpanProcessor, Config, RandomIdGenerator, Sampler, SpanExporter, SpanData};
+use opentelemetry_sdk::Resource;
+use opentelemetry_semantic_conventions::resource::SERVICE_NAME;
+use opentelemetry_sdk::error::OTelSdkResult;
+use std::pin::Pin;
+use std::future::Future;
+use std::sync::Arc;
+use tracing::info;
+
+use crate::exporters::TelemetryExporters;
+use crate::redaction::RedactionEngine;
+use crate::types::TracesConfig;
+
+/// No-op span exporter for default initialization
+#[derive(Debug)]
+struct NoopSpanExporter;
+
+impl SpanExporter for NoopSpanExporter {
+    fn export(&mut self, _batch: Vec<SpanData>) -> Pin<Box<dyn Future<Output = OTelSdkResult> + Send>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Trace provider
+pub struct TraceProvider {
+    config: TracesConfig,
+    exporters: Arc<TelemetryExporters>,
+    redaction: Arc<RedactionEngine>,
+    provider: SdkTracerProvider,
+    tracer: opentelemetry_sdk::trace::Tracer,
+}
+
+impl TraceProvider {
+    /// Create a new trace provider
+    pub fn new(
+        config: TracesConfig,
+        exporters: Arc<TelemetryExporters>,
+        redaction: Arc<RedactionEngine>,
+    ) -> Self {
+        let resource = Resource::builder()
+            .with_attribute(KeyValue::new(SERVICE_NAME, "netsword"))
+            .build();
+
+        // Use a no-op exporter as default; real exporter is configured via TelemetryExporters
+        let span_processor = BatchSpanProcessor::builder(NoopSpanExporter).build();
+
+        let sampler = Sampler::TraceIdRatioBased(config.sample_rate);
+
+        let provider = SdkTracerProvider::builder()
+            .with_resource(resource)
+            .with_span_processor(span_processor)
+            .with_sampler(sampler)
+            .with_id_generator(RandomIdGenerator::default())
+            .build();
+
+        let tracer = provider.tracer("netsword");
+
+        Self {
+            config,
+            exporters,
+            redaction,
+            provider,
+            tracer,
+        }
+    }
+
+    /// Create a new span (returns tracing::Span for use with tracing)
+    pub fn create_span(&self, name: &str) -> tracing::Span {
+        tracing::span!(tracing::Level::INFO, "{}", name)
+    }
+
+    /// Start a span with attributes (returns concrete SdkSpan type)
+    pub fn start_span(
+        &self,
+        name: &str,
+        kind: SpanKind,
+        attributes: Vec<(String, String)>,
+    ) -> opentelemetry_sdk::trace::Span {
+        let mut span = self.tracer
+            .span_builder(name.to_string())
+            .with_kind(kind)
+            .start(&self.tracer);
+
+        for (key, value) in attributes {
+            let mut redacted_value = value;
+            self.redaction.redact_string(&mut redacted_value, &key);
+            span.set_attribute(KeyValue::new(key, redacted_value));
+        }
+
+        span
+    }
+
+    /// Get the OpenTelemetry layer for tracing-subscriber
+    pub fn layer(&self) -> impl tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync {
+        tracing_opentelemetry::layer()
+    }
+
+    /// Get tracer
+    pub fn tracer(&self) -> opentelemetry_sdk::trace::Tracer {
+        self.tracer.clone()
+    }
+
+    /// Shutdown the trace provider
+    pub async fn shutdown(&self) -> Result<()> {
+        info!("Shutting down trace provider");
+        self.provider.shutdown()?;
+        Ok(())
+    }
+}
+
+/// Span builder for common operations
+pub struct SpanBuilder {
+    tracer: opentelemetry_sdk::trace::Tracer,
+    name: String,
+    kind: SpanKind,
+    attributes: Vec<KeyValue>,
+}
+
+impl SpanBuilder {
+    pub fn new(tracer: opentelemetry_sdk::trace::Tracer, name: impl Into<String>) -> Self {
+        Self {
+            tracer,
+            name: name.into(),
+            kind: SpanKind::Internal,
+            attributes: Vec::new(),
+        }
+    }
+
+    pub fn kind(mut self, kind: SpanKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn attribute(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.push(KeyValue::new(key.into(), value.into()));
+        self
+    }
+
+    pub fn start(self) -> opentelemetry_sdk::trace::Span {
+        let mut builder = self.tracer.span_builder(self.name).with_kind(self.kind);
+
+        let mut span = builder.start(&self.tracer);
+
+        for attr in self.attributes {
+            span.set_attribute(attr);
+        }
+
+        span
+    }
+}
+
+/// Common span attributes for network operations
+pub mod network_attributes {
+    use opentelemetry::KeyValue;
+    use std::net::IpAddr;
+
+    pub fn src_ip(ip: IpAddr) -> KeyValue {
+        KeyValue::new("net.peer.ip", ip.to_string())
+    }
+
+    pub fn dst_ip(ip: IpAddr) -> KeyValue {
+        KeyValue::new("net.host.ip", ip.to_string())
+    }
+
+    pub fn src_port(port: u16) -> KeyValue {
+        KeyValue::new("net.peer.port", port as i64)
+    }
+
+    pub fn dst_port(port: u16) -> KeyValue {
+        KeyValue::new("net.host.port", port as i64)
+    }
+
+    pub fn protocol(proto: u8) -> KeyValue {
+        let name = match proto {
+            6 => "tcp",
+            17 => "udp",
+            1 => "icmp",
+            58 => "icmpv6",
+            _ => "unknown",
+        };
+        KeyValue::new("network.protocol.name", name)
+    }
+
+    pub fn flow_id(id: &str) -> KeyValue {
+        KeyValue::new("netsword.flow_id", id.to_string())
+    }
+
+    pub fn direction(dir: &str) -> KeyValue {
+        KeyValue::new("network.direction", dir.to_string())
+    }
+
+    pub fn bytes(bytes: u64) -> KeyValue {
+        KeyValue::new("network.bytes", bytes as i64)
+    }
+
+    pub fn packets(packets: u64) -> KeyValue {
+        KeyValue::new("network.packets", packets as i64)
+    }
+}
+
+/// Common span attributes for detection operations
+pub mod detection_attributes {
+    use opentelemetry::KeyValue;
+
+    pub fn rule_id(id: &str) -> KeyValue {
+        KeyValue::new("netsword.rule_id", id.to_string())
+    }
+
+    pub fn rule_type(rule_type: &str) -> KeyValue {
+        KeyValue::new("netsword.rule_type", rule_type.to_string())
+    }
+
+    pub fn severity(severity: &str) -> KeyValue {
+        KeyValue::new("netsword.severity", severity.to_string())
+    }
+
+    pub fn mitre_technique(technique: &str) -> KeyValue {
+        KeyValue::new("attack.technique", technique.to_string())
+    }
+
+    pub fn action_taken(action: &str) -> KeyValue {
+        KeyValue::new("netsword.action_taken", action.to_string())
+    }
+
+    pub fn action_status(status: &str) -> KeyValue {
+        KeyValue::new("netsword.action_status", status.to_string())
+    }
+}
+
+/// Common span attributes for response operations
+pub mod response_attributes {
+    use opentelemetry::KeyValue;
+
+    pub fn action_type(action: &str) -> KeyValue {
+        KeyValue::new("netsword.response.action_type", action.to_string())
+    }
+
+    pub fn target(target: &str) -> KeyValue {
+        KeyValue::new("netsword.response.target", target.to_string())
+    }
+
+    pub fn approval_required(required: bool) -> KeyValue {
+        KeyValue::new("netsword.response.approval_required", required)
+    }
+
+    pub fn approval_status(status: &str) -> KeyValue {
+        KeyValue::new("netsword.response.approval_status", status.to_string())
+    }
+
+    pub fn rollback_performed(performed: bool) -> KeyValue {
+        KeyValue::new("netsword.response.rollback", performed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_trace_provider() {
+    }
+}

@@ -1,0 +1,562 @@
+# Operational Runbook
+
+## Overview
+
+This runbook covers operational procedures for the Perfume Marketing Automation system. It includes incident response, scaling procedures, maintenance tasks, and emergency contacts.
+
+## Service Inventory
+
+| Service | Port | Health Endpoint | Critical? | SLA |
+|---------|------|-----------------|-----------|-----|
+| API (FastAPI) | 8000 | `/health` | Yes | 99.9% |
+| Worker | N/A | Queue depth | Yes | 99.5% |
+| Scheduler | N/A | Cron status | Yes | 99.9% |
+| PostgreSQL | 5432 | `pg_isready` | Yes | 99.9% |
+| Redis | 6379 | `PING` | Yes | 99.9% |
+| Prometheus | 9090 | `/-/healthy` | No | 99.5% |
+| Grafana | 3000 | `/api/health` | No | 99.5% |
+| Tempo | 3200 | `/ready` | No | 99.5% |
+| OTEL Collector | 4317/4318 | N/A | No | 99.5% |
+
+## Incident Response
+
+### Severity Levels
+
+| Severity | Definition | Response Time | Escalation |
+|----------|------------|---------------|------------|
+| **P0** | Service down, data loss, compliance violation | <15 min | Platform Lead → VP Engineering |
+| **P1** | Degraded performance, API quota exhausted, hook failure | <1 hour | DevOps Lead → Platform Lead |
+| **P2** | Content quality below threshold, non-critical bug | <4 hours | Content Strategist → DevOps |
+| **P3** | Enhancement, optimization, documentation | Next sprint | Team |
+
+### P0: Service Down
+
+**Symptoms**: API health check failing, 5xx errors >5%, database unreachable
+
+**Immediate Actions**:
+1. Check dashboard: `https://grafana.perfume.internal/d/overview`
+2. Check logs: `kubectl logs -n perfume-prod -l app=perfume-api --tail=100`
+3. Check Kubernetes events: `kubectl get events -n perfume-prod --sort-by='.lastTimestamp'`
+4. If API pods crashing: `kubectl describe pod -n perfume-prod -l app=perfume-api`
+
+**Common Causes & Fixes**:
+| Cause | Diagnosis | Fix |
+|-------|-----------|-----|
+| OOM Kill | `kubectl describe pod` shows OOMKilled | Increase memory limit, investigate memory leak |
+| Database connection pool exhausted | Logs show "pool timeout" | Restart API pods, check PgBouncer, increase pool size |
+| Redis unavailable | Logs show connection refused | Check Redis pod, failover to replica |
+| ConfigMap/Secret missing | Pod events show "configmap not found" | Apply missing ConfigMap/Secret, restart pods |
+
+**Runbook Commands**:
+```bash
+# Restart API deployment
+kubectl rollout restart deployment/perfume-api -n perfume-prod
+
+# Check rollout status
+kubectl rollout status deployment/perfume-api -n perfume-prod
+
+# Scale up if needed
+kubectl scale deployment/perfume-api --replicas=10 -n perfume-prod
+
+# View recent logs
+kubectl logs -n perfume-prod -l app=perfume-api --since=10m --tail=200
+```
+
+### P1: API Quota Exhausted
+
+**Symptoms**: Rate limit hook returning EXIT_CODE=2, Meta API returning 429
+
+**Immediate Actions**:
+1. Check quota utilization in Grafana: `perfume_api_quota_utilization`
+2. Pause scheduler: `kubectl scale deployment/perfume-scheduler --replicas=0 -n perfume-prod`
+3. Drain publish queue: `redis-cli -h redis.perfume.internal LLEN queue:publish`
+4. Analyze usage pattern: `python -m src.api_clients.quota_analysis --hours 24`
+
+**Fixes**:
+- Reduce publishing frequency temporarily
+- Request quota increase from Meta (business verification required)
+- Implement stricter token bucket limits
+- Prioritize high-value content only
+
+**Commands**:
+```bash
+# Pause scheduler
+kubectl scale deployment/perfume-scheduler --replicas=0 -n perfume-prod
+
+# Check queue depth
+kubectl exec -n perfume-prod redis-master-0 -- redis-cli LLEN queue:publish
+
+# Resume after quota resets (hourly at :00)
+kubectl scale deployment/perfume-scheduler --replicas=1 -n perfume-prod
+```
+
+### P1: Hook Failure (Brand Safety / Rate Limit)
+
+**Symptoms**: Content generation blocked, EXIT_CODE=2 from hooks
+
+**Immediate Actions**:
+1. Check hook logs: `kubectl logs -n perfume-prod -l app=perfume-worker --tail=50 | grep validate_`
+2. Identify failing content: Check `evidence/raw/` for recent generations
+3. Review hook output for specific violation
+
+**Common Violations**:
+| Hook | Violation | Resolution |
+|------|-----------|------------|
+| brand_safety | Medical claim detected | Remove claim, re-generate |
+| brand_safety | Missing FTC disclosure | Add #ad #sponsored, re-validate |
+| brand_safety | Meta policy violation | Review Meta standards, adjust content |
+| rate_limits | Quota exceeded | Wait for reset, reduce frequency |
+| rate_limits | Burst detected | Increase token bucket refill rate |
+
+**Commands**:
+```bash
+# Re-run validation manually
+python -m src.validators.brand_safety_check --content evidence/raw/latest.json
+
+# Check rate limit status
+python -m src.validators.rate_limit_check --api instagram --user $(whoami)
+```
+
+### P2: Content Quality Below Threshold
+
+**Symptoms**: Grafana alerts for hook_rate <30%, save_rate <5%, share_rate <1%
+
+**Investigation**:
+1. Check recent content performance: `python -m src.analytics.report --period 7d --format json`
+2. Identify underperforming pillars/formats
+3. Review hooks and CTAs for pattern
+
+**Actions**:
+- A/B test new hook frameworks
+- Adjust content mix ratios
+- Review fragrance-to-pillar alignment
+- Update methodology if systemic
+
+## Scaling Procedures
+
+### Horizontal Pod Autoscaler (HPA) Configuration
+
+**API Deployment**:
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: perfume-api-hpa
+  namespace: perfume-prod
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: perfume-api
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Pods
+    pods:
+      metric:
+        name: http_requests_per_second
+      target:
+        type: AverageValue
+        averageValue: "100"
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 10
+        periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+      - type: Percent
+        value: 100
+        periodSeconds: 15
+      - type: Pods
+        value: 4
+        periodSeconds: 15
+      selectPolicy: Max
+```
+
+**Worker Deployment**:
+```yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: perfume-worker-hpa
+  namespace: perfume-prod
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: perfume-worker
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: External
+    external:
+      metric:
+        name: redis_queue_depth
+        selector:
+          matchLabels:
+            queue: publish
+      target:
+        type: AverageValue
+        averageValue: "50"
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600
+    scaleUp:
+      stabilizationWindowSeconds: 30
+```
+
+### Manual Scaling Commands
+
+```bash
+# Scale API for anticipated load (e.g., campaign launch)
+kubectl scale deployment/perfume-api --replicas=15 -n perfume-prod
+
+# Scale workers for queue backlog
+kubectl scale deployment/perfume-worker --replicas=8 -n perfume-prod
+
+# Emergency scale down (cost optimization)
+kubectl scale deployment/perfume-api --replicas=3 -n perfume-prod
+kubectl scale deployment/perfume-worker --replicas=2 -n perfume-prod
+```
+
+### Database Scaling
+
+**Read Replica Promotion** (if primary fails):
+```bash
+# Promote replica (Cloud SQL)
+gcloud sql instances promote-replica perfume-postgres-replica \
+  --project=perfume-prod
+
+# Update ConfigMap with new primary endpoint
+kubectl patch configmap perfume-config -n perfume-prod \
+  -p '{"data":{"DATABASE_URL":"postgresql://user:pass@new-primary:5432/perfume_marketing"}}'
+
+# Rollout restart API to pick up new config
+kubectl rollout restart deployment/perfume-api -n perfume-prod
+```
+
+**Connection Pool Scaling** (PgBouncer):
+```bash
+# Increase pool size
+kubectl patch configmap pgbouncer-config -n perfume-prod \
+  -p '{"data":{"max_client_conn":"500","default_pool_size":"50"}}'
+
+# Restart PgBouncer
+kubectl rollout restart deployment/pgbouncer -n perfume-prod
+```
+
+### Redis Scaling
+
+**Failover to Replica**:
+```bash
+# Check Redis status
+kubectl exec -n perfume-prod redis-master-0 -- redis-cli INFO replication
+
+# Manual failover (if automatic fails)
+kubectl exec -n perfume-prod redis-replica-0 -- redis-cli REPLICAOF NO ONE
+
+# Update ConfigMap with new master
+kubectl patch configmap perfume-config -n perfume-prod \
+  -p '{"data":{"REDIS_URL":"redis://redis-replica-0:6379/0"}}'
+
+# Restart dependent services
+kubectl rollout restart deployment/perfume-api deployment/perfume-worker -n perfume-prod
+```
+
+## Maintenance Procedures
+
+### Daily Maintenance (Automated via Cron)
+
+| Task | Schedule | Command | Owner |
+|------|----------|---------|-------|
+| Database vacuum | 03:00 UTC | `pg_dump` + `vacuumdb` | Automated |
+| Log rotation | 04:00 UTC | `logrotate` | Automated |
+| Evidence archive (>90d) | 04:00 UTC | `python -m src.evidence.archive` | Automated |
+| Metrics retention | 05:00 UTC | Prometheus retention policy | Automated |
+| Quota utilization report | 06:00 UTC | `python -m src.api_clients.quota_report` | Automated |
+
+### Weekly Maintenance (Monday 02:00 UTC)
+
+```bash
+# 1. Full database backup
+pg_dump -h postgres.perfume.internal -U postgres perfume_marketing \
+  | gzip > /backups/weekly_$(date +%Y%m%d).sql.gz
+
+# 2. Verify backup integrity
+gunzip -c /backups/weekly_$(date +%Y%m%d).sql.gz | pg_restore --list > /dev/null
+
+# 3. Run analytics pipeline
+python -m src.analytics.pipeline --period weekly
+
+# 4. Generate compliance report
+python -m src.validators.compliance_report --period weekly
+
+# 5. Update fraud/bot detection models
+python -m src.analytics.bot_detection --retrain
+
+# 6. Clean up old Docker images
+docker image prune -a --filter "until=168h" --force
+```
+
+### Monthly Maintenance (1st of Month 03:00 UTC)
+
+```bash
+# 1. Rotate API credentials (Meta tokens)
+#    - Generate new long-lived tokens
+#    - Update GitHub Secrets / Secret Manager
+#    - Restart API pods
+
+# 2. Full compliance audit
+python -m src.validators.compliance_audit --period monthly
+
+# 3. Evidence chain verification
+python -m src.evidence.verify_chain --full
+
+# 4. Database index analysis
+psql -h postgres.perfume.internal -U postgres -d perfume_marketing \
+  -c "SELECT * FROM pg_stat_user_indexes WHERE idx_scan = 0;"
+
+# 5. Capacity planning review
+#    - Check disk usage trends
+#    - Review HPA scaling events
+#    - Plan next month's capacity
+
+# 6. Security scan
+trivy fs --severity HIGH,CRITICAL /app
+pip-audit --desc
+```
+
+### Quarterly Maintenance
+
+- Disaster recovery drill (restore from backup to staging)
+- Penetration testing (external vendor)
+- Dependency update (major versions)
+- Architecture review and documentation update
+- Cost optimization review
+
+## Backup & Restore
+
+### Backup Strategy
+
+| Data | Frequency | Retention | Location |
+|------|-----------|-----------|----------|
+| PostgreSQL | Daily (03:00) | 30 days | Cloud Storage /backups/daily/ |
+| PostgreSQL | Weekly (Mon) | 12 weeks | Cloud Storage /backups/weekly/ |
+| PostgreSQL | Monthly (1st) | 3 years | Cloud Storage /backups/monthly/ |
+| Redis | Daily (RDB) | 7 days | Cloud Storage /backups/redis/ |
+| Evidence | Real-time | 90 days local, 7 years archive | Cloud Storage /evidence/ |
+| Config/Secrets | On change | Indefinite | Git / Secret Manager |
+
+### Restore Procedures
+
+**PostgreSQL Point-in-Time Recovery**:
+```bash
+# 1. Identify target timestamp
+TARGET_TIME="2026-11-21 10:30:00 UTC"
+
+# 2. Restore from base backup + WAL
+gcloud sql backups restore projects/perfume-prod/instances/perfume-postgres \
+  --backup-id=BACKUP_ID \
+  --restore-time=$TARGET_TIME \
+  --target-instance=perfume-postgres-restore
+
+# 3. Verify data integrity
+psql -h perfume-postgres-restore -U postgres -d perfume_marketing \
+  -c "SELECT count(*) FROM content_pieces WHERE created_at < '$TARGET_TIME';"
+
+# 4. Switch DNS / ConfigMap to restored instance
+kubectl patch configmap perfume-config -n perfume-prod \
+  -p '{"data":{"DATABASE_URL":"postgresql://user:pass@perfume-postgres-restore:5432/perfume_marketing"}}'
+```
+
+**Redis Restore**:
+```bash
+# 1. Stop Redis writes
+kubectl scale deployment/perfume-api deployment/perfume-worker --replicas=0 -n perfume-prod
+
+# 2. Restore RDB file
+gsutil cp gs://perfume-backups/redis/dump_20261121.rdb /data/dump.rdb
+
+# 3. Restart Redis
+kubectl delete pod -n perfume-prod redis-master-0
+
+# 4. Verify
+kubectl exec -n perfume-prod redis-master-0 -- redis-cli INFO memory
+
+# 5. Restart consumers
+kubectl scale deployment/perfume-api deployment/perfume-worker --replicas=3 -n perfume-prod
+```
+
+## Deployment Procedures
+
+### Standard Deployment (Blue/Green via ArgoCD)
+
+```bash
+# 1. Build and push images
+make build push
+
+# 2. Update ArgoCD application (auto-sync)
+argocd app set perfume-api --parameter image.tag=v1.2.3
+
+# 3. Monitor rollout
+argocd app wait perfume-api --health --timeout=300
+
+# 4. Verify health
+kubectl get pods -n perfume-prod -l app=perfume-api
+curl -f https://api.perfume.internal/health
+
+# 5. Smoke test
+python -m src.api_clients.smoke_test --env production
+```
+
+### Rollback Procedure
+
+```bash
+# 1. Immediate rollback via ArgoCD
+argocd app rollback perfume-api <previous-revision>
+
+# 2. Or via kubectl
+kubectl rollout undo deployment/perfume-api -n perfume-prod
+
+# 3. Verify rollback
+kubectl rollout status deployment/perfume-api -n perfume-prod
+curl -f https://api.perfume.internal/health
+```
+
+### Emergency Hotfix Deployment
+
+```bash
+# 1. Create hotfix branch from main
+git checkout -b hotfix/quota-fix main
+
+# 2. Make minimal fix
+# ... edit files ...
+
+# 3. Build with hotfix tag
+docker build -t perfume-marketing/api:hotfix-$(date +%Y%m%d-%H%M) -f docker/Dockerfile .
+docker push perfume-marketing/api:hotfix-$(date +%Y%m%d-%H%M)
+
+# 4. Deploy to staging first
+kubectl set image deployment/perfume-api api=perfume-marketing/api:hotfix-... -n perfume-staging
+
+# 5. Verify in staging
+# ... test ...
+
+# 6. Deploy to production
+argocd app set perfume-api --parameter image.tag=hotfix-...
+
+# 7. Merge hotfix to main and develop
+git checkout main && git merge hotfix/quota-fix
+git checkout develop && git merge hotfix/quota-fix
+```
+
+## Monitoring & Alerting
+
+### Critical Alerts (PagerDuty)
+
+| Alert | Condition | Severity | Runbook |
+|-------|-----------|----------|---------|
+| API Down | `/health` failing >1 min | P0 | This runbook: P0 Service Down |
+| Quota Exhausted | Utilization >95% | P0 | This runbook: P1 Quota Exhausted |
+| Database Unavailable | `pg_isready` failing | P0 | This runbook: P0 Service Down |
+| Redis Unavailable | `PING` failing | P0 | This runbook: P0 Service Down |
+| Hook Failure Rate | >5% failures in 5 min | P1 | This runbook: P1 Hook Failure |
+| Queue Backlog | >1000 jobs for >10 min | P1 | Scale workers, investigate |
+| Content Quality Drop | Hook rate <20% for 1h | P2 | This runbook: P2 Quality Drop |
+
+### Warning Alerts (Slack #perfume-alerts)
+
+| Alert | Condition | Action |
+|-------|-----------|--------|
+| High Memory Usage | >80% for 15 min | Investigate leak, plan scale |
+| Slow API Latency | p95 >1s for 10 min | Check DB, external APIs |
+| Disk Space | >75% | Clean logs, expand volume |
+| Certificate Expiry | <30 days | Renew cert |
+| Dependency Vulnerability | CVE HIGH/CRITICAL | Schedule update |
+
+### Dashboards
+
+- **Overview**: `https://grafana.perfume.internal/d/overview` - System health
+- **API Performance**: `https://grafana.perfume.internal/d/api-perf` - Latency, errors, throughput
+- **Content Metrics**: `https://grafana.perfume.internal/d/content` - Hook/save/share rates
+- **Queue Status**: `https://grafana.perfume.internal/d/queue` - Depth, processing time, DLQ
+- **Compliance**: `https://grafana.perfume.internal/d/compliance` - FTC, GDPR, policy scores
+- **Cost**: `https://grafana.perfume.internal/d/cost` - GCP spend by service
+
+## Emergency Contacts
+
+| Role | Name | Phone | Slack | Email |
+|------|------|-------|-------|-------|
+| Platform Lead | [Name] | [Phone] | @platform-lead | platform@perfume.com |
+| DevOps Lead | [Name] | [Phone] | @devops-lead | devops@perfume.com |
+| Content Strategist | [Name] | [Phone] | @content-lead | content@perfume.com |
+| VP Engineering | [Name] | [Phone] | @vp-eng | vpeng@perfume.com |
+| Meta Partner Manager | [Name] | [Phone] | N/A | meta-partner@perfume.com |
+| Legal/Compliance | [Name] | [Phone] | @legal | legal@perfume.com |
+
+## Communication Channels
+
+| Channel | Purpose | Participants |
+|---------|---------|--------------|
+| #perfume-ops | Daily operations, deployments | Engineering, DevOps |
+| #perfume-alerts | Automated alerts (no chat) | All engineers |
+| #perfume-incidents | Active incident coordination | On-call, leads |
+| #perfume-content | Content strategy, reviews | Content, Marketing |
+| #perfume-compliance | Compliance reviews, audits | Legal, Content, Eng |
+
+## Post-Incident Process
+
+1. **Incident Closed** → Create postmortem issue in GitHub
+2. **Within 24h** → Draft postmortem with timeline, root cause, impact
+3. **Within 48h** → Review with team, assign action items
+4. **Within 1 week** → Implement preventive measures
+5. **Monthly** → Review postmortems for patterns, update runbook
+
+## Useful Commands Reference
+
+```bash
+# Kubernetes
+kubectl get pods -n perfume-prod -o wide
+kubectl logs -n perfume-prod -l app=perfume-api -f --tail=100
+kubectl exec -n perfume-prod -it perfume-api-xxx -- bash
+kubectl top pods -n perfume-prod
+kubectl describe pod -n perfume-prod perfume-api-xxx
+
+# Database
+kubectl exec -n perfume-prod postgres-0 -- psql -U postgres -d perfume_marketing
+pg_dump -h postgres.perfume.internal -U postgres perfume_marketing > backup.sql
+
+# Redis
+kubectl exec -n perfume-prod redis-master-0 -- redis-cli
+redis-cli -h redis.perfume.internal INFO
+redis-cli -h redis.perfume.internal MONITOR
+
+# Queue
+redis-cli -h redis.perfume.internal LLEN queue:publish
+redis-cli -h redis.perfume.internal LRANGE queue:publish 0 10
+redis-cli -h redis.perfume.internal LLEN queue:dlq
+
+# Metrics
+curl -s http://prometheus.perfume.internal:9090/api/v1/query?query=up
+curl -s http://api.perfume.internal:8000/metrics
+
+# Evidence
+ls -la evidence/raw/
+ls -la evidence/processed/
+cat evidence/chain_of_custody.log | tail -20
+python -m src.evidence.verify_chain
+
+# Logs
+tail -f logs/content_operations.log | jq .
+grep "ERROR" logs/content_operations.log | tail -20
+```

@@ -1,0 +1,130 @@
+'use client';
+
+import { useState, useEffect } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import { ArrowLeft, Loader2 } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { toast } from 'sonner';
+import { ProductForm } from '@/components/products/product-form';
+import { useProductsApi } from '@/lib/api/products';
+import { useCategoriesApi } from '@/lib/api/categories';
+import { useBrandsApi } from '@/lib/api/brands';
+import { useSuppliersApi } from '@/lib/api/suppliers';
+import type { Category, Brand, Product } from '@/lib/api';
+
+export default function EditProductPage() {
+  const params = useParams();
+  const router = useRouter();
+  const productId = params.id as string;
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const productsApi = useProductsApi();
+  const categoriesApi = useCategoriesApi();
+  const brandsApi = useBrandsApi();
+  const suppliersApi = useSuppliersApi();
+
+  const [product, setProduct] = useState<Product | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const { data: categoriesData, isLoading: categoriesLoading } = categoriesApi.list({ limit: 100, isActive: true });
+  const { data: brandsData, isLoading: brandsLoading } = brandsApi.list({ limit: 100, isActive: true });
+  const { data: suppliersData, isLoading: suppliersLoading } = suppliersApi.list({ limit: 100, isActive: true });
+
+  const isLoadingData = isLoading || categoriesLoading || brandsLoading || suppliersLoading;
+
+  useEffect(() => {
+    const fetchProduct = async () => {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const data = await productsApi.get(productId);
+        setProduct(data.product);
+      } catch (err: any) {
+        setError(err.message || 'Failed to load product');
+        toast.error('Failed to load product');
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    fetchProduct();
+  }, [productId, productsApi]);
+
+  const handleSubmit = async (data: any) => {
+    setIsSubmitting(true);
+    try {
+      await productsApi.update(productId, data);
+      toast.success('Product updated successfully');
+      router.push(`/products/${productId}`);
+      router.refresh();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to update product');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCancel = () => {
+    router.push(`/products/${productId}`);
+  };
+
+  if (isLoadingData) {
+    return (
+      <div className="flex items-center justify-center h-[calc(100vh-200px)]">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (error || !product) {
+    return (
+      <div className="max-w-4xl mx-auto space-y-6">
+        <div className="flex items-center gap-4">
+          <Button variant="ghost" size="icon" onClick={() => router.back()}>
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+        </div>
+        <div className="text-center py-12">
+          <p className="text-destructive">Failed to load product</p>
+          <Button variant="outline" onClick={() => router.back()} className="mt-4">
+            Go Back
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6">
+      <div className="flex items-center gap-4">
+        <Button variant="ghost" size="icon" onClick={handleCancel}>
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
+        <div>
+          <h1 className="text-3xl font-bold">Edit Product</h1>
+          <p className="text-muted-foreground">{product.name}</p>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Product Information</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ProductForm
+            initialData={product}
+            categories={categoriesData?.data || []}
+            brands={brandsData?.data || []}
+            suppliers={suppliersData?.data || []}
+            onSubmit={handleSubmit}
+            onCancel={handleCancel}
+            isLoading={isSubmitting}
+            isEdit={true}
+          />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

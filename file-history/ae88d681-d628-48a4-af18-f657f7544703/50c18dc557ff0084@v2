@@ -1,0 +1,49 @@
+# Job Auto-Applier Environment Variables
+# Copy to .env and fill in your values
+# NEVER commit .env to version control
+
+# === Credentials (stored in OS keyring, not here) ===
+# COMPUTRABAJO_EMAIL=your_email@domain.com
+# COMPUTRABAJO_PASSWORD=your_password
+# LABORUM_EMAIL=your_email@domain.com
+# LABORUM_PASSWORD=your_password
+
+# === Applicant Information (for form filling) ===
+APPLICANT_FULL_NAME=Your Full Name
+APPLICANT_EMAIL=your_email@domain.com
+APPLICANT_PHONE=+54 9 11 1234-5678
+APPLICANT_LOCATION=Buenos Aires, Argentina
+APPLICANT_LINKEDIN=https://linkedin.com/in/yourprofile
+APPLICANT_GITHUB=https://github.com/yourusername
+APPLICANT_PORTFOLIO=https://yourportfolio.com
+
+# === Browser Configuration ===
+BROWSER_HEADLESS=false
+BROWSER_PROFILE_DIR=./browser_profile
+PLAYWRIGHT_BROWSERS_PATH=./playwright-browsers
+
+# === Rate Limits (override config/daily_limits.json) ===
+# MAX_SEARCHES_PER_DAY=50
+# MAX_APPLIES_PER_DAY=10
+
+# === Notifications (optional) ===
+# SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
+# DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
+# EMAIL_SMTP_HOST=smtp.gmail.com
+# EMAIL_SMTP_PORT=587
+# EMAIL_SMTP_USER=your_email@gmail.com
+# EMAIL_SMTP_PASSWORD=your_app_password
+# EMAIL_TO=your_email@domain.com
+
+# === External APIs (optional, for company enrichment) ===
+# GLASSDOOR_API_KEY=your_key
+# CRUNCHBASE_API_KEY=your_key
+# LINKEDIN_API_KEY=your_key
+
+# === Logging ===
+LOG_LEVEL=INFO
+LOG_FILE=output/logs/operations.log
+
+# === Dashboard ===
+DASHBOARD_PORT=8080
+DASHBOARD_HOST=localhost

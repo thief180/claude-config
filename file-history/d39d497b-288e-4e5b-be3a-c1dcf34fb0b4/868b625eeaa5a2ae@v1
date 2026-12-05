@@ -1,0 +1,281 @@
+//! Log processor with OpenTelemetry
+
+use anyhow::Result;
+use opentelemetry::logs::{Logger, LoggerProvider, Severity};
+use opentelemetry_sdk::logs::{SdkLoggerProvider, BatchLogProcessor, Config as LogConfig, LogRecordExporter};
+use opentelemetry_sdk::Resource;
+use opentelemetry_semantic_conventions::resource::SERVICE_NAME;
+use opentelemetry::KeyValue;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing::info;
+
+use crate::exporters::TelemetryExporters;
+use crate::redaction::RedactionEngine;
+use crate::types::{LogsConfig, TelemetryAttributes};
+
+/// Log processor
+pub struct LogProcessor {
+    config: LogsConfig,
+    exporters: Arc<TelemetryExporters>,
+    redaction: Arc<RedactionEngine>,
+    provider: SdkLoggerProvider,
+    logger: opentelemetry_sdk::logs::Logger,
+}
+
+impl LogProcessor {
+    /// Create a new log processor
+    pub fn new(
+        config: LogsConfig,
+        exporters: Arc<TelemetryExporters>,
+        redaction: Arc<RedactionEngine>,
+    ) -> Self {
+        let resource = Resource::builder()
+            .with_attribute(KeyValue::new(SERVICE_NAME.as_str(), "netsword"))
+            .build();
+
+        // Create log record processor for OTLP export
+        let log_processor = if let Some(otlp_exporter) = exporters.otlp_log_exporter() {
+            BatchLogProcessor::builder(otlp_exporter)
+                .with_batch_timeout(Duration::from_secs(5))
+                .with_max_queue_size(2048)
+                .with_max_export_batch_size(512)
+                .build()
+        } else {
+            BatchLogProcessor::builder(LogRecordExporter::new(std::io::sink()))
+                .build()
+        };
+
+        // Create provider
+        let provider = SdkLoggerProvider::builder()
+            .with_resource(resource)
+            .with_log_record_processor(log_processor)
+            .with_config(LogConfig::default())
+            .build();
+
+        let logger = provider.logger("netsword");
+
+        Self {
+            config,
+            exporters,
+            redaction,
+            provider,
+            logger,
+        }
+    }
+
+    /// Emit a log record
+    pub fn log(
+        &self,
+        severity: Severity,
+        body: &str,
+        attributes: Vec<(String, String)>,
+    ) {
+        let mut record = self.logger.create_log_record();
+
+        // Set severity
+        record.set_severity(severity);
+
+        // Redact and set body
+        let mut redacted_body = body.to_string();
+        self.redaction.redact_string(&mut redacted_body, "message");
+        record.set_body(redacted_body.into());
+
+        // Add attributes
+        for (key, value) in attributes {
+            let mut redacted_value = value;
+            self.redaction.redact_string(&mut redacted_value, &key);
+            record.add_attribute(key, redacted_value);
+        }
+
+        // Emit
+        self.logger.emit(record);
+    }
+
+    /// Log with structured fields
+    pub fn log_structured(
+        &self,
+        severity: Severity,
+        target: &str,
+        fields: Vec<(String, serde_json::Value)>,
+    ) {
+        let mut record = self.logger.create_log_record();
+        record.set_severity(severity);
+        record.set_target(target);
+
+        // Convert fields to attributes
+        for (key, value) in fields {
+            let str_value = match value {
+                serde_json::Value::String(s) => s,
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::Bool(b) => b.to_string(),
+                _ => value.to_string(),
+            };
+
+            let mut redacted = str_value;
+            self.redaction.redact_string(&mut redacted, &key);
+            record.add_attribute(key, redacted);
+        }
+
+        self.logger.emit(record);
+    }
+
+    /// Get the OpenTelemetry layer for tracing-subscriber
+    pub fn layer(&self) -> tracing_opentelemetry::OpenTelemetryLayer<tracing_subscriber::Registry, opentelemetry_sdk::trace::Tracer> {
+        // For logs, we use the tracing layer which captures tracing events
+        tracing_opentelemetry::layer().with_tracer(self.exporters.tracer().expect("tracer provider not initialized"))
+    }
+
+    /// Get logger
+    pub fn logger(&self) -> opentelemetry_sdk::logs::Logger {
+        self.logger.clone()
+    }
+
+    /// Shutdown the log processor
+    pub async fn shutdown(&self) -> Result<()> {
+        info!("Shutting down log processor");
+        self.provider.shutdown()?;
+        Ok(())
+    }
+}
+
+/// Structured logging helpers
+pub mod structured {
+    use super::*;
+    use serde_json::json;
+
+    /// Log a network event
+    pub fn log_network_event(
+        processor: &LogProcessor,
+        event_type: &str,
+        src_ip: &str,
+        dst_ip: &str,
+        src_port: u16,
+        dst_port: u16,
+        protocol: u8,
+        bytes: u64,
+    ) {
+        processor.log_structured(
+            Severity::Info,
+            "network",
+            vec![
+                ("event_type".to_string(), json!(event_type)),
+                ("src_ip".to_string(), json!(src_ip)),
+                ("dst_ip".to_string(), json!(dst_ip)),
+                ("src_port".to_string(), json!(src_port)),
+                ("dst_port".to_string(), json!(dst_port)),
+                ("protocol".to_string(), json!(protocol)),
+                ("bytes".to_string(), json!(bytes)),
+            ],
+        );
+    }
+
+    /// Log a detection event
+    pub fn log_detection_event(
+        processor: &LogProcessor,
+        rule_id: &str,
+        rule_type: &str,
+        severity: &str,
+        mitre_techniques: Vec<String>,
+        flow_id: &str,
+    ) {
+        let severity_level = match severity {
+            "critical" => Severity::Fatal,
+            "high" => Severity::Error,
+            "medium" => Severity::Warn,
+            "low" => Severity::Info,
+            _ => Severity::Info,
+        };
+
+        processor.log_structured(
+            severity_level,
+            "detection",
+            vec![
+                ("rule_id".to_string(), json!(rule_id)),
+                ("rule_type".to_string(), json!(rule_type)),
+                ("severity".to_string(), json!(severity)),
+                ("mitre_techniques".to_string(), json!(mitre_techniques)),
+                ("flow_id".to_string(), json!(flow_id)),
+            ],
+        );
+    }
+
+    /// Log a response action
+    pub fn log_response_action(
+        processor: &LogProcessor,
+        action_type: &str,
+        target: &str,
+        status: &str,
+        approval_required: bool,
+        approval_status: Option<&str>,
+    ) {
+        let mut fields = vec![
+            ("action_type".to_string(), json!(action_type)),
+            ("target".to_string(), json!(target)),
+            ("status".to_string(), json!(status)),
+            ("approval_required".to_string(), json!(approval_required)),
+        ];
+
+        if let Some(approval) = approval_status {
+            fields.push(("approval_status".to_string(), json!(approval)));
+        }
+
+        processor.log_structured(Severity::Info, "response", fields);
+    }
+
+    /// Log a rule reload event
+    pub fn log_rule_reload(
+        processor: &LogProcessor,
+        rule_type: &str,
+        count: usize,
+        duration_ms: u64,
+        success: bool,
+    ) {
+        processor.log_structured(
+            if success { Severity::Info } else { Severity::Error },
+            "rule_reload",
+            vec![
+                ("rule_type".to_string(), json!(rule_type)),
+                ("count".to_string(), json!(count)),
+                ("duration_ms".to_string(), json!(duration_ms)),
+                ("success".to_string(), json!(success)),
+            ],
+        );
+    }
+
+    /// Log a system health event
+    pub fn log_system_health(
+        processor: &LogProcessor,
+        component: &str,
+        status: &str,
+        metrics: Vec<(String, f64)>,
+    ) {
+        let mut fields = vec![
+            ("component".to_string(), json!(component)),
+            ("status".to_string(), json!(status)),
+        ];
+
+        for (key, value) in metrics {
+            fields.push((key, json!(value)));
+        }
+
+        let severity = match status {
+            "healthy" => Severity::Info,
+            "degraded" => Severity::Warn,
+            "unhealthy" => Severity::Error,
+            _ => Severity::Info,
+        };
+
+        processor.log_structured(severity, "system_health", fields);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_log_processor() {
+        // Would need full telemetry setup
+    }
+}

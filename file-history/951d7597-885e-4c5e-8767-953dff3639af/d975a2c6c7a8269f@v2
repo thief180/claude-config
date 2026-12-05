@@ -1,0 +1,43 @@
+[package]
+name = "netsword-detection"
+version = "0.1.0"
+edition = "2021"
+description = "Detection engine with Sigma rules, custom DSL, and WASM plugins"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/netsword/netsword"
+categories = ["security", "network", "detection"]
+keywords = ["ids", "ips", "sigma", "dsl", "wasm"]
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+regex = "1.10"
+glob = "0.3"
+notify = { version = "6.0", features = ["tokio"] }
+tokio = { version = "1.0", features = ["fs", "sync", "time", "macros"] }
+dashmap = "5.5"
+parking_lot = "0.12"
+tracing = "0.1"
+# Sigma rule parsing
+yaml-rust2 = "0.8"
+# Custom DSL
+pest = { version = "2.7", features = ["serde"] }
+pest_derive = "2.7"
+# WASM runtime
+wasmtime = { version = "24.0", features = ["wasi"] }
+# Telemetry
+opentelemetry = { version = "0.28", features = ["metrics", "trace"] }
+opentelemetry-sdk = { version = "0.28", features = ["metrics", "trace"] }
+
+[dev-dependencies]
+tempfile = "3.0"
+proptest = "1.0"
+criterion = "0.5"
+
+[features]
+default = ["sigma", "dsl", "wasm"]
+sigma = []
+dsl = []
+wasm = []

@@ -1,0 +1,14 @@
+#!/bin/bash
+set -e
+
+# Configurar DNS como root - forzar DNS externos y hacer inmutable
+echo "nameserver 8.8.8.8" > /etc/resolv.conf
+echo "nameserver 1.1.1.1" >> /etc/resolv.conf
+# Hacer inmutable para que Docker no lo sobrescriba
+chattr +i /etc/resolv.conf 2>/dev/null || echo "[Proxy Entrypoint] Warning: Could not make resolv.conf immutable"
+
+echo "[Proxy Entrypoint] DNS configured:"
+cat /etc/resolv.conf
+
+# Ejecutar como usuario node
+exec gosu node "$@"

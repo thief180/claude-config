@@ -1,0 +1,65 @@
+'use client';
+
+export const dynamic = 'force-dynamic';
+
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { ArrowLeft, Loader2 } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { toast } from 'sonner';
+import { SupplierForm } from '@/components/suppliers/supplier-form';
+import { useSuppliersApi } from '@/lib/api/suppliers';
+
+export default function CreateSupplierPage() {
+  const router = useRouter();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const suppliersApi = useSuppliersApi();
+
+  const handleSubmit = async (data: any) => {
+    setIsSubmitting(true);
+    try {
+      await suppliersApi.create(data);
+      toast.success('Supplier created successfully');
+      router.push('/suppliers');
+      router.refresh();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to create supplier');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCancel = () => {
+    router.back();
+  };
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-6">
+      <div className="flex items-center gap-4">
+        <Button variant="ghost" size="icon" onClick={handleCancel}>
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
+        <div>
+          <h1 className="text-3xl font-bold">Create Supplier</h1>
+          <p className="text-muted-foreground">Add a new supplier to your network</p>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Supplier Information</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <SupplierForm
+            onSubmit={handleSubmit}
+            onCancel={handleCancel}
+            isLoading={isSubmitting}
+            isEdit={false}
+          />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

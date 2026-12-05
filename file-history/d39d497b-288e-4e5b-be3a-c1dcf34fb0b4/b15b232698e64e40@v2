@@ -1,0 +1,202 @@
+//! Metrics registry with OpenTelemetry and Prometheus
+
+use anyhow::Result;
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use opentelemetry::metrics::{MeterProvider};
+use opentelemetry_sdk::metrics::{SdkMeterProvider};
+use opentelemetry_sdk::Resource;
+use opentelemetry_semantic_conventions::resource::SERVICE_NAME;
+use opentelemetry::KeyValue;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::task;
+use tracing::info;
+
+use crate::exporters::TelemetryExporters;
+use crate::redaction::RedactionEngine;
+use crate::types::MetricsConfig;
+
+/// Metrics registry
+pub struct MetricsRegistry {
+    config: MetricsConfig,
+    exporters: Arc<TelemetryExporters>,
+    redaction: Arc<RedactionEngine>,
+    provider: SdkMeterProvider,
+    meter: opentelemetry::metrics::Meter,
+    prometheus_handle: Option<PrometheusHandle>,
+    custom_metrics: HashMap<String, Box<dyn ErasedMetric>>,
+}
+
+trait ErasedMetric: Send + Sync {
+    fn record(&self, value: f64, attributes: &[(String, String)]);
+}
+
+impl MetricsRegistry {
+    /// Create a new metrics registry
+    pub fn new(
+        config: MetricsConfig,
+        exporters: Arc<TelemetryExporters>,
+        redaction: Arc<RedactionEngine>,
+    ) -> Self {
+        // Create OpenTelemetry meter provider
+        let resource = Resource::builder()
+            .with_attribute(KeyValue::new(SERVICE_NAME, "netsword"))
+            .build();
+
+        let provider = if let Some(meter_provider) = exporters.meter_provider() {
+            // Provider already configured with OTLP exporter
+            (*meter_provider).clone()
+        } else {
+            SdkMeterProvider::builder()
+                .with_resource(resource)
+                .build()
+        };
+
+        let meter = provider.meter("netsword");
+
+        // Create Prometheus exporter if enabled
+        let prometheus_handle = if exporters.prometheus_enabled() {
+            let addr: std::net::SocketAddr = exporters.prometheus_bind_address().parse().unwrap();
+            let (recorder, exporter) = PrometheusBuilder::new()
+                .with_http_listener(addr)
+                .build()
+                .unwrap();
+            let handle = recorder.handle();
+            task::spawn(async move {
+                exporter.await.unwrap();
+            });
+            Some(handle)
+        } else {
+            None
+        };
+
+        Self {
+            config,
+            exporters,
+            redaction,
+            provider,
+            meter,
+            prometheus_handle,
+            custom_metrics: HashMap::new(),
+        }
+    }
+
+    /// Record a metric value
+    pub fn record(&self, name: &str, value: f64, attributes: Vec<(String, String)>) {
+        // Redact attributes
+        let mut redacted_attrs = attributes;
+        self.redaction.redact_metric_attributes(&mut redacted_attrs);
+
+        // Convert to OpenTelemetry attributes
+        let otel_attrs: Vec<_> = redacted_attrs.iter()
+            .map(|(k, v)| KeyValue::new(k.clone(), v.clone()))
+            .collect();
+
+        // Record based on metric type (would use registered metrics in practice)
+        let name_owned = name.to_string();
+        let counter = self.meter.f64_counter(name_owned).build();
+        counter.add(value, &otel_attrs);
+    }
+
+    /// Get or create a counter
+    pub fn counter(&self, name: &str, description: &str, unit: Option<&str>) -> MetricCounter {
+        let name_owned = name.to_string();
+        let desc_owned = description.to_string();
+        let unit_owned = unit.unwrap_or("").to_string();
+
+        let counter = self.meter
+            .f64_counter(name_owned)
+            .with_description(desc_owned)
+            .with_unit(unit_owned)
+            .build();
+        MetricCounter { counter }
+    }
+
+    /// Get or create a gauge
+    pub fn gauge(&self, name: &str, description: &str, unit: Option<&str>) -> MetricGauge {
+        let name_owned = name.to_string();
+        let desc_owned = description.to_string();
+        let unit_owned = unit.unwrap_or("").to_string();
+
+        let gauge = self.meter
+            .f64_gauge(name_owned)
+            .with_description(desc_owned)
+            .with_unit(unit_owned)
+            .build();
+        MetricGauge { gauge }
+    }
+
+    /// Get or create a histogram
+    pub fn histogram(&self, name: &str, description: &str, unit: Option<&str>) -> MetricHistogram {
+        let name_owned = name.to_string();
+        let desc_owned = description.to_string();
+        let unit_owned = unit.unwrap_or("").to_string();
+
+        let histogram = self.meter
+            .f64_histogram(name_owned)
+            .with_description(desc_owned)
+            .with_unit(unit_owned)
+            .build();
+        MetricHistogram { histogram }
+    }
+
+    /// Register a custom metric for Prometheus
+    pub fn register_custom(&mut self, name: String, metric: Box<dyn ErasedMetric>) {
+        self.custom_metrics.insert(name, metric);
+    }
+
+    /// Get Prometheus handle for metrics endpoint
+    pub fn prometheus_handle(&self) -> Option<&PrometheusHandle> {
+        self.prometheus_handle.as_ref()
+    }
+
+    /// Shutdown the metrics registry
+    pub async fn shutdown(&self) -> Result<()> {
+        info!("Shutting down metrics registry");
+        self.provider.shutdown()?;
+        Ok(())
+    }
+}
+
+/// Wrapper for OpenTelemetry counter
+pub struct MetricCounter {
+    counter: opentelemetry::metrics::Counter<f64>,
+}
+
+impl MetricCounter {
+    pub fn add(&self, value: f64, attributes: &[KeyValue]) {
+        self.counter.add(value, attributes);
+    }
+}
+
+/// Wrapper for OpenTelemetry gauge
+pub struct MetricGauge {
+    gauge: opentelemetry::metrics::Gauge<f64>,
+}
+
+impl MetricGauge {
+    pub fn record(&self, value: f64, attributes: &[KeyValue]) {
+        self.gauge.record(value, attributes);
+    }
+}
+
+/// Wrapper for OpenTelemetry histogram
+pub struct MetricHistogram {
+    histogram: opentelemetry::metrics::Histogram<f64>,
+}
+
+impl MetricHistogram {
+    pub fn record(&self, value: f64, attributes: &[KeyValue]) {
+        self.histogram.record(value, attributes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_metrics_registry() {
+        // Would need full telemetry setup
+    }
+}

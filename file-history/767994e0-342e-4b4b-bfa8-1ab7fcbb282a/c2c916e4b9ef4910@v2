@@ -1,0 +1,115 @@
+# LoL Coach Infrastructure Configuration
+
+lcu_proxy:
+  host: "0.0.0.0"
+  port: 8080
+  # Read-only mode for ranked games
+  read_only_ranked: true
+  # Allowed endpoints in read-only mode
+  allowed_endpoints:
+    - "/lol-champ-select/v1/session"
+    - "/lol-gameflow/v1/gameflow-phase"
+    - "/lol-match-history/v1/products/lol/current-summoner/matches"
+    - "/lol-ranked/v1/current-ranked-stats"
+    - "/lol-summoner/v1/current-summoner"
+    - "/lol-champions/v1/inventories/*/champions"
+    - "/lol-loot/v1/player-loot"
+  # Rate limiting
+  rate_limit: 100  # requests per minute
+  # Request timeout
+  timeout: 5  # seconds
+
+replay_parser:
+  # Input/output paths
+  input_dir: "/replays"
+  output_dir: "/output"
+  # Parsing options
+  extract_events:
+    - "position"
+    - "ability_cast"
+    - "item_purchase"
+    - "ward_placed"
+    - "ward_killed"
+    - "kill"
+    - "objective"
+    - "level_up"
+    - "gold_earned"
+    - "xp_earned"
+  # Output format
+  output_format: "jsonl"  # jsonl or json
+  # Timeline resolution (seconds)
+  timeline_resolution: 1
+  # Include player stats snapshots
+  stats_snapshot_interval: 60  # seconds
+
+redis:
+  host: "redis"
+  port: 6379
+  db: 0
+  # Cache TTLs (seconds)
+  cache_ttl:
+    porofessor: 300
+    opgg: 3600
+    datadragon: 86400
+    matchups: 86400
+
+datadragon:
+  base_url: "https://ddragon.leagueoflegends.com"
+  # Version resolution
+  version: "latest"  # or specific like "14.23.1"
+  # Data to cache
+  cache:
+    - "champions"
+    - "items"
+    - "runes"
+    - "summoner_spells"
+    - "maps"
+    - "languages"
+
+porofessor:
+  api_url: "https://api.porofessor.gg"
+  # Rate limiting
+  rate_limit: 30  # requests per minute
+  # Features enabled
+  features:
+    - "pre_game_scouting"
+    - "opponent_winrates"
+    - "jungle_tracking"
+    - "ward_timing"
+  # Cache TTL
+  cache_ttl: 300
+
+opgg:
+  base_url: "https://op.gg/api/v1.0"
+  # Data endpoints
+  endpoints:
+    - "champion_stats"
+    - "build_paths"
+    - "rune_pages"
+    - "matchup_winrates"
+  # Cache TTL
+  cache_ttl: 3600
+
+logging:
+  level: "INFO"
+  format: "json"
+  output: "stdout"
+  # Log rotation
+  max_size_mb: 100
+  max_files: 10
+
+security:
+  # PII handling
+  pii_fields:
+    - "summoner_name"
+    - "summoner_id"
+    - "puuid"
+    - "account_id"
+    - "ip_address"
+  # Hashing
+  hash_algorithm: "sha256"
+  hash_salt_env: "PII_HASH_SALT"
+
+monitoring:
+  health_check_interval: 30
+  metrics_port: 9090

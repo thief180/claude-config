@@ -1,0 +1,423 @@
+// eBPF program for kernel-level firewall/blocking
+// Implements XDP/TC programs for packet filtering
+
+#include <linux/bpf.h>
+#include <linux/if_ether.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
+#include <linux/udp.h>
+#include <linux/in.h>
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_endian.h>
+
+#define ETH_P_IP 0x0800
+#define ETH_P_IPV6 0x86DD
+
+// Blocklist map - IPs to block
+struct {
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __type(key, struct lpm_key);
+    __type(value, struct block_entry);
+    __uint(max_entries, 10000);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+} blocklist SEC(".maps");
+
+// Flow blocklist
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, struct flow_key);
+    __type(value, struct block_entry);
+    __uint(max_entries, 100000);
+} flow_blocklist SEC(".maps");
+
+// Rate limiting map
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, struct rate_key);
+    __type(value, struct rate_entry);
+    __uint(max_entries, 100000);
+} ratelimit SEC(".maps");
+
+// Statistics
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, u32);
+    __type(value, struct fw_stats);
+    __uint(max_entries, 1);
+} stats_map SEC(".maps");
+
+// Configuration
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, u32);
+    __type(value, struct fw_config);
+    __uint(max_entries, 1);
+} config_map SEC(".maps");
+
+struct lpm_key {
+    __u32 prefixlen;
+    __u8 data[4]; // IPv4 address
+};
+
+struct flow_key {
+    __u32 src_ip;
+    __u32 dst_ip;
+    __u16 src_port;
+    __u16 dst_port;
+    __u8 protocol;
+    __u8 pad[3];
+};
+
+struct rate_key {
+    __u32 ip;
+    __u8 protocol;
+    __u8 pad[3];
+};
+
+struct block_entry {
+    __u64 expires_at; // Unix timestamp
+    __u32 action;     // 0=drop, 1=reject, 2=log
+    __u32 rule_id;    // Rule identifier
+};
+
+struct rate_entry {
+    __u64 packets;
+    __u64 bytes;
+    __u64 window_start;
+    __u32 limit_pps;  // Packets per second limit
+    __u32 limit_bps;  // Bytes per second limit
+};
+
+struct fw_stats {
+    __u64 total_packets;
+    __u64 blocked_packets;
+    __u64 rate_limited_packets;
+    __u64 allowed_packets;
+    __u64 errors;
+};
+
+struct fw_config {
+    __u32 enabled;
+    __u32 default_action; // 0=allow, 1=drop
+    __u32 log_blocked;
+    __u32 log_ratelimited;
+};
+
+// Check if IP is in blocklist
+static __always_inline int check_blocklist(__u32 ip) {
+    struct lpm_key key = {
+        .prefixlen = 32,
+        .data = {0},
+    };
+    *(__u32 *)key.data = ip;
+
+    struct block_entry *entry = bpf_map_lookup_elem(&blocklist, &key);
+    if (entry) {
+        __u64 now = bpf_ktime_get_ns() / 1000000000;
+        if (entry->expires_at == 0 || entry->expires_at > now) {
+            return entry->action;
+        }
+        // Expired, remove
+        bpf_map_delete_elem(&blocklist, &key);
+    }
+    return -1;
+}
+
+// Check if flow is blocked
+static __always_inline int check_flow_blocklist(struct flow_key *fkey) {
+    struct block_entry *entry = bpf_map_lookup_elem(&flow_blocklist, fkey);
+    if (entry) {
+        __u64 now = bpf_ktime_get_ns() / 1000000000;
+        if (entry->expires_at == 0 || entry->expires_at > now) {
+            return entry->action;
+        }
+        bpf_map_delete_elem(&flow_blocklist, fkey);
+    }
+    return -1;
+}
+
+// Check rate limiting
+static __always_inline int check_ratelimit(__u32 ip, __u8 protocol, __u32 bytes) {
+    struct rate_key key = {
+        .ip = ip,
+        .protocol = protocol,
+    };
+
+    struct rate_entry *entry = bpf_map_lookup_elem(&ratelimit, &key);
+    __u64 now = bpf_ktime_get_ns() / 1000000000;
+
+    if (!entry) {
+        struct rate_entry new_entry = {
+            .packets = 1,
+            .bytes = bytes,
+            .window_start = now,
+            .limit_pps = 10000, // Default 10k pps
+            .limit_bps = 10000000, // Default 10 MB/s
+        };
+        bpf_map_update_elem(&ratelimit, &key, &new_entry, BPF_ANY);
+        return 0; // Allow
+    }
+
+    // Check if window expired (1 second windows)
+    if (now - entry->window_start >= 1) {
+        entry->window_start = now;
+        entry->packets = 1;
+        entry->bytes = bytes;
+        return 0;
+    }
+
+    // Increment counters
+    __sync_fetch_and_add(&entry->packets, 1);
+    __sync_fetch_and_add(&entry->bytes, bytes);
+
+    // Check limits
+    if (entry->packets > entry->limit_pps || entry->bytes > entry->limit_bps) {
+        return 1; // Rate limited
+    }
+
+    return 0; // Allow
+}
+
+// Parse IPv4 and extract flow key
+static __always_inline int parse_ipv4_flow(void *data, void *data_end, struct flow_key *fkey) {
+    struct iphdr *ip = data;
+    if ((void *)(ip + 1) > data_end)
+        return -1;
+
+    fkey->src_ip = ip->saddr;
+    fkey->dst_ip = ip->daddr;
+    fkey->protocol = ip->protocol;
+
+    void *transport = (void *)ip + (ip->ihl * 4);
+    if (transport > data_end)
+        return 0;
+
+    if (ip->protocol == IPPROTO_TCP) {
+        struct tcphdr *tcp = transport;
+        if ((void *)(tcp + 1) > data_end)
+            return 0;
+        fkey->src_port = bpf_ntohs(tcp->source);
+        fkey->dst_port = bpf_ntohs(tcp->dest);
+    } else if (ip->protocol == IPPROTO_UDP) {
+        struct udphdr *udp = transport;
+        if ((void *)(udp + 1) > data_end)
+            return 0;
+        fkey->src_port = bpf_ntohs(udp->source);
+        fkey->dst_port = bpf_ntohs(udp->dest);
+    } else {
+        fkey->src_port = 0;
+        fkey->dst_port = 0;
+    }
+
+    return 0;
+}
+
+// Parse IPv6 and extract flow key
+static __always_inline int parse_ipv6_flow(void *data, void *data_end, struct flow_key *fkey) {
+    struct ipv6hdr *ip = data;
+    if ((void *)(ip + 1) > data_end)
+        return -1;
+
+    // Use first 4 bytes for simplicity
+    fkey->src_ip = *(__u32 *)&ip->saddr.s6_addr[0];
+    fkey->dst_ip = *(__u32 *)&ip->daddr.s6_addr[0];
+    fkey->protocol = ip->nexthdr;
+
+    void *transport = (void *)(ip + 1);
+    if (transport > data_end)
+        return 0;
+
+    if (ip->nexthdr == IPPROTO_TCP) {
+        struct tcphdr *tcp = transport;
+        if ((void *)(tcp + 1) > data_end)
+            return 0;
+        fkey->src_port = bpf_ntohs(tcp->source);
+        fkey->dst_port = bpf_ntohs(tcp->dest);
+    } else if (ip->nexthdr == IPPROTO_UDP) {
+        struct udphdr *udp = transport;
+        if ((void *)(udp + 1) > data_end)
+            return 0;
+        fkey->src_port = bpf_ntohs(udp->source);
+        fkey->dst_port = bpf_ntohs(udp->dest);
+    } else {
+        fkey->src_port = 0;
+        fkey->dst_port = 0;
+    }
+
+    return 0;
+}
+
+// XDP firewall program
+SEC("xdp")
+int xdp_firewall(struct xdp_md *ctx) {
+    struct fw_config *cfg;
+    u32 key = 0;
+    cfg = bpf_map_lookup_elem(&config_map, &key);
+    if (!cfg || !cfg->enabled)
+        return XDP_PASS;
+
+    void *data = (void *)(long)ctx->data;
+    void *data_end = (void *)(long)ctx->data_end;
+
+    struct ethhdr *eth = data;
+    if ((void *)(eth + 1) > data_end)
+        return XDP_PASS;
+
+    struct flow_key fkey = {};
+    int action = -1;
+
+    if (eth->h_proto == bpf_htons(ETH_P_IP)) {
+        if (parse_ipv4_flow((void *)(eth + 1), data_end, &fkey) < 0)
+            return XDP_PASS;
+
+        // Check IP blocklist (both src and dst)
+        action = check_blocklist(fkey.src_ip);
+        if (action < 0)
+            action = check_blocklist(fkey.dst_ip);
+
+        // Check flow blocklist
+        if (action < 0)
+            action = check_flow_blocklist(&fkey);
+
+        // Check rate limiting
+        if (action < 0) {
+            __u32 pkt_len = data_end - data;
+            if (check_ratelimit(fkey.src_ip, fkey.protocol, pkt_len))
+                action = 0; // Drop
+        }
+    } else if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
+        if (parse_ipv6_flow((void *)(eth + 1), data_end, &fkey) < 0)
+            return XDP_PASS;
+
+        action = check_blocklist(fkey.src_ip);
+        if (action < 0)
+            action = check_blocklist(fkey.dst_ip);
+
+        if (action < 0)
+            action = check_flow_blocklist(&fkey);
+
+        if (action < 0) {
+            __u32 pkt_len = data_end - data;
+            if (check_ratelimit(fkey.src_ip, fkey.protocol, pkt_len))
+                action = 0;
+        }
+    } else {
+        return XDP_PASS;
+    }
+
+    // Update stats
+    struct fw_stats *s = bpf_map_lookup_elem(&stats_map, &key);
+    if (s) {
+        __sync_fetch_and_add(&s->total_packets, 1);
+        if (action >= 0) {
+            if (action == 0 || action == 1)
+                __sync_fetch_and_add(&s->blocked_packets, 1);
+            else
+                __sync_fetch_and_add(&s->rate_limited_packets, 1);
+        } else {
+            __sync_fetch_and_add(&s->allowed_packets, 1);
+        }
+    }
+
+    // Apply action
+    if (action == 0) {
+        return XDP_DROP;
+    } else if (action == 1) {
+        return XDP_ABORTED; // Reject (ICMP unreachable would need more work)
+    } else if (action == 2) {
+        // Log only - would need perf event output
+        return XDP_PASS;
+    }
+
+    // Default action
+    if (cfg->default_action == 1)
+        return XDP_DROP;
+
+    return XDP_PASS;
+}
+
+// TC firewall program (ingress)
+SEC("classifier")
+int tc_firewall_ingress(struct __sk_buff *skb) {
+    return tc_firewall_common(skb, 0);
+}
+
+// TC firewall program (egress)
+SEC("classifier")
+int tc_firewall_egress(struct __sk_buff *skb) {
+    return tc_firewall_common(skb, 1);
+}
+
+static __always_inline int tc_firewall_common(struct __sk_buff *skb, __u8 direction) {
+    struct fw_config *cfg;
+    u32 key = 0;
+    cfg = bpf_map_lookup_elem(&config_map, &key);
+    if (!cfg || !cfg->enabled)
+        return TC_ACT_OK;
+
+    void *data = (void *)(long)skb->data;
+    void *data_end = (void *)(long)skb->data_end;
+
+    struct ethhdr *eth = data;
+    if ((void *)(eth + 1) > data_end)
+        return TC_ACT_OK;
+
+    struct flow_key fkey = {};
+    int action = -1;
+
+    if (eth->h_proto == bpf_htons(ETH_P_IP)) {
+        if (parse_ipv4_flow((void *)(eth + 1), data_end, &fkey) < 0)
+            return TC_ACT_OK;
+
+        action = check_blocklist(fkey.src_ip);
+        if (action < 0)
+            action = check_blocklist(fkey.dst_ip);
+        if (action < 0)
+            action = check_flow_blocklist(&fkey);
+        if (action < 0) {
+            __u32 pkt_len = skb->len;
+            if (check_ratelimit(fkey.src_ip, fkey.protocol, pkt_len))
+                action = 0;
+        }
+    } else if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
+        if (parse_ipv6_flow((void *)(eth + 1), data_end, &fkey) < 0)
+            return TC_ACT_OK;
+
+        action = check_blocklist(fkey.src_ip);
+        if (action < 0)
+            action = check_blocklist(fkey.dst_ip);
+        if (action < 0)
+            action = check_flow_blocklist(&fkey);
+        if (action < 0) {
+            __u32 pkt_len = skb->len;
+            if (check_ratelimit(fkey.src_ip, fkey.protocol, pkt_len))
+                action = 0;
+        }
+    } else {
+        return TC_ACT_OK;
+    }
+
+    // Update stats
+    struct fw_stats *s = bpf_map_lookup_elem(&stats_map, &key);
+    if (s) {
+        __sync_fetch_and_add(&s->total_packets, 1);
+        if (action >= 0) {
+            if (action == 0 || action == 1)
+                __sync_fetch_and_add(&s->blocked_packets, 1);
+            else
+                __sync_fetch_and_add(&s->rate_limited_packets, 1);
+        } else {
+            __sync_fetch_and_add(&s->allowed_packets, 1);
+        }
+    }
+
+    if (action == 0)
+        return TC_ACT_SHOT; // Drop
+    else if (action == 1)
+        return TC_ACT_SHOT; // Reject
+
+    return TC_ACT_OK;
+}
+
+char _license[] SEC("license") = "GPL";

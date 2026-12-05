@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Factura Estela Dupe</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: #f5f5f5; padding: 20px; }
+        .factura { max-width: 800px; margin: 0 auto; background: white; box-shadow: 0 4px 20px rgba(0,0,0,0.1); border-radius: 8px; overflow: hidden; }
+        .header { background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); color: white; padding: 30px; position: relative; }
+        .header::before { content: ''; position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="2" fill="white" opacity="0.03"/></svg>'); }
+        .logo { font-size: 2.5rem; font-weight: 700; letter-spacing: -0.5px; margin-bottom: 5px; position: relative; z-index: 1; }
+        .slogan { font-size: 1rem; opacity: 0.8; letter-spacing: 2px; text-transform: uppercase; position: relative; z-index: 1; }
+        .info-empresa { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px; padding: 25px 30px; background: #fafafa; border-bottom: 1px solid #eee; }
+        .info-block h4 { color: #1a1a2e; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; font-weight: 600; }
+        .info-block p { color: #444; line-height: 1.6; }
+        .factura-meta { display: flex; justify-content: space-between; align-items: flex-start; padding: 25px 30px; border-bottom: 1px solid #eee; flex-wrap: wrap; gap: 20px; }
+        .factura-num { font-size: 1.5rem; font-weight: 700; color: #1a1a2e; }
+        .factura-num span { font-size: 0.875rem; font-weight: 400; color: #666; margin-left: 8px; }
+        .fecha-box { text-align: right; }
+        .fecha-box div { margin-bottom: 4px; }
+        .fecha-label { font-size: 0.75rem; text-transform: uppercase; color: #888; letter-spacing: 0.5px; }
+        .fecha-valor { font-weight: 600; color: #333; }
+        .cliente { padding: 25px 30px; background: #fafafa; border-bottom: 1px solid #eee; }
+        .cliente h4 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #1a1a2e; margin-bottom: 12px; font-weight: 600; }
+        .cliente-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; }
+        .tabla-container { overflow-x: auto; padding: 0 30px; }
+        table { width: 100%; border-collapse: collapse; margin: 25px 0; }
+        th { background: #1a1a2e; color: white; padding: 14px 12px; text-align: left; font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.5px; }
+        th:first-child { border-radius: 6px 0 0 0; }
+        th:last-child { border-radius: 0 6px 0 0; text-align: right; }
+        td { padding: 14px 12px; border-bottom: 1px solid #eee; font-size: 0.9rem; }
+        td:last-child { text-align: right; font-weight: 500; }
+        tr:nth-child(even) td { background: #fafafa; }
+        tr:hover td { background: #f0f4f8; }
+        .producto-nombre { font-weight: 600; color: #1a1a2e; }
+        .producto-desc { font-size: 0.75rem; color: #888; margin-top: 2px; }
+        .totales { padding: 25px 30px; background: #fafafa; }
+        .totales-grid { display: grid; grid-template-columns: 1fr 300px; gap: 20px; }
+        .totales-lista { display: flex; flex-direction: column; gap: 8px; }
+        .total-row { display: flex; justify-content: space-between; padding: 8px 0; font-size: 0.95rem; }
+        .total-row.final { border-top: 2px solid #1a1a2e; margin-top: 8px; padding-top: 16px; font-size: 1.25rem; font-weight: 700; color: #1a1a2e; }
+        .total-label { color: #666; }
+        .total-label.final { color: #1a1a2e; }
+        .total-valor { font-weight: 600; color: #333; }
+        .total-valor.final { color: #1a1a2e; }
+        .notas { margin-top: 30px; padding-top: 20px; border-top: 1px solid #ddd; }
+        .notas h4 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; color: #1a1a2e; margin-bottom: 10px; font-weight: 600; }
+        .notas p { font-size: 0.85rem; color: #666; line-height: 1.7; }
+        .footer { background: #1a1a2e; color: white; padding: 25px 30px; text-align: center; }
+        .footer p { opacity: 0.8; font-size: 0.9rem; margin-bottom: 4px; }
+        .qr-placeholder { width: 80px; height: 80px; background: white; margin: 15px auto; border-radius: 4px; display: flex; align-items: center; justify-content: center; color: #1a1a2e; font-size: 0.7rem; font-weight: 600; }
+        @media print { body { background: none; padding: 0; } .factura { box-shadow: none; border-radius: 0; } .no-print { display: none; } }
+        .btn-print { position: fixed; bottom: 20px; right: 20px; background: #1a1a2e; color: white; border: none; padding: 14px 24px; border-radius: 50px; font-size: 0.9rem; font-weight: 600; cursor: pointer; box-shadow: 0 4px 20px rgba(26,26,46,0.3); transition: transform 0.2s, box-shadow 0.2s; z-index: 100; }
+        .btn-print:hover { transform: translateY(-2px); box-shadow: 0 6px 28px rgba(26,26,46,0.4); }
+        .btn-print:active { transform: translateY(0); }
+    </style>
+</head>
+<body>
+    <button class="btn-print no-print" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+
+    <div class="factura">
+        <!-- HEADER -->
+        <header class="header">
+            <div class="logo">ESTELA DUPE</div>
+            <div class="slogan">Perfumería de Autor · Inspiraciones Olfativas</div>
+        </header>
+
+        <!-- INFO EMPRESA -->
+        <section class="info-empresa">
+            <div class="info-block">
+                <h4>Datos del Emisor</h4>
+                <p><strong>Estela Dupe Perfumería</strong><br>
+                Galvarino Riveros 514<br>
+                Quellón, Chiloé, Chile<br>
+                <strong>RUT:</strong> 19.568.054-K<br>
+                <strong>Tel:</strong> +56 9 7702 2255<br>
+                <strong>Email:</strong> lustrvino@gmail.com<br>
+                <strong>Titular:</strong> Luciano Aaron Sthioul Triviño</p>
+            </div>
+            <div class="info-block">
+                <h4>Datos Fiscales</h4>
+                <p><strong>Régimen:</strong> IVA Chile (Ley 21.210)<br>
+                <strong>Actividad:</strong> Comercio al por menor de artículos de perfumería y cosmética<br>
+                <strong>Giro SII:</strong> 477500 - Comercio al por menor de artículos de perfumería y cosmética<br>
+                <strong>Serie:</strong> A (Facturas electrónicas)<br>
+                <strong>Ejercicio:</strong> 2025<br>
+                <strong>Resolución SII:</strong> Exenta / Factura Electrónica</p>
+            </div>
+        </section>
+
+        <!-- META FACTURA -->
+        <section class="factura-meta">
+            <div class="factura-num">FACTURA <span>Nº A-2025-001247</span></div>
+            <div class="fecha-box">
+                <div><span class="fecha-label">Fecha de emisión</span><br><span class="fecha-valor" id="fecha-emision"></span></div>
+                <div><span class="fecha-label">Fecha de operación</span><br><span class="fecha-valor" id="fecha-operacion"></span></div>
+                <div><span class="fecha-label">Vencimiento</span><br><span class="fecha-valor" id="fecha-vencimiento"></span></div>
+                <div><span class="fecha-label">Forma de pago</span><br><span class="fecha-valor">Transferencia / Tarjeta / Efectivo</span></div>
+            </div>
+        </section>
+
+        <!-- CLIENTE -->
+        <section class="cliente">
+            <h4>Datos del Cliente</h4>
+            <div class="cliente-grid">
+                <div>
+                    <strong>Nombre / Razón Social:</strong><br>
+                    <span id="cliente-nombre">[Nombre del cliente]</span>
+                </div>
+                <div>
+                    <strong>RUT / RUN:</strong><br>
+                    <span id="cliente-nif">[XX.XXX.XXX-X]</span>
+                </div>
+                <div>
+                    <strong>Dirección:</strong><br>
+                    <span id="cliente-dir">[Dirección completa]</span>
+                </div>
+                <div>
+                    <strong>Comuna / Ciudad:</strong><br>
+                    <span id="cliente-cp">[Comuna] [Ciudad] [Región]</span>
+                </div>
+                <div>
+                    <strong>País:</strong><br>
+                    <span id="cliente-pais">Chile</span>
+                </div>
+                <div>
+                    <strong>Email:</strong><br>
+                    <span id="cliente-email">[email@cliente.cl]</span>
+                </div>
+                <div>
+                    <strong>Giro / Actividad:</strong><br>
+                    <span id="cliente-giro">[Giro comercial]</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- TABLA PRODUCTOS -->
+        <section class="tabla-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 5%;">#</th>
+                        <th style="width: 40%;">Descripción</th>
+                        <th style="width: 10%; text-align: center;">Cantidad</th>
+                        <th style="width: 15%; text-align: right;">P. Unitario</th>
+                        <th style="width: 10%; text-align: center;">IVA</th>
+                        <th style="width: 20%; text-align: right;">Importe</th>
+                    </tr>
+                </thead>
+                <tbody id="tabla-productos">
+                    <!-- Filas generadas dinámicamente -->
+                </tbody>
+            </table>
+        </section>
+
+        <!-- TOTALES -->
+        <section class="totales">
+            <div class="totales-grid">
+                <div class="notas">
+                    <h4>Observaciones</h4>
+                    <p id="notas-texto">Perfumes inspirados en fragancias de diseñador. No son productos originales de las marcas mencionadas, son creaciones propias con perfiles olfativos equivalentes. Garantía de calidad Estela Dupe: 30 días para cambios/devoluciones si el producto no ha sido abierto.</p>
+                </div>
+                <div>
+                    <div class="totales-lista">
+                        <div class="total-row"><span class="total-label">Base Imponible</span><span class="total-valor" id="subtotal">0,00 €</span></div>
+                        <div class="total-row"><span class="total-label">IVA (21%)</span><span class="total-valor" id="iva">0,00 €</span></div>
+                        <div class="total-row"><span class="total-label">Rec. Equivalencia (0,5%)</span><span class="total-valor" id="rec">0,00 €</span></div>
+                        <div class="total-row"><span class="total-label">Descuento</span><span class="total-valor" id="descuento">0,00 €</span></div>
+                        <div class="total-row final"><span class="total-label final">TOTAL FACTURA</span><span class="total-valor final" id="total">0,00 €</span></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- FOOTER -->
+        <footer class="footer">
+            <p><strong>Estela Dupe Perfumería</strong> · Galvarino Riveros 514 · Quellón, Chiloé, Chile</p>
+            <p>RUT: 19.568.054-K · Tel: +56 9 7702 2255 · Email: lustrvino@gmail.com</p>
+            <p>Titular: Luciano Aaron Sthioul Triviño</p>
+            <div class="qr-placeholder">CÓDIGO QR<br>SII CHILE</div>
+            <p>Factura Electrónica según normativa SII Chile (Ley 21.210)</p>
+            <p style="margin-top: 15px; font-size: 0.75rem; opacity: 0.6;">Generado automáticamente · <span id="timestamp"></span></p>
+        </footer>
+    </div>
+
+    <script>
+        // ========== CONFIGURACIÓN DE PRODUCTOS ==========
+        const catalogo = [
+            { id: 1, codigo: "EDP-001", nombre: "Nº 01 • Inspiración: Chanel Nº5", descripcion: "Eau de Parfum 50ml - Aldehídos, jazmín, rosa, sándalo, vainilla", precio: 28.90, iva: 21 },
+            { id: 2, codigo: "EDP-002", nombre: "Nº 02 • Inspiración: Dior Sauvage", descripcion: "Eau de Parfum 100ml - Bergamota, pimienta, ambroxan, lavanda, vetiver", precio: 32.50, iva: 21 },
+            { id: 3, codigo: "EDP-003", nombre: "Nº 03 • Inspiración: Tom Ford Tobacco Vanille", descripcion: "Eau de Parfum 50ml - Tabaco, vainilla, cacao, frutos secos, especias", precio: 35.00, iva: 21 },
+            { id: 4, codigo: "EDP-004", nombre: "Nº 04 • Inspiración: Creed Aventus", descripcion: "Eau de Parfum 100ml - Piña, abedul, pachulí, almizcle, grosella negra", precio: 38.00, iva: 21 },
+            { id: 5, codigo: "EDP-005", nombre: "Nº 05 • Inspiración: YSL Libre", descripcion: "Eau de Parfum 50ml - Lavanda, flor de azahar, vainilla, almizcle, ámbar", precio: 29.90, iva: 21 },
+            { id: 6, codigo: "EDP-006", nombre: "Nº 06 • Inspiración: MFK Baccarat Rouge 540", descripcion: "Eau de Parfum 50ml - Azafrán, jazmín, ámbar gris, cedro, resina de abeto", precio: 42.00, iva: 21 },
+            { id: 7, codigo: "EDT-001", nombre: "Nº 07 • Inspiración: Acqua di Giò", descripcion: "Eau de Toilette 100ml - Notas marinas, bergamota, romero, pachulí, almizcle", precio: 26.50, iva: 21 },
+            { id: 8, codigo: "EDT-002", nombre: "Nº 08 • Inspiración: Bleu de Chanel", descripcion: "Eau de Toilette 100ml - Limón, menta, jengibre, incienso, cedro, sándalo", precio: 31.00, iva: 21 },
+        ];
+
+        // ========== ITEMS DE LA FACTURA (EDITAR AQUÍ) ==========
+        const itemsFactura = [
+            { productoId: 1, cantidad: 2 },
+            { productoId: 3, cantidad: 1 },
+            { productoId: 5, cantidad: 1 },
+            { productoId: 8, cantidad: 1 },
+        ];
+
+        const descuentoGlobal = 0; // % descuento global
+        const recEquivalencia = 0.5; // % recargo equivalencia (si aplica)
+
+        // ========== FUNCIONES ==========
+        function formatearFecha(date) {
+            return date.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+        }
+
+        function formatearMoneda(valor) {
+            return valor.toFixed(2).replace('.', ',') + ' €';
+        }
+
+        function calcular() {
+            let subtotal = 0;
+            const tbody = document.getElementById('tabla-productos');
+            tbody.innerHTML = '';
+
+            itemsFactura.forEach((item, index) => {
+                const prod = catalogo.find(p => p.id === item.productoId);
+                if (!prod) return;
+
+                const base = prod.precio * item.cantidad;
+                const ivaImporte = base * (prod.iva / 100);
+                const importe = base + ivaImporte;
+                subtotal += base;
+
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${index + 1}</td>
+                    <td>
+                        <div class="producto-nombre">${prod.nombre}</div>
+                        <div class="producto-desc">${prod.descripcion}</div>
+                        <div class="producto-desc"><strong>Ref:</strong> ${prod.codigo}</div>
+                    </td>
+                    <td style="text-align: center;">${item.cantidad}</td>
+                    <td style="text-align: right;">${formatearMoneda(prod.precio)}</td>
+                    <td style="text-align: center;">${prod.iva}%</td>
+                    <td style="text-align: right;">${formatearMoneda(importe)}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            const ivaTotal = subtotal * 0.21;
+            const recTotal = subtotal * (recEquivalencia / 100);
+            const descTotal = subtotal * (descuentoGlobal / 100);
+            const total = subtotal + ivaTotal + recTotal - descTotal;
+
+            document.getElementById('subtotal').textContent = formatearMoneda(subtotal);
+            document.getElementById('iva').textContent = formatearMoneda(ivaTotal);
+            document.getElementById('rec').textContent = formatearMoneda(recTotal);
+            document.getElementById('descuento').textContent = formatearMoneda(descTotal);
+            document.getElementById('total').textContent = formatearMoneda(total);
+        }
+
+        function init() {
+            const hoy = new Date();
+            const vencimiento = new Date(hoy);
+            vencimiento.setDate(vencimiento.getDate() + 30);
+
+            document.getElementById('fecha-emision').textContent = formatearFecha(hoy);
+            document.getElementById('fecha-operacion').textContent = formatearFecha(hoy);
+            document.getElementById('fecha-vencimiento').textContent = formatearFecha(vencimiento);
+            document.getElementById('timestamp').textContent = hoy.toLocaleString('es-ES');
+
+            calcular();
+        }
+
+        init();
+    </script>
+</body>
+</html>

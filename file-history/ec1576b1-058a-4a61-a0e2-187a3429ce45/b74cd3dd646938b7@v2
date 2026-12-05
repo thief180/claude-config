@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""
+Content Compliance Validator (PreToolUse for Write/Edit)
+Valida que el contenido generado cumpla schemas y políticas antes de persistir.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Dict, Any, List
+
+SCHEMAS_DIR = Path("schemas")
+CONTENT_SCHEMA = SCHEMAS_DIR / "content_schema.json"
+ANALYTICS_SCHEMA = SCHEMAS_DIR / "analytics_schema.json"
+
+# Patrones de validación de contenido
+CONTENT_VALIDATIONS = {
+    "caption": {
+        "max_length": 2200,
+        "min_length": 10,
+        "required_elements": ["hook", "value", "cta"],
+        "forbidden": [r"\b(buy now|click link|link in bio){3,}", r"(.)\1{10,}"]  # spam, repeated chars
+    },
+    "reel_script": {
+        "max_length": 5000,
+        "min_length": 100,
+        "required_sections": ["hook", "body", "cta"],
+        "max_hashtags": 30
+    },
+    "story_script": {
+        "max_length": 1000,
+        "min_length": 20,
+        "max_slides": 10
+    },
+    "carousel_copy": {
+        "max_slides": 10,
+        "max_text_per_slide": 125,
+        "min_slides": 3
+    }
+}
+
+def load_schema(schema_path: Path) -> Dict:
+    if schema_path.exists():
+        return json.loads(schema_path.read_text())
+    return {}
+
+def validate_json_schema(data: Dict, schema: Dict) -> List[str]:
+    """Validación básica de JSON Schema (simplificada)"""
+    errors = []
+    if not schema:
+        return errors
+
+    required = schema.get("required", [])
+    for field in required:
+        if field not in data:
+            errors.append(f"Campo requerido faltante: {field}")
+
+    properties = schema.get("properties", {})
+    for field, value in data.items():
+        if field in properties:
+            prop_schema = properties[field]
+            expected_type = prop_schema.get("type")
+            if expected_type == "string" and not isinstance(value, str):
+                errors.append(f"Campo {field}: se esperaba string, got {type(value).__name__}")
+            elif expected_type == "integer" and not isinstance(value, int):
+                errors.append(f"Campo {field}: se esperaba integer")
+            elif expected_type == "array" and not isinstance(value, list):
+                errors.append(f"Campo {field}: se esperaba array")
+
+            # Validar enum
+            if "enum" in prop_schema and value not in prop_schema["enum"]:
+                errors.append(f"Campo {field}: valor '{value}' no en enum permitido")
+
+            # Validar pattern
+            if "pattern" in prop_schema and isinstance(value, str):
+                if not re.match(prop_schema["pattern"], value):
+                    errors.append(f"Campo {field}: no cumple pattern {prop_schema['pattern']}")
+
+    return errors
+
+def validate_content_structure(content: Dict, content_type: str) -> List[str]:
+    """Valida estructura específica de tipo de contenido"""
+    errors = []
+    rules = CONTENT_VALIDATIONS.get(content_type, {})
+
+    text = content.get("text", "") or content.get("caption", "") or content.get("script", "")
+    if not text:
+        errors.append(f"Contenido vacío para tipo {content_type}")
+        return errors
+
+    # Longitud
+    max_len = rules.get("max_length", 10000)
+    min_len = rules.get("min_length", 1)
+    if len(text) > max_len:
+        errors.append(f"Excede longitud máxima: {len(text)}/{max_len}")
+    if len(text) < min_len:
+        errors.append(f"Por debajo de longitud mínima: {len(text)}/{min_len}")
+
+    # Hashtags
+    hashtags = re.findall(r"#\w+", text)
+    max_tags = rules.get("max_hashtags", 30)
+    if len(hashtags) > max_tags:
+        errors.append(f"Demasiados hashtags: {len(hashtags)}/{max_tags}")
+
+    # Elementos requeridos (verificación básica)
+    for element in rules.get("required_elements", []):
+        if element == "hook":
+            # Hook = primeras 3-5 palabras impactantes
+            first_words = " ".join(text.split()[:5]).lower()
+            hook_indicators = ["descubre", "secreto", "nunca", "sorpresa", "error", "trucos", "guía", "top", "mejor", "peor", "por qué", "cómo", "qué"]
+            if not any(ind in first_words for ind in hook_indicators):
+                errors.append("Hook débil: primeras palabras no capturan atención")
+        elif element == "cta":
+            cta_patterns = [r"comenta", r"guarda", r"comparte", r"sígueme", r"link en bio", r"descubre más", r"aprende"]
+            if not any(re.search(p, text.lower()) for p in cta_patterns):
+                errors.append("CTA ausente o débil")
+
+    # Patrones prohibidos
+    for pattern in rules.get("forbidden", []):
+        if re.search(pattern, text, re.IGNORECASE):
+            errors.append(f"Patrón prohibido detectado: {pattern}")
+
+    return errors
+
+def validate_metadata(content: Dict) -> List[str]:
+    """Valida metadata obligatoria para trazabilidad"""
+    errors = []
+    required_meta = ["campaign_id", "pillar", "format", "fragrance_id", "objective_kpi", "created_by"]
+    for field in required_meta:
+        if field not in content.get("metadata", {}):
+            errors.append(f"Metadata requerida faltante: {field}")
+
+    # Validar valores conocidos
+    valid_pillars = ["educational", "lifestyle", "ugc", "promotional", "behind_scenes", "expert_tips"]
+    valid_formats = ["feed_post", "reel", "story", "carousel", "live", "guide"]
+    valid_objectives = ["awareness", "engagement", "saves", "shares", "profile_visits", "link_clicks", "conversions"]
+
+    meta = content.get("metadata", {})
+    if meta.get("pillar") not in valid_pillars:
+        errors.append(f"Pillar inválido: {meta.get('pillar')}. Válidos: {valid_pillars}")
+    if meta.get("format") not in valid_formats:
+        errors.append(f"Format inválido: {meta.get('format')}. Válidos: {valid_formats}")
+    if meta.get("objective_kpi") not in valid_objectives:
+        errors.append(f"Objective KPI inválido: {meta.get('objective_kpi')}. Válidos: {valid_objectives}")
+
+    return errors
+
+def main():
+    try:
+        input_data = json.load(sys.stdin)
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+        file_path = tool_input.get("path", "") or tool_input.get("file_path", "")
+        content = tool_input.get("content", "")
+    except Exception:
+        sys.exit(0)
+
+    # Solo validar archivos de contenido
+    content_paths = ["content/", "templates/", "data/"]
+    if not any(file_path.startswith(p) for p in content_paths):
+        sys.exit(0)
+
+    if not content.strip():
+        sys.exit(0)
+
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        # No es JSON, podría ser markdown/template - validar básico
+        if file_path.endswith(".md") or file_path.endswith(".j2"):
+            sys.exit(0)
+        print(f"[WARN] Contenido no es JSON válido: {file_path}", file=sys.stderr)
+        sys.exit(0)
+
+    all_errors = []
+
+    # 1. Validar schema JSON
+    content_schema = load_schema(CONTENT_SCHEMA)
+    if content_schema:
+        all_errors.extend(validate_json_schema(data, content_schema))
+
+    # 2. Validar estructura por tipo
+    content_type = data.get("type", data.get("metadata", {}).get("format", "unknown"))
+    all_errors.extend(validate_content_structure(data, content_type))
+
+    # 3. Validar metadata
+    all_errors.extend(validate_metadata(data))
+
+    if all_errors:
+        print(f"[BLOCKED] Content compliance violations in {file_path}:", file=sys.stderr)
+        for err in all_errors:
+            print(f"  - {err}", file=sys.stderr)
+        sys.exit(2)
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()

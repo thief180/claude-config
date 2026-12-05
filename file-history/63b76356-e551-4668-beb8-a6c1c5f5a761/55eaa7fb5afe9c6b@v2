@@ -1,0 +1,222 @@
+# Claude Web UI - Multi-user Chat + Image Generation
+
+Una interfaz web propia para **Claude Code CLI** con:
+- 👥 **Multi-usuario** con autenticación JWT
+- 💾 **Persistencia** en SQLite (conversaciones, imágenes, usuarios)
+- 🎨 **Generación de imágenes** vía Hugging Face Inference API
+- 🔄 **Streaming en tiempo real** vía WebSocket
+- 🐳 **Despliegue con Docker** listo para producción
+
+## Stack
+
+| Componente | Tecnología |
+|------------|------------|
+| Backend | Node.js + Express + TypeScript |
+| Database | SQLite (better-sqlite3) |
+| Auth | JWT + bcrypt (cookies httpOnly) |
+| Real-time | WebSocket (ws) |
+| Frontend | React + TypeScript + Vite + Tailwind |
+| Claude CLI | Subproceso con `--print --output-format stream-json` |
+| Imágenes | Hugging Face Inference API (FLUX, SDXL, etc.) |
+
+## Estructura
+
+```
+claude-web-ui/
+├── server/                 # Backend Express + WebSocket
+│   ├── src/
+│   │   ├── index.ts        # Entry point
+│   │   ├── auth.ts         # JWT + bcrypt
+│   │   ├── db.ts           # SQLite schema + queries
+│   │   ├── claude-pool.ts  # Pool de sesiones Claude
+│   │   ├── hf-images.ts    # Generación imágenes HF
+│   │   ├── routes/
+│   │   │   ├── auth.ts
+│   │   │   ├── chat.ts
+│   │   │   └── images.ts
+│   │   └── ws/
+│   │       └── handler.ts
+│   ├── package.json
+│   └── tsconfig.json
+├── client/                 # Frontend React
+│   ├── src/
+│   │   ├── main.tsx
+│   │   ├── App.tsx
+│   │   ├── components/
+│   │   │   ├── Chat.tsx
+│   │   │   ├── Message.tsx
+│   │   │   ├── Sidebar.tsx
+│   │   │   ├── ImageGenerator.tsx
+│   │   │   └── AuthForm.tsx
+│   │   ├── hooks/
+│   │   │   ├── useAuth.ts
+│   │   │   ├── useChat.ts
+│   │   │   └── useImages.ts
+│   │   └── api.ts
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.ts
+│   └── tailwind.config.js
+├── docker-compose.yml
+├── Dockerfile
+└── .env.example
+```
+
+## Requisitos previos
+
+- **Node.js 20+**
+- **Claude Code CLI** instalado y autenticado:
+  ```bash
+  npm install -g @anthropic-ai/claude-code
+  claude auth login
+  ```
+- **Token de Hugging Face** (gratis en [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens))
+
+## Desarrollo local
+
+```bash
+# 1. Clonar y entrar
+cd claude-web-ui
+
+# 2. Configurar variables de entorno
+cp .env.example .env
+# Edita .env con tus valores (JWT_SECRET, HF_TOKEN)
+
+# 3. Instalar dependencias del server
+cd server
+npm install
+npm run db:init
+
+# 4. Instalar dependencias del client
+cd ../client
+npm install
+
+# 5. Iniciar ambos (en terminales separadas)
+# Terminal 1 - Server
+cd server && npm run dev
+
+# Terminal 2 - Client
+cd client && npm run dev
+
+# 6. Abrir http://localhost:5173
+```
+
+## Producción con Docker
+
+```bash
+# 1. Configurar .env
+cp .env.example .env
+# Edita JWT_SECRET (string largo aleatorio) y HF_TOKEN
+
+# 2. Construir y levantar
+docker compose up -d --build
+
+# 3. Ver logs
+docker compose logs -f
+
+# La app estará en http://localhost:3000
+```
+
+## Variables de entorno
+
+```env
+# .env
+JWT_SECRET=tu-secreto-super-largo-y-seguro-aqui-minimo-32-chars
+HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+PORT=3000
+NODE_ENV=production
+```
+
+## Uso
+
+1. **Regístrate** en la pantalla de login
+2. **Nueva conversación** → Escribe y chatea con Claude
+3. **Generar imágenes** → Botón 🖼️ en el chat → Escribe prompt → Selecciona modelo
+4. **Historial** → Sidebar izquierdo muestra todas tus conversaciones
+5. **Persistencia** → Todo se guarda en SQLite, sobrevive a reinicios
+
+## Modelos de imagen disponibles
+
+| Modelo | Velocidad | Calidad | Ideal para |
+|--------|-----------|---------|------------|
+| `flux-schnell` | ⚡⚡⚡ Muy rápido | Buena | Uso general |
+| `flux-dev` | ⚡⚡ Medio | Excelente | Calidad máxima |
+| `sdxl-turbo` | ⚡⚡⚡⚡ Instantáneo | Decente | Iteración rápida |
+| `sdxl` | ⚡⚡ Lento | Muy buena | Detalle artístico |
+| `playground` | ⚡⚡ Medio | Estética | Estilo artístico |
+
+## API Endpoints
+
+### Auth
+- `POST /api/auth/register` - Registro
+- `POST /api/auth/login` - Login
+- `POST /api/auth/logout` - Logout
+- `GET /api/auth/me` - Usuario actual
+
+### Chat
+- `GET /api/chat/sessions` - Listar sesiones
+- `POST /api/chat/sessions` - Crear sesión
+- `GET /api/chat/sessions/:id/messages` - Mensajes de sesión
+- `POST /api/chat/sessions/:id/messages` - Enviar mensaje (REST fallback)
+- `DELETE /api/chat/sessions/:id` - Eliminar sesión
+- `WS /ws` - WebSocket para chat en tiempo real
+
+### Imágenes
+- `POST /api/images/generate` - Generar imagen
+- `GET /api/images/my-images` - Mis imágenes generadas
+- `GET /api/images/session/:sessionId` - Imágenes de una sesión
+
+## Arquitectura del Pool de Claude
+
+```
+Usuario A          Usuario B          Usuario C
+   │                  │                  │
+   ▼                  ▼                  ▼
+┌─────────┐      ┌─────────┐      ┌─────────┐
+│Session 1│      │Session 2│      │Session 3│  ← SQLite (persistente)
+│claude_1 │      │claude_2 │      │claude_3 │  ← Proceso Claude CLI por sesión
+└────┬────┘      └────┬────┘      └────┬────┘
+     │                │                │
+     └────────────────┼────────────────┘
+                      ▼
+              ┌───────────────┐
+              │  WebSocket    │
+              │  Server       │
+              └───────────────┘
+```
+
+- Cada sesión de chat = **un proceso `claude` independiente**
+- Se usa `--resume <session_id>` para mantener contexto
+- Timeout de inactividad: 30 min (configurable)
+- Limpieza automática al cerrar WebSocket
+
+## Solución de problemas
+
+### "claude: command not found"
+```bash
+npm install -g @anthropic-ai/claude-code
+claude --version
+```
+
+### "Error de autenticación Claude"
+```bash
+claude auth login
+# En Docker: el volumen claude-config persiste credenciales
+```
+
+### Imágenes no generan
+- Verifica `HF_TOKEN` en `.env`
+- Algunos modelos requieren aceptar términos en HF Hub
+- Revisa logs: `docker compose logs -f`
+
+### WebSocket no conecta
+- En producción detrás de proxy (nginx), configurar:
+  ```nginx
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+  ```
+
+## Licencia
+
+MIT - Úsalo libremente para tus proyectos.

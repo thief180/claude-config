@@ -1,0 +1,125 @@
+{
+  "proto": 1,
+  "supervisorPid": 10388,
+  "updatedAt": 1795874078661,
+  "workers": {
+    "9abb652f": {
+      "pid": 10964,
+      "procStart": "134403450389891088",
+      "sessionId": "9abb652f-6505-44fb-ad02-752e91a5c66b",
+      "rendezvousSock": "\\\\.\\pipe\\cc-daemon-e99135fde134f38c-rv-9abb652f",
+      "ptySock": "\\\\.\\pipe\\cc-daemon-e99135fde134f38c-pty-9abb652f",
+      "cliVersion": "2.1.332",
+      "startedAt": 1795871438981,
+      "attempt": 1,
+      "cwd": "C:\\projects\\fallback",
+      "dispatch": {
+        "proto": 1,
+        "short": "9abb652f",
+        "nonce": "8c4aa631",
+        "sessionId": "9abb652f-6505-44fb-ad02-752e91a5c66b",
+        "createdAt": 1795871437903,
+        "source": "shell",
+        "cwd": "C:\\projects\\fallback",
+        "launch": {
+          "mode": "prompt",
+          "args": [
+            "--session-id",
+            "9abb652f-6505-44fb-ad02-752e91a5c66b",
+            "Continuar trabajando en el proyecto C:/projects/net como esta especificado en el manifest, hazlo todo automaticamente no me preguntes si continuas o no, o si quieres que valide algo, solo hazlo",
+            "--add-dir",
+            "C:\\projects\\net"
+          ],
+          "restoresTranscript": false
+        },
+        "env": {
+          "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+          "CLAUDE_BG_SESSION_CREDENTIAL": "env-token",
+          "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+          "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+          "DISABLE_ERROR_REPORTING": "1",
+          "BUN_ENABLE_CRASH_REPORTING": "0",
+          "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": "d39d497b-288e-4e5b-be3a-c1dcf34fb0b4",
+          "CLAUDE_CODE_CHILD_NOTES_DIR": "C:\\Users\\Luciano\\AppData\\Local\\Temp\\claude\\a63f262681cae423\\d39d497b-288e-4e5b-be3a-c1dcf34fb0b4\\started"
+        },
+        "isolation": "none",
+        "respawnFlags": [
+          "Continuar trabajando en el proyecto C:/projects/net como esta especificado en el manifest, hazlo todo automaticamente no me preguntes si continuas o no, o si quieres que valide algo, solo hazlo",
+          "--add-dir",
+          "C:\\projects\\net"
+        ],
+        "crashUploadJudged": true,
+        "seed": {
+          "intent": "Continuar trabajando en el proyecto C:/projects/net como esta especificado en el manifest, hazlo todo automaticamente no me preguntes si continuas o no, o si quieres que valide algo, solo hazlo"
+        }
+      },
+      "decModes": [
+        2004,
+        2031,
+        1004
+      ],
+      "rvAuth": "74cfd8ef5ded8302cc11af7db20c63f6",
+      "ptyAuth": "b2a906183fcb8ae979d47b0deb70d51e"
+    },
+    "5a5203ab": {
+      "pid": 1760,
+      "procStart": "134403456832607608",
+      "sessionId": "5a5203ab-a86e-47f4-8b30-24f519eacefe",
+      "rendezvousSock": "\\\\.\\pipe\\cc-daemon-e99135fde134f38c-rv-5a5203ab",
+      "ptySock": "\\\\.\\pipe\\cc-daemon-e99135fde134f38c-pty-5a5203ab",
+      "cliVersion": "2.1.332",
+      "startedAt": 1795872083249,
+      "attempt": 1,
+      "cwd": "C:\\projects\\fallback",
+      "dispatch": {
+        "proto": 1,
+        "short": "5a5203ab",
+        "nonce": "17753e17",
+        "sessionId": "5a5203ab-a86e-47f4-8b30-24f519eacefe",
+        "createdAt": 1795872083134,
+        "source": "shell",
+        "cwd": "C:\\projects\\fallback",
+        "launch": {
+          "mode": "prompt",
+          "args": [
+            "--session-id",
+            "5a5203ab-a86e-47f4-8b30-24f519eacefe",
+            "--bare",
+            "Continuar trabajando en el proyecto C:/projects/net como esta especificado en el manifest, hazlo todo automaticamente no me preguntes si continuas o no, o si quieres que valide algo, solo hazlo",
+            "--add-dir",
+            "C:\\projects\\net"
+          ],
+          "restoresTranscript": false
+        },
+        "env": {
+          "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+          "CLAUDE_BG_SESSION_CREDENTIAL": "env-token",
+          "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+          "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1",
+          "DISABLE_ERROR_REPORTING": "1",
+          "BUN_ENABLE_CRASH_REPORTING": "0",
+          "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS": "d39d497b-288e-4e5b-be3a-c1dcf34fb0b4",
+          "CLAUDE_CODE_CHILD_NOTES_DIR": "C:\\Users\\Luciano\\AppData\\Local\\Temp\\claude\\a63f262681cae423\\d39d497b-288e-4e5b-be3a-c1dcf34fb0b4\\started"
+        },
+        "isolation": "none",
+        "respawnFlags": [
+          "--bare",
+          "Continuar trabajando en el proyecto C:/projects/net como esta especificado en el manifest, hazlo todo automaticamente no me preguntes si continuas o no, o si quieres que valide algo, solo hazlo",
+          "--add-dir",
+          "C:\\projects\\net"
+        ],
+        "crashUploadJudged": true,
+        "seed": {
+          "intent": "Continuar trabajando en el proyecto C:/projects/net como esta especificado en el manifest, hazlo todo automaticamente no me preguntes si continuas o no, o si quieres que valide algo, solo hazlo"
+        }
+      },
+      "decModes": [
+        2004,
+        2031,
+        1004
+      ],
+      "rvAuth": "2fe6ba34eedba35dcb42ba927943841f",
+      "ptyAuth": "73a21048c45bfe59e4380adceb1db30b"
+    }
+  }
+}

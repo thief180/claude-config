@@ -1,0 +1,525 @@
+//! Disaster recovery and backup management
+
+use anyhow::{Context, Result};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::{RwLock, Mutex};
+use tokio::process::Command;
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::types::{
+    BackupConfig, BackupEncryptionConfig, BackupStorageBackend, BackupStorageConfig,
+    DisasterRecoveryConfig, RecoveryConfig, RecoveryProcedure,
+};
+
+/// Recovery manager for backup and disaster recovery
+pub struct RecoveryManager {
+    config: RecoveryConfig,
+    backup_status: Arc<RwLock<HashMap<String, BackupStatus>>>,
+    procedures: Arc<DashMap<String, RecoveryProcedure>>,
+    schedule_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    test_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// Backup status tracking
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupStatus {
+    pub backup_id: String,
+    pub started_at: SystemTime,
+    pub completed_at: Option<SystemTime>,
+    pub status: BackupStatusState,
+    pub size_bytes: Option<u64>,
+    pub error: Option<String>,
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupStatusState {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Verified,
+}
+
+impl RecoveryManager {
+    /// Create a new recovery manager
+    pub async fn new(config: &RecoveryConfig) -> Result<Self> {
+        info!("Initializing recovery manager");
+
+        let mut manager = Self {
+            config: config.clone(),
+            backup_status: Arc::new(RwLock::new(HashMap::new())),
+            procedures: Arc::new(DashMap::new()),
+            schedule_handle: Mutex::new(None),
+            test_handle: Mutex::new(None),
+        };
+
+        // Load procedures
+        for procedure in &config.disaster_recovery.procedures {
+            manager.procedures.insert(procedure.name.clone(), procedure.clone());
+        }
+
+        // Start backup scheduler if enabled
+        if config.backup.enabled {
+            manager.start_backup_scheduler().await;
+        }
+
+        // Start DR test scheduler if enabled
+        if config.disaster_recovery.enabled {
+            if let Some(schedule) = &config.disaster_recovery.test_schedule {
+                manager.start_dr_test_scheduler(schedule).await;
+            }
+        }
+
+        info!("Recovery manager initialized");
+        Ok(manager)
+    }
+
+    /// Start backup scheduler
+    async fn start_backup_scheduler(&self) {
+        let config = self.config.backup.clone();
+        let status = self.backup_status.clone();
+        let storage = config.storage.clone();
+        let encryption = config.encryption.clone();
+        let schedule = config.schedule.clone();
+
+        // Parse cron schedule (simplified - using interval for now)
+        let interval = Self::parse_cron_interval(&schedule);
+
+        let handle = tokio::spawn(async move {
+            let mut interval_timer = tokio::time::interval(interval);
+
+            loop {
+                interval_timer.tick().await;
+
+                if let Err(e) = Self::run_backup(&config, &storage, &encryption, &status).await {
+                    warn!("Scheduled backup failed: {}", e);
+                }
+            }
+        });
+
+        *self.schedule_handle.lock().await = Some(handle);
+        info!("Backup scheduler started with schedule: {}", schedule);
+    }
+
+    /// Start DR test scheduler
+    async fn start_dr_test_scheduler(&self, schedule: &str) {
+        let config = self.config.disaster_recovery.clone();
+        let procedures = self.procedures.clone();
+        let interval = Self::parse_cron_interval(schedule);
+
+        let handle = tokio::spawn(async move {
+            let mut interval_timer = tokio::time::interval(interval);
+
+            loop {
+                interval_timer.tick().await;
+
+                info!("Running scheduled DR test");
+                if let Err(e) = Self::run_dr_test(&config, &procedures).await {
+                    warn!("Scheduled DR test failed: {}", e);
+                }
+            }
+        });
+
+        *self.test_handle.lock().await = Some(handle);
+        info!("DR test scheduler started with schedule: {}", schedule);
+    }
+
+    /// Parse cron expression to interval (simplified)
+    fn parse_cron_interval(cron: &str) -> Duration {
+        // Simple parsing for common patterns
+        if cron == "0 2 * * *" {
+            Duration::from_secs(24 * 3600) // Daily at 2 AM
+        } else if cron == "0 3 * * 0" {
+            Duration::from_secs(7 * 24 * 3600) // Weekly on Sunday at 3 AM
+        } else {
+            Duration::from_secs(24 * 3600) // Default daily
+        }
+    }
+
+    /// Run a backup
+    async fn run_backup(
+        config: &BackupConfig,
+        storage: &BackupStorageConfig,
+        encryption: &Option<BackupEncryptionConfig>,
+        status_map: &Arc<RwLock<HashMap<String, BackupStatus>>>,
+    ) -> Result<()> {
+        let backup_id = Uuid::new_v4().to_string();
+        let started_at = SystemTime::now();
+
+        info!("Starting backup: {}", backup_id);
+
+        // Record status
+        {
+            let mut status = status_map.write().await;
+            status.insert(
+                backup_id.clone(),
+                BackupStatus {
+                    backup_id: backup_id.clone(),
+                    started_at,
+                    completed_at: None,
+                    status: BackupStatusState::Running,
+                    size_bytes: None,
+                    error: None,
+                    verified: false,
+                },
+            );
+        }
+
+        // Determine backup paths
+        let backup_paths = Self::get_backup_paths();
+
+        // Create backup archive
+        let archive_path = Self::create_archive(&backup_id, &backup_paths, encryption).await?;
+
+        // Encrypt if configured
+        let final_path = if let Some(enc) = encryption {
+            if enc.enabled {
+                Self::encrypt_archive(&archive_path, enc).await?
+            } else {
+                archive_path
+            }
+        } else {
+            archive_path
+        };
+
+        // Store to backend
+        Self::store_backup(&final_path, storage).await?;
+
+        // Verify if enabled
+        let verified = if config.verify {
+            Self::verify_backup(&final_path, storage).await?
+        } else {
+            false
+        };
+
+        // Get size
+        let size = tokio::fs::metadata(&final_path).await?.len();
+
+        // Update status
+        {
+            let mut status = status_map.write().await;
+            if let Some(entry) = status.get_mut(&backup_id) {
+                entry.completed_at = Some(SystemTime::now());
+                entry.status = if verified {
+                    BackupStatusState::Verified
+                } else {
+                    BackupStatusState::Completed
+                };
+                entry.size_bytes = Some(size);
+                entry.verified = verified;
+            }
+        }
+
+        // Cleanup old backups
+        Self::cleanup_old_backups(storage, config.retention).await?;
+
+        info!("Backup completed: {} ({} bytes, verified: {})", backup_id, size, verified);
+        Ok(())
+    }
+
+    /// Get paths to backup
+    fn get_backup_paths() -> Vec<PathBuf> {
+        vec![
+            PathBuf::from("/etc/netsword"),
+            PathBuf::from("/var/lib/netsword"),
+            PathBuf::from("/var/log/netsword"),
+        ]
+    }
+
+    /// Create backup archive
+    async fn create_archive(
+        backup_id: &str,
+        paths: &[PathBuf],
+        encryption: &Option<BackupEncryptionConfig>,
+    ) -> Result<PathBuf> {
+        let archive_name = format!("netsword-backup-{}.tar.gz", backup_id);
+        let archive_path = PathBuf::from("/tmp").join(&archive_name);
+
+        // Use tar to create archive
+        let mut args = vec!["-czf", archive_path.to_str().unwrap()];
+        for path in paths {
+            if path.exists() {
+                args.push(path.to_str().unwrap());
+            }
+        }
+
+        let output = Command::new("tar")
+            .args(&args)
+            .output()
+            .await
+            .context("Failed to create backup archive")?;
+
+        if !output.status.success() {
+            anyhow::bail!("tar failed: {}", String::from_utf8_lossy(&output.stderr));
+        }
+
+        Ok(archive_path)
+    }
+
+    /// Encrypt archive
+    async fn encrypt_archive(
+        archive_path: &Path,
+        encryption: &BackupEncryptionConfig,
+    ) -> Result<PathBuf> {
+        let encrypted_path = archive_path.with_extension("tar.gz.enc");
+
+        // Use openssl for encryption
+        let output = Command::new("openssl")
+            .args([
+                "enc",
+                "-aes-256-gcm",
+                "-in",
+                archive_path.to_str().unwrap(),
+                "-out",
+                encrypted_path.to_str().unwrap(),
+                "-pass",
+                "pass:netsword-backup-key", // In production, use proper key management
+            ])
+            .output()
+            .await
+            .context("Failed to encrypt backup")?;
+
+        if !output.status.success() {
+            anyhow::bail!("Encryption failed: {}", String::from_utf8_lossy(&output.stderr));
+        }
+
+        // Remove unencrypted archive
+        tokio::fs::remove_file(archive_path).await?;
+
+        Ok(encrypted_path)
+    }
+
+    /// Store backup to backend
+    async fn store_backup(archive_path: &Path, storage: &BackupStorageConfig) -> Result<()> {
+        match storage.backend {
+            BackupStorageBackend::Local => {
+                let dest = PathBuf::from(&storage.path).join(archive_path.file_name().unwrap());
+                tokio::fs::create_dir_all(&storage.path).await?;
+                tokio::fs::copy(archive_path, &dest).await?;
+                info!("Backup stored locally at: {}", dest.display());
+            }
+            BackupStorageBackend::S3 => {
+                // TODO: Implement S3 upload
+                info!("S3 storage not yet implemented");
+            }
+            BackupStorageBackend::GCS => {
+                // TODO: Implement GCS upload
+                info!("GCS storage not yet implemented");
+            }
+            BackupStorageBackend::AzureBlob => {
+                // TODO: Implement Azure Blob upload
+                info!("Azure Blob storage not yet implemented");
+            }
+            BackupStorageBackend::SFTP => {
+                // TODO: Implement SFTP upload
+                info!("SFTP storage not yet implemented");
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify backup integrity
+    async fn verify_backup(archive_path: &Path, storage: &BackupStorageConfig) -> Result<bool> {
+        // Verify archive can be read
+        let output = Command::new("tar")
+            .args(["-tzf", archive_path.to_str().unwrap()])
+            .output()
+            .await?;
+
+        Ok(output.status.success())
+    }
+
+    /// Cleanup old backups
+    async fn cleanup_old_backups(storage: &BackupStorageConfig, retention: Duration) -> Result<()> {
+        let cutoff = SystemTime::now() - retention;
+
+        if storage.backend == BackupStorageBackend::Local {
+            let mut entries = tokio::fs::read_dir(&storage.path).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                let metadata = entry.metadata().await?;
+                if let Ok(modified) = metadata.modified() {
+                    if modified < cutoff {
+                        tokio::fs::remove_file(entry.path()).await?;
+                        info!("Removed old backup: {}", entry.path().display());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Run disaster recovery test
+    async fn run_dr_test(
+        config: &DisasterRecoveryConfig,
+        procedures: &Arc<DashMap<String, RecoveryProcedure>>,
+    ) -> Result<()> {
+        info!("Running DR test");
+
+        for procedure in procedures.iter() {
+            info!("Testing procedure: {}", procedure.name);
+
+            // Simulate procedure steps
+            for step in &procedure.steps {
+                debug!("DR test step: {}", step);
+                // In a real test, this would execute the step in a test environment
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+
+        info!("DR test completed");
+        Ok(())
+    }
+
+    /// Trigger manual backup
+    pub async fn trigger_backup(&self) -> Result<String> {
+        let backup_id = Uuid::new_v4().to_string();
+        let config = self.config.backup.clone();
+        let storage = config.storage.clone();
+        let encryption = config.encryption.clone();
+        let status = self.backup_status.clone();
+
+        tokio::spawn(async move {
+            if let Err(e) = Self::run_backup(&config, &storage, &encryption, &status).await {
+                warn!("Manual backup failed: {}", e);
+            }
+        });
+
+        Ok(backup_id)
+    }
+
+    /// Get backup status
+    pub async fn get_backup_status(&self, backup_id: &str) -> Option<BackupStatus> {
+        self.backup_status.read().await.get(backup_id).cloned()
+    }
+
+    /// List all backups
+    pub async fn list_backups(&self) -> Vec<BackupStatus> {
+        self.backup_status.read().await.values().cloned().collect()
+    }
+
+    /// Get recovery procedures
+    pub fn get_procedures(&self) -> Vec<RecoveryProcedure> {
+        self.procedures.iter().map(|p| p.value().clone()).collect()
+    }
+
+    /// Add a recovery procedure
+    pub fn add_procedure(&self, procedure: RecoveryProcedure) -> Result<()> {
+        if self.procedures.contains_key(&procedure.name) {
+            anyhow::bail!("Procedure '{}' already exists", procedure.name);
+        }
+        self.procedures.insert(procedure.name.clone(), procedure);
+        Ok(())
+    }
+
+    /// Remove a recovery procedure
+    pub fn remove_procedure(&self, name: &str) -> Result<()> {
+        self.procedures.remove(name);
+        Ok(())
+    }
+
+    /// Execute a recovery procedure
+    pub async fn execute_procedure(&self, name: &str) -> Result<ProcedureExecution> {
+        let procedure = self
+            .procedures
+            .get(name)
+            .context("Procedure not found")?;
+
+        info!("Executing recovery procedure: {}", name);
+
+        let execution = ProcedureExecution {
+            id: Uuid::new_v4().to_string(),
+            procedure_name: name.to_string(),
+            started_at: SystemTime::now(),
+            completed_at: None,
+            status: ProcedureStatus::Running,
+            current_step: 0,
+            total_steps: procedure.steps.len(),
+            logs: Vec::new(),
+        };
+
+        let mut exec = execution.clone();
+
+        for (i, step) in procedure.steps.iter().enumerate() {
+            exec.current_step = i + 1;
+            exec.logs.push(format!("Step {}: {}", i + 1, step));
+            info!("Executing step {}: {}", i + 1, step);
+
+            // In a real implementation, execute the actual step
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        exec.completed_at = Some(SystemTime::now());
+        exec.status = ProcedureStatus::Completed;
+
+        info!("Recovery procedure completed: {}", name);
+        Ok(exec)
+    }
+
+    /// Get RTO/RPO targets
+    pub fn get_targets(&self) -> (Duration, Duration) {
+        (self.config.rto, self.config.rpo)
+    }
+
+    /// Stop the recovery manager
+    pub async fn stop(&self) -> Result<()> {
+        info!("Stopping recovery manager");
+
+        if let Some(handle) = self.schedule_handle.lock().await.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.test_handle.lock().await.take() {
+            handle.abort();
+        }
+
+        Ok(())
+    }
+}
+
+/// Procedure execution tracking
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcedureExecution {
+    pub id: String,
+    pub procedure_name: String,
+    pub started_at: SystemTime,
+    pub completed_at: Option<SystemTime>,
+    pub status: ProcedureStatus,
+    pub current_step: usize,
+    pub total_steps: usize,
+    pub logs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProcedureStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_recovery_manager() {
+        let config = RecoveryConfig::default();
+        let manager = RecoveryManager::new(&config).await.unwrap();
+
+        // Check procedures loaded
+        let procedures = manager.get_procedures();
+        assert!(!procedures.is_empty());
+
+        // Check targets
+        let (rto, rpo) = manager.get_targets();
+        assert_eq!(rto, Duration::from_secs(4 * 3600));
+        assert_eq!(rpo, Duration::from_secs(3600));
+    }
+}

@@ -1,0 +1,248 @@
+<#
+.SYNOPSIS
+    Comprehensive Windows + Network Security Hardening Automation
+.NOTES
+    Run as Administrator
+    Some steps require manual action (marked with [MANUAL])
+#>
+
+#Requires -RunAsAdministrator
+
+$ErrorActionPreference = "Stop"
+$logFile = "C:\projects\pentesting1\hardening-log-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt"
+$results = @()
+
+function Log { param($msg, $level="Info")
+    $entry = "[$(Get-Date -Format 'HH:mm:ss')] [$level] $msg"
+    $color = switch ($level) {
+        "Error" { "Red" }
+        "Warn"  { "Yellow" }
+        "Ok"    { "Green" }
+        default { "Cyan" }
+    }
+    Write-Host $entry -ForegroundColor $color
+    Add-Content -Path $logFile -Value $entry
+}
+function AddResult { param($check, $status, $details="")
+    $results += [pscustomobject]@{Check=$check; Status=$status; Details=$details; Timestamp=Get-Date}
+}
+
+Log "=== FULL SECURITY HARDENING STARTED ==="
+
+# ============================================================
+# 1. NETWORK BASELINE SCAN
+# ============================================================
+Log "[1/10] Network Baseline Scan"
+try {
+    # Get local subnet
+    $ipConfig = Get-NetIPConfiguration | Where-Object {$_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up"} | Select-Object -First 1
+    if ($ipConfig) {
+        $subnet = $ipConfig.IPv4Address.IPAddress
+        $prefix = $ipConfig.IPv4Address.PrefixLength
+        $cidr = "$subnet/$prefix"
+        Log "  Scanning subnet: $cidr"
+
+        # Check if nmap available
+        $nmapPath = (Get-Command nmap -ErrorAction SilentlyContinue).Source
+        if ($nmapPath) {
+            $outFile = "C:\projects\pentesting1\network-baseline-$(Get-Date -Format 'yyyyMMdd').txt"
+            nmap -sn $cidr -oN $outFile 2>&1 | Out-Null
+            $hostsUp = (Get-Content $outFile) -match "Nmap scan report for" | Measure-Object | %{$_.Count}
+            Log "  Hosts up: $hostsUp" -level "Ok"
+            AddResult "Network Baseline Scan" "OK" "$hostsUp hosts found on $cidr. Report: $outFile"
+        } else {
+            Log "  nmap not installed - skipping automated scan" -level "Warn"
+            AddResult "Network Baseline Scan" "SKIP" "nmap not installed. Install: winget install Nmap.Nmap"
+        }
+    }
+} catch { Log "  Error: $_" -level "Error"; AddResult "Network Baseline Scan" "ERROR" "$_" }
+
+# ============================================================
+# 2. WINDOWS DEFENDER ASR RULES
+# ============================================================
+Log "[2/10] Windows Defender ASR Rules"
+try {
+    $asrRules = @(
+        @{Id="D4F940AB-401B-4EFC-AADC-AD5F3C50688A"; Name="Block executable content from email client"},
+        @{Id="BE9BA2D9-53EA-4CDC-84E5-9B1EEEE46550"; Name="Block Office macros"},
+        @{Id="3B576869-A4EC-4529-8536-B80A7769E899"; Name="Block process injection"},
+        @{Id="56A863A9-875E-4185-98A7-B882C64B5CE5"; Name="Block credential stealing"},
+        @{Id="E6DB77E5-3DF2-4CF1-B95A-636979351E5B"; Name="Block Office communication apps creating child processes"},
+        @{Id="26190899-1602-49E8-8B27-EB1D0A1CE869"; Name="Block Adobe Reader creating child processes"}
+    )
+
+    $enabled = 0
+    foreach ($rule in $asrRules) {
+        try {
+            Set-MpPreference -AttackSurfaceReductionRules_Ids $rule.Id -AttackSurfaceReductionRules_Actions Enabled -ErrorAction Stop
+            $enabled++
+            Log "  Enabled: $($rule.Name)" -level "Ok"
+        } catch { Log "  Failed: $($rule.Name) - $_" -level "Warn" }
+    }
+    AddResult "Defender ASR Rules" "OK" "$enabled/6 rules enabled"
+} catch { Log "  Error: $_" -level "Error"; AddResult "Defender ASR Rules" "ERROR" "$_" }
+
+# ============================================================
+# 3. CONTROLLED FOLDER ACCESS (Ransomware Protection)
+# ============================================================
+Log "[3/10] Controlled Folder Access"
+try {
+    Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction Stop
+    Log "  Controlled Folder Access: Enabled" -level "Ok"
+    AddResult "Controlled Folder Access" "OK" "Enabled"
+} catch { Log "  Error: $_" -level "Error"; AddResult "Controlled Folder Access" "ERROR" "$_" }
+
+# ============================================================
+# 4. DISABLE UNNECESSARY SERVICES
+# ============================================================
+Log "[4/10] Disable Unnecessary Services"
+$servicesToDisable = @(
+    "Fax", "RetailDemo", "XblGameSave", "XboxGipSvc", "XblAuthManager",
+    "dmwappushservice", "WMPNetworkSvc", "CdmRunner", "MapsBroker",
+    "WpnUserService", "PrintWorkflowUserSvc", "Spooler"  # Spooler - keep if printing needed
+)
+$disabled = 0
+foreach ($svc in $servicesToDisable) {
+    try {
+        Set-Service -Name $svc -StartupType Disabled -ErrorAction Stop
+        Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+        $disabled++
+        Log "  Disabled: $svc" -level "Ok"
+    } catch { Log "  Skip: $svc - $_" -level "Warn" }
+}
+AddResult "Disable Services" "OK" "$disabled services disabled"
+
+# ============================================================
+# 5. DISABLE SMBv1
+# ============================================================
+Log "[5/10] Disable SMBv1"
+try {
+    Disable-WindowsOptionalFeature -Online -FeatureName "SMB1Protocol" -NoRestart -ErrorAction Stop
+    Log "  SMBv1 Disabled" -level "Ok"
+    AddResult "Disable SMBv1" "OK" "Disabled"
+} catch { Log "  Error: $_" -level "Error"; AddResult "Disable SMBv1" "ERROR" "$_" }
+
+# ============================================================
+# 6. DISABLE LLMNR & NETBIOS OVER TCP/IP
+# ============================================================
+Log "[6/10] Disable LLMNR & NetBIOS"
+try {
+    # LLMNR
+    Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters" -Name "EnableMulticast" -Value 0 -Force -ErrorAction Stop
+    Log "  LLMNR Disabled" -level "Ok"
+
+    # NetBIOS over TCP/IP
+    $interfaces = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces"
+    foreach ($iface in $interfaces) {
+        Set-ItemProperty $iface.PSPath -Name "NetbiosOptions" -Value 2 -Force -ErrorAction SilentlyContinue
+    }
+    Log "  NetBIOS over TCP/IP Disabled" -level "Ok"
+    AddResult "Disable LLMNR/NetBIOS" "OK" "Both disabled"
+} catch { Log "  Error: $_" -level "Error"; AddResult "Disable LLMNR/NetBIOS" "ERROR" "$_" }
+
+# ============================================================
+# 7. FIREWALL LOGGING
+# ============================================================
+Log "[7/10] Enable Firewall Logging"
+try {
+    Set-NetFirewallProfile -All -LogFileName "%systemroot%\system32\LogFiles\Firewall\pfirewall.log" -LogMaxSizeKilobytes 4096 -LogAllowed True -LogBlocked True -LogIgnored True -ErrorAction Stop
+    Log "  Firewall logging enabled" -level "Ok"
+    AddResult "Firewall Logging" "OK" "Enabled (blocked+allowed)"
+} catch { Log "  Error: $_" -level "Error"; AddResult "Firewall Logging" "ERROR" "$_" }
+
+# ============================================================
+# 8. POWERSHALL LOGGING (Script Block + Transcription)
+# ============================================================
+Log "[8/10] PowerShell Logging"
+try {
+    # Script Block Logging
+    $sbPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging"
+    if (-not (Test-Path $sbPath)) { New-Item -Path $sbPath -Force | Out-Null }
+    Set-ItemProperty $sbPath -Name "EnableScriptBlockLogging" -Value 1 -Force
+
+    # Transcription
+    $txPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription"
+    if (-not (Test-Path $txPath)) { New-Item -Path $txPath -Force | Out-Null }
+    Set-ItemProperty $txPath -Name "EnableTranscripting" -Value 1 -Force
+    Set-ItemProperty $txPath -Name "OutputDirectory" -Value "C:\Logs\PowerShell" -Force
+    New-Item -ItemType Directory -Path "C:\Logs\PowerShell" -Force | Out-Null
+
+    Log "  PowerShell Script Block Logging + Transcription enabled" -level "Ok"
+    AddResult "PowerShell Logging" "OK" "ScriptBlock + Transcription enabled"
+} catch { Log "  Error: $_" -level "Error"; AddResult "PowerShell Logging" "ERROR" "$_" }
+
+# ============================================================
+# 9. DNS OVER HTTPS (DoH) - Windows 11/10 2004+
+# ============================================================
+Log "[9/10] Configure DNS over HTTPS"
+try {
+    # Cloudflare DoH
+    Set-DnsClientGlobalSetting -EnableDoh $true -DohTemplate "https://cloudflare-dns.com/dns-query" -ErrorAction SilentlyContinue
+    Log "  DoH enabled (Cloudflare)" -level "Ok"
+    AddResult "DNS over HTTPS" "OK" "Cloudflare DoH configured"
+} catch {
+    Log "  DoH not supported on this version - manual config needed" -level "Warn"
+    AddResult "DNS over HTTPS" "SKIP" "Requires Windows 10 2004+ or 11. Manual: Settings > Network > DNS > HTTPS"
+}
+
+# ============================================================
+# 10. SYSMON INSTALLATION (Download + Install)
+# ============================================================
+Log "[10/10] Sysmon Installation"
+try {
+    $sysmonDir = "C:\projects\pentesting1\sysmon"
+    New-Item -ItemType Directory -Path $sysmonDir -Force | Out-Null
+    $sysmonExe = "$sysmonDir\sysmon.exe"
+    $configUrl = "https://raw.githubusercontent.com/SwiftOnSecurity/sysmon-config/master/sysmonconfig.xml"
+    $configFile = "$sysmonDir\sysmonconfig.xml"
+
+    if (-not (Test-Path $sysmonExe)) {
+        Log "  Downloading Sysmon..."
+        # Note: Sysmon must be downloaded manually from Microsoft due to EULA
+        # We'll create the config file and provide install command
+        Invoke-WebRequest -Uri $configUrl -OutFile $configFile -UseBasicParsing -ErrorAction Stop
+        Log "  Config downloaded: $configFile" -level "Ok"
+    } else {
+        Log "  Sysmon already present" -level "Ok"
+    }
+
+    # Check if already installed
+    $installed = Get-Service "Sysmon" -ErrorAction SilentlyContinue
+    if ($installed) {
+        Log "  Sysmon already installed" -level "Ok"
+        AddResult "Sysmon" "OK" "Already installed"
+    } else {
+        Log "  [MANUAL] Run: $sysmonExe -accepteula -i $configFile" -level "Warn"
+        AddResult "Sysmon" "MANUAL" "Run: $sysmonExe -accepteula -i $configFile"
+    }
+} catch { Log "  Error: $_" -level "Error"; AddResult "Sysmon" "ERROR" "$_" }
+
+# ============================================================
+# SUMMARY REPORT
+# ============================================================
+Log "`n=== HARDENING SUMMARY ==="
+$results | Format-Table Check, Status, Details -AutoSize | Out-String | ForEach-Object { Log $_ }
+
+$ok = ($results | Where-Object {$_.Status -eq "OK"}).Count
+$skip = ($results | Where-Object {$_.Status -eq "SKIP"}).Count
+$manual = ($results | Where-Object {$_.Status -eq "MANUAL"}).Count
+$error = ($results | Where-Object {$_.Status -eq "ERROR"}).Count
+
+Log "`n=== TOTALS: OK=$ok | SKIP=$skip | MANUAL=$manual | ERROR=$error ===" -level (if($error>0){"Error"}elseif($manual>0){"Warn"}else{"Ok"})
+
+# Save results to CSV
+$results | Export-Csv -Path "C:\projects\pentesting1\hardening-results-$(Get-Date -Format 'yyyyMMdd').csv" -NoTypeInformation
+Log "Results saved to: C:\projects\pentesting1\hardening-results-$(Get-Date -Format 'yyyyMMdd').csv"
+Log "Full log: $logFile"
+
+# ============================================================
+# MANUAL ACTION REQUIRED
+# ============================================================
+if ($manual -gt 0 -or $skip -gt 0) {
+    Log "`n=== MANUAL ACTIONS REQUIRED ===" -level "Warn"
+    $results | Where-Object {$_.Status -in @("MANUAL","SKIP")} | ForEach-Object {
+        Log "  [$($_.Status)] $($_.Check): $($_.Details)" -level "Warn"
+    }
+}
+
+Log "=== HARDENING COMPLETE ==="

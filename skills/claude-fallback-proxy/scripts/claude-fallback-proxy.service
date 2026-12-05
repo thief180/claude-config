@@ -1,0 +1,47 @@
+# Claude Fallback Proxy systemd Service
+#
+# Installation (Linux):
+#   sudo cp claude-fallback-proxy.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now claude-fallback-proxy
+#
+# Installation (macOS with launchd):
+#   See install-macos.plist instead
+
+[Unit]
+Description=Claude Fallback Proxy
+Documentation=https://github.com/yourusername/claude-fallback-proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+WorkingDirectory=/home/%i/projects/fallback
+ExecStart=/home/%i/projects/fallback/target/release/claude-fallback-proxy
+Restart=always
+RestartSec=10
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Environment
+Environment=FALLBACK_CONFIG=/home/%i/projects/fallback/config.toml
+Environment=RUST_LOG=info,claude_fallback_proxy=debug
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/%i/projects/fallback/logs
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=4096
+
+[Install]
+WantedBy=multi-user.target

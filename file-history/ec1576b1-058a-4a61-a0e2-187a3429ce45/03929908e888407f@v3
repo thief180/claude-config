@@ -1,0 +1,526 @@
+"""
+Instagram/Facebook Webhook Handler
+Real-time handler for comments, mentions, story replies, messages.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Callable, Awaitable
+from uuid import uuid4
+
+from fastapi import FastAPI, Request, Response, HTTPException, Header
+from pydantic import BaseModel, Field
+
+from .models import (
+    Comment,
+    CommentType,
+    Media,
+    StoryMention,
+    StoryReply,
+    User,
+    WebhookEvent,
+    WebhookEventType,
+    log_evidence,
+)
+from .client import InstagramClient
+
+
+logger = logging.getLogger(__name__)
+
+
+class WebhookVerificationError(Exception):
+    """Raised when webhook signature verification fails"""
+    pass
+
+
+class WebhookEventData(BaseModel):
+    """Parsed webhook event data"""
+    object: str
+    entry: list[dict[str, Any]]
+
+
+class CommentEventData(BaseModel):
+    """Comment webhook data"""
+    id: str
+    text: str
+    timestamp: str
+    from_: dict[str, Any] = Field(alias="from")
+    media: dict[str, Any]
+    parent_id: str | None = None
+
+
+class MentionEventData(BaseModel):
+    """Mention webhook data"""
+    id: str
+    media_id: str
+    username: str
+    timestamp: str
+
+
+class StoryReplyEventData(BaseModel):
+    """Story reply webhook data"""
+    id: str
+    story_id: str
+    text: str
+    timestamp: str
+    from_: dict[str, Any] = Field(alias="from")
+
+
+class MessageEventData(BaseModel):
+    """Message webhook data"""
+    id: str
+    text: str
+    timestamp: str
+    from_: dict[str, Any] = Field(alias="from")
+    to: dict[str, Any]
+
+
+class WebhookHandler(ABC):
+    """Abstract base for webhook event handlers"""
+
+    @abstractmethod
+    async def handle(self, event: WebhookEvent, client: InstagramClient) -> None:
+        pass
+
+
+@dataclass
+class WebhookConfig:
+    """Webhook configuration"""
+    verify_token: str
+    app_secret: str
+    signature_header: str = "x-hub-signature-256"
+    max_payload_size: int = 10 * 1024 * 1024  # 10MB
+    timeout_seconds: float = 30.0
+
+
+class InstagramWebhookServer:
+    """
+    FastAPI-based webhook server for Instagram real-time events.
+    Handles comments, mentions, story replies, and messages.
+    """
+
+    def __init__(
+        self,
+        config: WebhookConfig,
+        client: InstagramClient,
+        handlers: dict[WebhookEventType, list[WebhookHandler]] | None = None,
+    ):
+        self.config = config
+        self.client = client
+        self.handlers = handlers or {}
+        self.app = FastAPI(title="Instagram Webhook Server")
+        self._setup_routes()
+
+    def _setup_routes(self) -> None:
+        @self.app.get("/webhook")
+        async def verify_webhook(
+            hub_mode: str = Header(None, alias="hub.mode"),
+            hub_challenge: str = Header(None, alias="hub.challenge"),
+            hub_verify_token: str = Header(None, alias="hub.verify_token"),
+        ):
+            """Webhook verification endpoint (GET)"""
+            if hub_mode == "subscribe" and hub_verify_token == self.config.verify_token:
+                logger.info("Webhook verified successfully")
+                return Response(content=hub_challenge, media_type="text/plain")
+            raise HTTPException(status_code=403, detail="Verification failed")
+
+        @self.app.post("/webhook")
+        async def receive_webhook(
+            request: Request,
+            x_hub_signature_256: str = Header(None, alias="x-hub-signature-256"),
+        ):
+            """Receive webhook events (POST)"""
+            # Verify signature
+            body = await request.body()
+
+            if len(body) > self.config.max_payload_size:
+                raise HTTPException(status_code=413, detail="Payload too large")
+
+            if not self._verify_signature(body, x_hub_signature_256):
+                logger.warning("Invalid webhook signature")
+                raise HTTPException(status_code=401, detail="Invalid signature")
+
+            # Parse and process
+            try:
+                payload = json.loads(body)
+                await self._process_webhook(payload)
+            except json.JSONDecodeError:
+                raise HTTPException(status_code=400, detail="Invalid JSON")
+
+            return Response(content="OK", media_type="text/plain")
+
+        @self.app.get("/health")
+        async def health_check():
+            return {"status": "healthy", "timestamp": datetime.utcnow().isoformat()}
+
+    def _verify_signature(self, payload: bytes, signature_header: str | None) -> bool:
+        """Verify HMAC signature from Facebook/Instagram"""
+        if not signature_header:
+            return False
+
+        # Format: sha256=<hash>
+        if not signature_header.startswith("sha256="):
+            return False
+
+        received_sig = signature_header[7:]  # Remove 'sha256='
+        expected_sig = hmac.new(
+            self.config.app_secret.encode(),
+            payload,
+            hashlib.sha256,
+        ).hexdigest()
+
+        return hmac.compare_digest(received_sig, expected_sig)
+
+    async def _process_webhook(self, payload: dict[str, Any]) -> None:
+        """Process incoming webhook payload"""
+        event_data = WebhookEventData(**payload)
+
+        for entry in event_data.entry:
+            for change in entry.get("changes", []):
+                field = change.get("field")
+                value = change.get("value", {})
+
+                try:
+                    event_type = WebhookEventType(field)
+                except ValueError:
+                    logger.warning(f"Unknown webhook field: {field}")
+                    continue
+
+                # Create webhook event record
+                webhook_event = WebhookEvent(
+                    event_type=event_type,
+                    object_id=value.get("id", "") or value.get("media_id", "") or value.get("story_id", ""),
+                    object_type=field,
+                    data=value,
+                    raw_payload=payload,
+                )
+
+                # Log to evidence
+                await self._log_webhook_evidence(webhook_event)
+
+                # Dispatch to handlers
+                handlers = self.handlers.get(event_type, [])
+                for handler in handlers:
+                    try:
+                        await handler.handle(webhook_event, self.client)
+                    except Exception as e:
+                        logger.error(f"Handler error for {event_type}: {e}", exc_info=True)
+
+    async def _log_webhook_evidence(self, event: WebhookEvent) -> None:
+        """Log webhook event to evidence chain"""
+        try:
+            log_evidence(event, "webhook_received", "evidence/raw/webhooks")
+        except Exception as e:
+            logger.error(f"Failed to log webhook evidence: {e}")
+
+    def register_handler(self, event_type: WebhookEventType, handler: WebhookHandler) -> None:
+        """Register a handler for an event type"""
+        if event_type not in self.handlers:
+            self.handlers[event_type] = []
+        self.handlers[event_type].append(handler)
+
+
+# ==================== Built-in Handlers ====================
+
+class CommentHandler(WebhookHandler):
+    """Handle comment events"""
+
+    def __init__(
+        self,
+        on_comment: Callable[[Comment, InstagramClient], Awaitable[None]] | None = None,
+        on_reply: Callable[[Comment, InstagramClient], Awaitable[None]] | None = None,
+        auto_reply: dict[str, str] | None = None,  # keyword -> reply
+        hide_keywords: list[str] | None = None,
+    ):
+        self.on_comment = on_comment
+        self.on_reply = on_reply
+        self.auto_reply = auto_reply or {}
+        self.hide_keywords = [k.lower() for k in (hide_keywords or [])]
+
+    async def handle(self, event: WebhookEvent, client: InstagramClient) -> None:
+        data = event.data
+        parent_id = data.get("parent_id")
+
+        # Parse user
+        from_data = data.get("from", {})
+        user = User(
+            id=from_data.get("id", ""),
+            username=from_data.get("username", ""),
+            name=from_data.get("name"),
+            profile_picture_url=from_data.get("profile_picture_url"),
+        )
+
+        # Parse media
+        media_data = data.get("media", {})
+        media_id = media_data.get("id", "")
+
+        comment = Comment(
+            id=data["id"],
+            media_id=media_id,
+            parent_id=parent_id,
+            user=user,
+            text=data["text"],
+            type=CommentType.REPLY if parent_id else CommentType.COMMENT,
+            timestamp=datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00")),
+        )
+
+        # Log evidence
+        await client.log_comment_evidence(comment, "webhook_received")
+
+        # Check for auto-hide keywords
+        if any(kw in comment.text.lower() for kw in self.hide_keywords):
+            await client.hide_comment(comment.id)
+            logger.info(f"Auto-hidden comment {comment.id} (keyword match)")
+            return
+
+        # Check for auto-reply
+        for keyword, reply_text in self.auto_reply.items():
+            if keyword.lower() in comment.text.lower():
+                await client.reply_to_comment(comment.id, reply_text)
+                logger.info(f"Auto-replied to comment {comment.id}")
+                break
+
+        # Call custom handler
+        if parent_id and self.on_reply:
+            await self.on_reply(comment, client)
+        elif not parent_id and self.on_comment:
+            await self.on_comment(comment, client)
+
+
+class MentionHandler(WebhookHandler):
+    """Handle mention events"""
+
+    def __init__(
+        self,
+        on_mention: Callable[[StoryMention, InstagramClient], Awaitable[None]] | None = None,
+        save_mentions: bool = True,
+    ):
+        self.on_mention = on_mention
+        self.save_mentions = save_mentions
+
+    async def handle(self, event: WebhookEvent, client: InstagramClient) -> None:
+        data = event.data
+
+        user = User(
+            id=data.get("user_id", ""),
+            username=data.get("username", ""),
+            name=data.get("name"),
+            profile_picture_url=data.get("profile_picture_url"),
+        )
+
+        mention = StoryMention(
+            id=data["id"],
+            media_id=data["media_id"],
+            mentioned_user=user,
+            mention_type=data.get("type", "text"),
+        )
+
+        if self.save_mentions:
+            await client.log_evidence(mention, "webhook_received", "evidence/raw/mentions")
+
+        if self.on_mention:
+            await self.on_mention(mention, client)
+
+
+class StoryReplyHandler(WebhookHandler):
+    """Handle story reply events"""
+
+    def __init__(
+        self,
+        on_reply: Callable[[StoryReply, InstagramClient], Awaitable[None]] | None = None,
+        auto_reply: str | None = None,
+    ):
+        self.on_reply = on_reply
+        self.auto_reply = auto_reply
+
+    async def handle(self, event: WebhookEvent, client: InstagramClient) -> None:
+        data = event.data
+
+        from_data = data.get("from", {})
+        user = User(
+            id=from_data.get("id", ""),
+            username=from_data.get("username", ""),
+            name=from_data.get("name"),
+            profile_picture_url=from_data.get("profile_picture_url"),
+        )
+
+        reply = StoryReply(
+            id=data["id"],
+            story_id=data["story_id"],
+            user=user,
+            text=data["text"],
+            timestamp=datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00")),
+        )
+
+        await client.log_evidence(reply, "webhook_received", "evidence/raw/story_replies")
+
+        # Auto-reply if configured
+        if self.auto_reply:
+            await client.reply_to_story(reply.story_id, self.auto_reply)
+            reply.replied = True
+            reply.reply_text = self.auto_reply
+
+        if self.on_reply:
+            await self.on_reply(reply, client)
+
+
+class MessageHandler(WebhookHandler):
+    """Handle direct message events"""
+
+    def __init__(
+        self,
+        on_message: Callable[[dict[str, Any], InstagramClient], Awaitable[None]] | None = None,
+    ):
+        self.on_message = on_message
+
+    async def handle(self, event: WebhookEvent, client: InstagramClient) -> None:
+        # Messages are more complex - pass raw data to handler
+        if self.on_message:
+            await self.on_message(event.data, client)
+
+
+# ==================== Utility Functions ====================
+
+def create_webhook_server(
+    verify_token: str,
+    app_secret: str,
+    client: InstagramClient,
+    handlers: dict[WebhookEventType, list[WebhookHandler]] | None = None,
+) -> InstagramWebhookServer:
+    """Create webhook server with default config"""
+    config = WebhookConfig(
+        verify_token=verify_token,
+        app_secret=app_secret,
+    )
+    return InstagramWebhookServer(config, client, handlers)
+
+
+async def run_webhook_server(
+    server: InstagramWebhookServer,
+    host: str = "0.0.0.0",
+    port: int = 8000,
+) -> None:
+    """Run webhook server with uvicorn"""
+    import uvicorn
+    config = uvicorn.Config(server.app, host=host, port=port, log_level="info")
+    server_instance = uvicorn.Server(config)
+    await server_instance.serve()
+
+
+# ==================== Webhook Testing ====================
+
+class WebhookTester:
+    """Utility for testing webhook handlers locally"""
+
+    def __init__(self, server: InstagramWebhookServer):
+        self.server = server
+        self.app = server.app
+
+    async def simulate_comment(
+        self,
+        media_id: str,
+        comment_text: str,
+        user_id: str = "test_user",
+        username: str = "testuser",
+        parent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Simulate a comment webhook"""
+        from fastapi.testclient import TestClient
+
+        payload = {
+            "object": "instagram",
+            "entry": [{
+                "id": "test_page_id",
+                "time": int(time.time()),
+                "changes": [{
+                    "field": "comments",
+                    "value": {
+                        "id": str(uuid4()),
+                        "text": comment_text,
+                        "timestamp": datetime.utcnow().isoformat() + "Z",
+                        "from": {
+                            "id": user_id,
+                            "username": username,
+                        },
+                        "media": {"id": media_id},
+                        "parent_id": parent_id,
+                    },
+                }],
+            }],
+        }
+
+        client = TestClient(self.app)
+        response = client.post("/webhook", json=payload)
+        return {"status": response.status_code, "body": response.text}
+
+    async def simulate_mention(
+        self,
+        media_id: str,
+        username: str = "testuser",
+    ) -> dict[str, Any]:
+        """Simulate a mention webhook"""
+        from fastapi.testclient import TestClient
+
+        payload = {
+            "object": "instagram",
+            "entry": [{
+                "id": "test_page_id",
+                "time": int(time.time()),
+                "changes": [{
+                    "field": "mentions",
+                    "value": {
+                        "id": str(uuid4()),
+                        "media_id": media_id,
+                        "username": username,
+                        "timestamp": datetime.utcnow().isoformat() + "Z",
+                    },
+                }],
+            }],
+        }
+
+        client = TestClient(self.app)
+        response = client.post("/webhook", json=payload)
+        return {"status": response.status_code, "body": response.text}
+
+    async def simulate_story_reply(
+        self,
+        story_id: str,
+        reply_text: str,
+        user_id: str = "test_user",
+        username: str = "testuser",
+    ) -> dict[str, Any]:
+        """Simulate a story reply webhook"""
+        from fastapi.testclient import TestClient
+
+        payload = {
+            "object": "instagram",
+            "entry": [{
+                "id": "test_page_id",
+                "time": int(time.time()),
+                "changes": [{
+                    "field": "story_replies",
+                    "value": {
+                        "id": str(uuid4()),
+                        "story_id": story_id,
+                        "text": reply_text,
+                        "timestamp": datetime.utcnow().isoformat() + "Z",
+                        "from": {
+                            "id": user_id,
+                            "username": username,
+                        },
+                    },
+                }],
+            }],
+        }
+
+        client = TestClient(self.app)
+        response = client.post("/webhook", json=payload)
+        return {"status": response.status_code, "body": response.text}

@@ -1,0 +1,290 @@
+﻿//! Playbook Engine for Agent Framework
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc};
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+use crate::{AgentMessage, Capability};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Playbook {
+    pub playbook_id: Uuid, pub name: String, pub description: String, pub version: String,
+    pub author: String, pub tags: Vec<String>, pub trigger: PlaybookTrigger, pub steps: Vec<PlaybookStep>,
+    pub variables: HashMap<String, serde_json::Value>, pub timeout: Duration,
+    pub created_at: DateTime<Utc>, pub updated_at: DateTime<Utc>, pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum PlaybookTrigger {
+    Alert { rule_ids: Vec<String>, severities: Vec<String>, tags: Vec<String> },
+    Scheduled { cron: String, timezone: String }, Manual { required_approval: bool },
+    Webhook { path: String, secret: Option<String> }, ApiCall { endpoint: String },
+    Correlation { correlation_ids: Vec<String> },
+    Threshold { metric: String, operator: ThresholdOperator, value: f64, window: Duration },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThresholdOperator { GreaterThan, LessThan, GreaterThanOrEqual, LessThanOrEqual, Equals, NotEquals }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybookStep {
+    pub step_id: String, pub name: String, pub action: PlaybookAction,
+    pub condition: Option<StepCondition>, pub on_success: Option<String>, pub on_failure: Option<String>,
+    pub timeout: Duration, pub retry_policy: RetryPolicy, pub requires_approval: bool,
+    pub approval_roles: Vec<String>, pub continue_on_failure: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum StepCondition {
+    Always, Never, Expression { expression: String }, VariableEquals { variable: String, value: serde_json::Value },
+    VariableExists { variable: String }, PreviousStepSucceeded { step_id: String }, PreviousStepFailed { step_id: String },
+    AlertMatches { field: String, operator: ConditionOperator, value: serde_json::Value },
+    ContextMatches { field: String, operator: ConditionOperator, value: serde_json::Value },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConditionOperator { Equals, NotEquals, Contains, NotContains, Matches, NotMatches, GreaterThan, LessThan, In, NotIn }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    pub max_retries: u32, pub base_delay: Duration, pub max_delay: Duration,
+    pub exponential_backoff: bool, pub retry_on: Vec<RetryableError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetryableError { Timeout, NetworkError, TransientError, RateLimited, All }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum PlaybookAction {
+    BlockIp { ip: String, duration: Duration, reason: String, bidirectional: bool },
+    BlockDomain { domain: String, duration: Duration, reason: String },
+    BlockUrl { url: String, duration: Duration, reason: String },
+    QuarantineHost { host_id: String, reason: String }, IsolateNetwork { network_segment: String, reason: String },
+    ModifyFirewallRule { rule_id: String, action: FirewallAction }, UpdateDnsBlocklist { entries: Vec<String> },
+    KillProcess { pid: u32, host: String, reason: String }, QuarantineFile { path: String, host: String, reason: String },
+    RunCommand { command: String, host: String, args: Vec<String>, timeout: Duration },
+    CollectForensics { host: String, artifacts: Vec<String> }, ApplyConfig { host: String, config: HashMap<String, serde_json::Value> },
+    RestartService { service: String, host: String }, CreateAlert { title: String, severity: String, description: String, tags: Vec<String> },
+    EnrichAlert { alert_id: String, enrichment_types: Vec<String> }, SuppressAlert { alert_id: String, duration: Duration, reason: String },
+    Notify { channels: Vec<NotificationChannel>, template: String, priority: NotificationPriority },
+    CreateTicket { system: TicketSystem, title: String, description: String, priority: String, assignee: Option<String> },
+    EnrichIp { ip: String, sources: Vec<String> }, EnrichDomain { domain: String, sources: Vec<String> },
+    EnrichFileHash { hash: String, sources: Vec<String> }, LookupThreatIntel { indicator: String, indicator_type: String },
+    RunPlaybook { playbook_id: Uuid, variables: HashMap<String, serde_json::Value> },
+    WaitForApproval { approvers: Vec<String>, timeout: Duration, message: String },
+    WaitForCondition { condition: StepCondition, timeout: Duration, poll_interval: Duration },
+    SetVariable { name: String, value: serde_json::Value }, Log { level: String, message: String },
+    Custom { action_type: String, payload: serde_json::Value },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirewallAction { Allow, Block, Log, RateLimit }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotificationChannel { Email, Slack, Teams, PagerDuty, Opsgenie, Webhook, Sms, Console }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotificationPriority { Low, Normal, High, Critical }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TicketSystem { Jira, ServiceNow, GitHub, GitLab, Zendesk, Custom }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionContext {
+    pub execution_id: Uuid, pub playbook_id: Uuid, pub trigger_data: serde_json::Value,
+    pub variables: HashMap<String, serde_json::Value>, pub step_results: HashMap<String, StepResult>,
+    pub current_step: Option<String>, pub status: ExecutionStatus, pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>, pub error: Option<String>, pub approval_requests: HashMap<String, ApprovalRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepResult {
+    pub step_id: String, pub success: bool, pub output: Option<serde_json::Value>, pub error: Option<String>,
+    pub started_at: DateTime<Utc>, pub completed_at: DateTime<Utc>, pub retries: u32, pub approval_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExecutionStatus { Pending, Running, Paused, Completed, Failed, Cancelled, TimedOut }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub approval_id: String, pub step_id: String, pub message: String, pub requested_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>, pub approvers: Vec<String>, pub responses: HashMap<String, ApprovalResponse>, pub status: ApprovalStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalResponse { pub approver: String, pub approved: bool, pub comment: Option<String>, pub timestamp: DateTime<Utc> }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApprovalStatus { Pending, Approved, Rejected, Expired, Cancelled }
+
+#[async_trait]
+pub trait ActionExecutor: Send + Sync {
+    fn action_type(&self) -> &str;
+    async fn execute(&self, action: &PlaybookAction, context: &ExecutionContext) -> Result<ActionResult>;
+    async fn validate(&self, action: &PlaybookAction) -> Result<()>;
+    async fn dry_run(&self, action: &PlaybookAction, context: &ExecutionContext) -> Result<ActionResult>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionResult { pub success: bool, pub output: Option<serde_json::Value>, pub error: Option<String>, pub side_effects: Vec<SideEffect> }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SideEffect { pub effect_type: String, pub description: String, pub reference_id: Option<String>, pub reversible: bool }
+
+pub struct PlaybookEngine {
+    playbooks: DashMap<Uuid, Playbook>, executions: DashMap<Uuid, ExecutionContext>,
+    executors: DashMap<String, Arc<dyn ActionExecutor>>, config: PlaybookEngineConfig,
+    event_sender: mpsc::UnboundedSender<PlaybookEvent>, approval_sender: mpsc::UnboundedSender<ApprovalRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybookEngineConfig {
+    pub max_concurrent_executions: usize, pub default_step_timeout: Duration, pub default_execution_timeout: Duration,
+    pub approval_timeout: Duration, pub enable_dry_run: bool, pub persist_executions: bool, pub max_execution_history: usize,
+}
+
+impl Default for PlaybookEngineConfig {
+    fn default() -> Self { Self { max_concurrent_executions: 100, default_step_timeout: Duration::from_secs(300), default_execution_timeout: Duration::from_secs(3600), approval_timeout: Duration::from_secs(3600), enable_dry_run: true, persist_executions: true, max_execution_history: 10000 } }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PlaybookEvent {
+    PlaybookCreated(Playbook), PlaybookUpdated(Playbook), PlaybookDeleted(Uuid), ExecutionStarted(Uuid), ExecutionCompleted(Uuid), ExecutionFailed(Uuid, String),
+    ExecutionPaused(Uuid), ExecutionResumed(Uuid), ExecutionCancelled(Uuid), StepStarted { execution_id: Uuid, step_id: String }, StepCompleted { execution_id: Uuid, step_id: String, result: StepResult }, StepFailed { execution_id: Uuid, step_id: String, error: String },
+    ApprovalRequested(ApprovalRequest), ApprovalResponded { approval_id: String, approved: bool }, VariableSet { execution_id: Uuid, name: String, value: serde_json::Value },
+}
+
+impl PlaybookEngine {
+    pub fn new(config: PlaybookEngineConfig, event_sender: mpsc::UnboundedSender<PlaybookEvent>, approval_sender: mpsc::UnboundedSender<ApprovalRequest>) -> Self {
+        Self { playbooks: DashMap::new(), executions: DashMap::new(), executors: DashMap::new(), config, event_sender, approval_sender }
+    }
+
+    pub fn register_executor(&mut self, executor: Arc<dyn ActionExecutor>) {
+        let action_type = executor.action_type().to_string();
+        self.executors.insert(action_type, executor); info!("Registered action executor");
+    }
+
+    pub fn create_playbook(&self, mut playbook: Playbook) -> Result<Uuid> {
+        if playbook.playbook_id.is_nil() { playbook.playbook_id = Uuid::new_v4(); }
+        let playbook_id = playbook.playbook_id;
+        playbook.created_at = Utc::now(); playbook.updated_at = Utc::now();
+        self.playbooks.insert(playbook_id, playbook.clone());
+        let _ = self.event_sender.send(PlaybookEvent::PlaybookCreated(playbook));
+        Ok(playbook_id)
+    }
+
+    pub fn get_playbook(&self, playbook_id: &Uuid) -> Option<Playbook> { self.playbooks.get(playbook_id).map(|p| p.clone()) }
+
+    pub async fn execute_playbook(&self, playbook_id: &Uuid, trigger_data: serde_json::Value, variables: Option<HashMap<String, serde_json::Value>>) -> Result<Uuid> {
+        let playbook = self.get_playbook(playbook_id).ok_or_else(|| anyhow::anyhow!("Playbook not found"))?;
+        if !playbook.enabled { return Err(anyhow::anyhow!("Playbook is disabled")); }
+        let execution_id = Uuid::new_v4(); let now = Utc::now();
+        let mut exec_variables = playbook.variables.clone(); if let Some(vars) = variables { exec_variables.extend(vars); }
+        let context = ExecutionContext { execution_id, playbook_id: *playbook_id, trigger_data, variables: exec_variables, step_results: HashMap::new(), current_step: None, status: ExecutionStatus::Pending, started_at: now, completed_at: None, error: None, approval_requests: HashMap::new() };
+        self.executions.insert(execution_id, context); let _ = self.event_sender.send(PlaybookEvent::ExecutionStarted(execution_id));
+        let engine = self.clone_for_execution(); let playbook_clone = playbook.clone();
+        tokio::spawn(async move { if let Err(e) = engine.run_execution(execution_id, playbook_clone).await { error!("Playbook execution {} failed: {}", execution_id, e); } });
+        Ok(execution_id)
+    }
+
+    fn clone_for_execution(&self) -> PlaybookEngine { Self { playbooks: self.playbooks.clone(), executions: self.executions.clone(), executors: self.executors.clone(), config: self.config.clone(), event_sender: self.event_sender.clone(), approval_sender: self.approval_sender.clone() } }
+
+    async fn run_execution(&self, execution_id: Uuid, playbook: Playbook) -> Result<()> {
+        if let Some(mut ctx) = self.executions.get_mut(&execution_id) { ctx.status = ExecutionStatus::Running; ctx.current_step = playbook.steps.first().map(|s| s.step_id.clone()); }
+        let mut step_index = 0;
+        while step_index < playbook.steps.len() {
+            let step = &playbook.steps[step_index];
+            let should_execute = self.evaluate_condition(&step.condition, &execution_id).await?;
+            if !should_execute { step_index += 1; if let Some(mut ctx) = self.executions.get_mut(&execution_id) { ctx.current_step = playbook.steps.get(step_index).map(|s| s.step_id.clone()); } continue; }
+            let result = self.execute_step(execution_id, step, &playbook).await?;
+            if let Some(mut ctx) = self.executions.get_mut(&execution_id) { ctx.step_results.insert(step.step_id.clone(), result.clone()); ctx.current_step = if result.success { step.on_success.clone() } else { step.on_failure.clone() }; }
+            if result.success { if let Some(next_step) = &step.on_success { step_index = playbook.steps.iter().position(|s| s.step_id == *next_step).unwrap_or(playbook.steps.len()); } else { step_index += 1; } } else { if step.continue_on_failure { if let Some(next_step) = &step.on_failure { step_index = playbook.steps.iter().position(|s| s.step_id == *next_step).unwrap_or(playbook.steps.len()); } else { step_index += 1; } } else { if let Some(mut ctx) = self.executions.get_mut(&execution_id) { ctx.status = ExecutionStatus::Failed; ctx.error = result.error.clone(); ctx.completed_at = Some(Utc::now()); } let _ = self.event_sender.send(PlaybookEvent::ExecutionFailed(execution_id, result.error.unwrap_or_default())); return Ok(()); } }
+        }
+        if let Some(mut ctx) = self.executions.get_mut(&execution_id) { ctx.status = ExecutionStatus::Completed; ctx.completed_at = Some(Utc::now()); }
+        let _ = self.event_sender.send(PlaybookEvent::ExecutionCompleted(execution_id));
+        Ok(())
+    }
+
+    async fn evaluate_condition(&self, condition: &Option<StepCondition>, execution_id: &Uuid) -> Result<bool> {
+        let Some(cond) = condition else { return Ok(true); }; let ctx = self.executions.get(execution_id).ok_or_else(|| anyhow::anyhow!("Execution not found"))?;
+        match cond { StepCondition::Always => Ok(true), StepCondition::Never => Ok(false), StepCondition::VariableEquals { variable, value } => Ok(ctx.variables.get(variable) == Some(value)), StepCondition::VariableExists { variable } => Ok(ctx.variables.contains_key(variable)), StepCondition::PreviousStepSucceeded { step_id } => Ok(ctx.step_results.get(step_id).map(|r| r.success).unwrap_or(false)), StepCondition::PreviousStepFailed { step_id } => Ok(ctx.step_results.get(step_id).map(|r| !r.success).unwrap_or(false)), StepCondition::Expression { expression: _ } => Ok(true), StepCondition::AlertMatches { field, operator, value } => { if let Some(alert) = ctx.trigger_data.get("alert") { Ok(self.evaluate_operator(alert.get(field), operator, value)) } else { Ok(false) } }, StepCondition::ContextMatches { field, operator, value } => Ok(self.evaluate_operator(ctx.variables.get(field), operator, value)), }
+    }
+
+    fn evaluate_operator(&self, actual: Option<&serde_json::Value>, op: &ConditionOperator, expected: &serde_json::Value) -> bool {
+        let Some(actual) = actual else { return false; }; match op { ConditionOperator::Equals => actual == expected, ConditionOperator::NotEquals => actual != expected, ConditionOperator::Contains => actual.as_str().map_or(false, |s| expected.as_str().map_or(false, |e| s.contains(e))), ConditionOperator::NotContains => actual.as_str().map_or(true, |s| expected.as_str().map_or(true, |e| !s.contains(e))), ConditionOperator::In => expected.as_array().map_or(false, |arr| arr.contains(actual)), ConditionOperator::NotIn => expected.as_array().map_or(true, |arr| !arr.contains(actual)), ConditionOperator::GreaterThan => actual.as_f64().map_or(false, |a| expected.as_f64().map_or(false, |e| a > e)), ConditionOperator::LessThan => actual.as_f64().map_or(false, |a| expected.as_f64().map_or(false, |e| a < e)), ConditionOperator::Matches => actual.as_str().map_or(false, |s| expected.as_str().map_or(false, |e| regex::Regex::new(e).map_or(false, |re| re.is_match(s)))), ConditionOperator::NotMatches => actual.as_str().map_or(true, |s| expected.as_str().map_or(true, |e| regex::Regex::new(e).map_or(true, |re| !re.is_match(s)))), }
+    }
+
+    async fn execute_step(&self, execution_id: Uuid, step: &PlaybookStep, playbook: &Playbook) -> Result<StepResult> {
+        let started_at = Utc::now(); let _ = self.event_sender.send(PlaybookEvent::StepStarted { execution_id, step_id: step.step_id.clone() });
+        if step.requires_approval { let approval_id = Uuid::new_v4().to_string(); let approval = ApprovalRequest { approval_id: approval_id.clone(), step_id: step.step_id.clone(), message: format!("Approval required for step: {}", step.name), requested_at: Utc::now(), expires_at: Utc::now() + self.config.approval_timeout, approvers: step.approval_roles.clone(), responses: HashMap::new(), status: ApprovalStatus::Pending }; if let Some(mut ctx) = self.executions.get_mut(&execution_id) { ctx.approval_requests.insert(approval_id.clone(), approval.clone()); ctx.status = ExecutionStatus::Paused; } let _ = self.approval_sender.send(approval.clone()); let _ = self.event_sender.send(PlaybookEvent::ApprovalRequested(approval.clone())); tokio::time::sleep(self.config.approval_timeout).await; if let Some(ctx) = self.executions.get(&execution_id) { if let Some(appr) = ctx.approval_requests.get(&approval_id) { if appr.status != ApprovalStatus::Approved { return Ok(StepResult { step_id: step.step_id.clone(), success: false, output: None, error: Some("Approval denied or expired".to_string()), started_at, completed_at: Utc::now(), retries: 0, approval_id: Some(approval_id) }); } } } }
+        let mut last_error = None;
+        for attempt in 0..=step.retry_policy.max_retries {
+            let action_type = step.action.action_type_str();
+            let executor = self.executors.get(action_type);
+            if executor.is_none() { return Ok(StepResult { step_id: step.step_id.clone(), success: false, output: None, error: Some(format!("No executor for action type: {}", action_type)), started_at, completed_at: Utc::now(), retries: attempt, approval_id: None }); }
+            let ctx = self.executions.get(&execution_id).ok_or_else(|| anyhow::anyhow!("Execution not found"))?; match executor.unwrap().execute(&step.action, &ctx).await { Ok(result) => { let completed_at = Utc::now(); let step_result = StepResult { step_id: step.step_id.clone(), success: result.success, output: result.output, error: result.error, started_at, completed_at, retries: attempt, approval_id: None }; let _ = self.event_sender.send(PlaybookEvent::StepCompleted { execution_id, step_id: step.step_id.clone(), result: step_result.clone() }); return Ok(step_result); } Err(e) => { last_error = Some(e.to_string()); if attempt < step.retry_policy.max_retries { let delay = if step.retry_policy.exponential_backoff { step.retry_policy.base_delay * 2_u32.pow(attempt) } else { step.retry_policy.base_delay }; tokio::time::sleep(delay.min(step.retry_policy.max_delay)).await; } } }
+        }
+        Ok(StepResult { step_id: step.step_id.clone(), success: false, output: None, error: last_error, started_at, completed_at: Utc::now(), retries: step.retry_policy.max_retries, approval_id: None })
+    }
+
+    pub fn get_execution(&self, execution_id: &Uuid) -> Option<ExecutionContext> { self.executions.get(execution_id).map(|c| c.clone()) }
+    pub fn list_executions(&self, status: Option<ExecutionStatus>) -> Vec<ExecutionContext> { self.executions.iter().filter(|e| status.map_or(true, |s| e.status == s)).map(|e| e.clone()).collect() }
+    pub async fn cancel_execution(&self, execution_id: &Uuid) -> Result<()> { if let Some(mut ctx) = self.executions.get_mut(execution_id) { ctx.status = ExecutionStatus::Cancelled; ctx.completed_at = Some(Utc::now()); let _ = self.event_sender.send(PlaybookEvent::ExecutionCancelled(*execution_id)); Ok(()) } else { Err(anyhow::anyhow!("Execution not found")) } }
+    pub async fn respond_approval(&self, approval_id: &str, approver: String, approved: bool, comment: Option<String>) -> Result<()> { for mut ctx in self.executions.iter_mut() { if let Some(approval) = ctx.approval_requests.get_mut(approval_id) { approval.responses.insert(approver.clone(), ApprovalResponse { approver, approved, comment, timestamp: Utc::now() }); if approved { approval.status = ApprovalStatus::Approved; } else { approval.status = ApprovalStatus::Rejected; } let _ = self.event_sender.send(PlaybookEvent::ApprovalResponded { approval_id: approval_id.to_string(), approved }); return Ok(()); } } Err(anyhow::anyhow!("Approval request not found")) }
+    pub fn stats(&self) -> PlaybookEngineStats { PlaybookEngineStats { total_playbooks: self.playbooks.len(), enabled_playbooks: self.playbooks.iter().filter(|p| p.enabled).count(), total_executions: self.executions.len(), running_executions: self.executions.iter().filter(|e| e.status == ExecutionStatus::Running).count(), pending_approvals: self.executions.iter().flat_map(|e| e.approval_requests.values().cloned().collect::<Vec<_>>()).filter(|a| a.status == ApprovalStatus::Pending).count(), registered_executors: self.executors.len() } }
+}
+
+impl PlaybookAction { fn action_type_str(&self) -> &str { match self { PlaybookAction::BlockIp { .. } => "block_ip", PlaybookAction::BlockDomain { .. } => "block_domain", PlaybookAction::BlockUrl { .. } => "block_url", PlaybookAction::QuarantineHost { .. } => "quarantine_host", PlaybookAction::IsolateNetwork { .. } => "isolate_network", PlaybookAction::ModifyFirewallRule { .. } => "modify_firewall_rule", PlaybookAction::UpdateDnsBlocklist { .. } => "update_dns_blocklist", PlaybookAction::KillProcess { .. } => "kill_process", PlaybookAction::QuarantineFile { .. } => "quarantine_file", PlaybookAction::RunCommand { .. } => "run_command", PlaybookAction::CollectForensics { .. } => "collect_forensics", PlaybookAction::ApplyConfig { .. } => "apply_config", PlaybookAction::RestartService { .. } => "restart_service", PlaybookAction::CreateAlert { .. } => "create_alert", PlaybookAction::EnrichAlert { .. } => "enrich_alert", PlaybookAction::SuppressAlert { .. } => "suppress_alert", PlaybookAction::Notify { .. } => "notify", PlaybookAction::CreateTicket { .. } => "create_ticket", PlaybookAction::EnrichIp { .. } => "enrich_ip", PlaybookAction::EnrichDomain { .. } => "enrich_domain", PlaybookAction::EnrichFileHash { .. } => "enrich_file_hash", PlaybookAction::LookupThreatIntel { .. } => "lookup_threat_intel", PlaybookAction::RunPlaybook { .. } => "run_playbook", PlaybookAction::WaitForApproval { .. } => "wait_for_approval", PlaybookAction::WaitForCondition { .. } => "wait_for_condition", PlaybookAction::SetVariable { .. } => "set_variable", PlaybookAction::Log { .. } => "log", PlaybookAction::Custom { action_type, .. } => action_type } } }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybookEngineStats { pub total_playbooks: usize, pub enabled_playbooks: usize, pub total_executions: usize, pub running_executions: usize, pub pending_approvals: usize, pub registered_executors: usize }
+
+pub struct NetworkActionExecutor; #[async_trait] impl ActionExecutor for NetworkActionExecutor { fn action_type(&self) -> &str { "network" } async fn execute(&self, action: &PlaybookAction, _ctx: &ExecutionContext) -> Result<ActionResult> { Ok(ActionResult { success: true, output: Some(serde_json::json!({"action": action.action_type_str()})), error: None, side_effects: vec![] }) } async fn validate(&self, _action: &PlaybookAction) -> Result<()> { Ok(()) } async fn dry_run(&self, action: &PlaybookAction, _ctx: &ExecutionContext) -> Result<ActionResult> { Ok(ActionResult { success: true, output: Some(serde_json::json!({"dry_run": true, "action": action.action_type_str()})), error: None, side_effects: vec![] }) } }
+
+pub struct EndpointActionExecutor; #[async_trait] impl ActionExecutor for EndpointActionExecutor { fn action_type(&self) -> &str { "endpoint" } async fn execute(&self, action: &PlaybookAction, _ctx: &ExecutionContext) -> Result<ActionResult> { Ok(ActionResult { success: true, output: Some(serde_json::json!({"action": action.action_type_str()})), error: None, side_effects: vec![] }) } async fn validate(&self, _action: &PlaybookAction) -> Result<()> { Ok(()) } async fn dry_run(&self, action: &PlaybookAction, _ctx: &ExecutionContext) -> Result<ActionResult> { Ok(ActionResult { success: true, output: Some(serde_json::json!({"dry_run": true, "action": action.action_type_str()})), error: None, side_effects: vec![] }) } }
+
+pub struct NotificationExecutor; #[async_trait] impl ActionExecutor for NotificationExecutor { fn action_type(&self) -> &str { "notification" } async fn execute(&self, action: &PlaybookAction, _ctx: &ExecutionContext) -> Result<ActionResult> { Ok(ActionResult { success: true, output: Some(serde_json::json!({"sent": true})), error: None, side_effects: vec![] }) } async fn validate(&self, _action: &PlaybookAction) -> Result<()> { Ok(()) } async fn dry_run(&self, action: &PlaybookAction, _ctx: &ExecutionContext) -> Result<ActionResult> { Ok(ActionResult { success: true, output: Some(serde_json::json!({"dry_run": true, "action": action.action_type_str()})), error: None, side_effects: vec![] }) } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn test_playbook_engine_creation() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (atx, _arx) = mpsc::unbounded_channel();
+        let engine = PlaybookEngine::new(PlaybookEngineConfig::default(), tx, atx);
+        assert_eq!(engine.config.max_concurrent_executions, 100);
+    }
+    #[tokio::test]
+    async fn test_playbook_creation() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (atx, _arx) = mpsc::unbounded_channel();
+        let engine = PlaybookEngine::new(PlaybookEngineConfig::default(), tx, atx);
+        let playbook = Playbook {
+            playbook_id: Uuid::new_v4(),
+            name: "Test".to_string(),
+            description: "Test playbook".to_string(),
+            version: "1.0".to_string(),
+            author: "test".to_string(),
+            tags: vec![],
+            trigger: PlaybookTrigger::Manual { required_approval: false },
+            steps: vec![],
+            variables: HashMap::new(),
+            timeout: Duration::from_secs(3600),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            enabled: true,
+        };
+        let id = engine.create_playbook(playbook).unwrap();
+        assert!(!id.is_nil());
+    }
+}

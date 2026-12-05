@@ -1,0 +1,364 @@
+/**
+ * netsword Architecture — Anatomy Figure
+ * A multi-stage network security processing facility
+ * Built with iso-kit for crafted isometric visualization
+ */
+
+import * as G from 'file:///C:/Users/Luciano/.claude/skills/anatomy/kit/iso-kit.mjs';
+import * as T from 'file:///C:/Users/Luciano/.claude/skills/anatomy/kit/tube.mjs';
+import { resolve } from 'path';
+import { writeFileSync } from 'fs';
+
+// ============================================================
+// MODEL: The machine's true geometry and behavior
+// ============================================================
+
+const MODEL = {
+  // World units: 1 unit = 1px at 1×
+  // Camera: azimuth 45°, elevation 30°
+  // Card: 800×600, figure fills ~60%
+
+  // Dimensions
+  base: { w: 520, d: 380, h: 12 },
+  // Three main bays
+  bays: [
+    { name: 'ingestion', label: 'INGESTION', x: 20, y: 20, w: 160, d: 340, h: 140, color: 'dataPlane' },
+    { name: 'analysis', label: 'ANALYSIS LAB', x: 190, y: 20, w: 160, d: 340, h: 180, color: 'controlPlane' },
+    { name: 'response', label: 'RESPONSE ARMORY', x: 360, y: 20, w: 140, d: 340, h: 140, color: 'response' }
+  ],
+  // Command tower (control plane)
+  tower: { x: 190, y: 370, w: 160, d: 160, h: 200, color: 'controlPlane' },
+  // Dashboard wall (rear)
+  dashWall: { x: 20, y: 20, w: 480, d: 12, h: 220, color: 'dashboardPlane' },
+  // Conveyor connecting bays
+  conveyor: { y: 190, h: 8, beltW: 60 },
+  // Parts palette
+  colors: {
+    base: { fill: '#111418', stroke: '#2a2f36', tone: 'lo' },
+    dataPlane: { fill: '#0b1a16', stroke: '#00d4aa', tone: 'mid', accent: '#00d4aa' },
+    controlPlane: { fill: '#1a160b', stroke: '#ffaa00', tone: 'mid', accent: '#ffaa00' },
+    response: { fill: '#1a0b12', stroke: '#ff6666', tone: 'mid', accent: '#ff6666' },
+    dashboardPlane: { fill: '#120b1a', stroke: '#aa66ff', tone: 'mid', accent: '#aa66ff' },
+    conveyor: { fill: '#1a1a1a', stroke: '#333', tone: 'lo' },
+    machine: { fill: '#181c22', stroke: '#2a2f36', tone: 'mid' },
+    pipe: { fill: '#0a0a0a', stroke: '#00d4aa', tone: 'hi' },
+    cable: { fill: '#0a0a0a', stroke: '#666', tone: 'lo' },
+    lit: '#00ffcc',
+    hi: '#ffffff',
+    mid: '#b8b8b8',
+    lo: '#6a6a6a',
+    faint: '#3a3a3a'
+  }
+};
+
+// ============================================================
+// PROJECTION: Create camera projection
+// ============================================================
+
+// Collect all corner points for fitProjection
+const allPoints = [];
+
+// Base corners
+allPoints.push(...G.boxCorners(MODEL.base, -MODEL.base.h, 0));
+
+// Bay corners
+MODEL.bays.forEach(bay => {
+  allPoints.push(...G.boxCorners({ x: bay.x, y: bay.y, w: bay.w, d: bay.d }, MODEL.base.h, MODEL.base.h + bay.h));
+});
+
+// Tower corners
+allPoints.push(...G.boxCorners({ x: MODEL.tower.x, y: MODEL.tower.y, w: MODEL.tower.w, d: MODEL.tower.d }, MODEL.base.h, MODEL.base.h + MODEL.tower.h));
+
+// Dash wall corners
+allPoints.push(...G.boxCorners({ x: MODEL.dashWall.x, y: MODEL.dashWall.y, w: MODEL.dashWall.w, d: MODEL.dashWall.d }, MODEL.base.h, MODEL.base.h + MODEL.dashWall.h));
+
+const WIDTH = 800;
+const HEIGHT = 600;
+const P = G.fitProjection(allPoints, WIDTH, HEIGHT, { pad: 20, azimuth: 45, elevation: 30 });
+
+// ============================================================
+// GEOMETRY: Precompute all static paths
+// ============================================================
+
+const R = []; // Render list for solids (back to front)
+const tubeSvgs = []; // SVG strings for tubes
+
+function addSolid(mesh, color, order = 0) {
+  R.push({ mesh, color, order });
+}
+
+function addTube(piece, tone = 'hi') {
+  tubeSvgs.push(T.tubeSvg(piece, { tone }));
+}
+
+// --- BASE & FEET ---
+// Base plate with groove
+const basePlate = G.slabOf({ x: 0, y: 0, w: MODEL.base.w, d: MODEL.base.d, r: 1.2 }, 0, MODEL.base.h, P, 8, 1.2);
+addSolid(basePlate, MODEL.colors.base, 0);
+
+// Feet (4 corners)
+const footH = 8;
+[0, 1].forEach(ix => [0, 1].forEach(iy => {
+  const fx = 12 + ix * (MODEL.base.w - 24);
+  const fy = 12 + iy * (MODEL.base.d - 24);
+  const foot = G.slabOf({ x: fx, y: fy, w: 16, d: 16, r: 0.8 }, -footH, footH, P, 8, 0.8);
+  addSolid(foot, MODEL.colors.base, 1);
+}));
+
+// Label plate on base front
+const labelPlate = G.slabOf({ x: MODEL.base.w/2 - 90, y: -3, w: 180, d: 3, r: 0.4 }, MODEL.base.h + 2, 18, P, 8, 0.4);
+addSolid(labelPlate, { ...MODEL.colors.base, fill: '#0a0d10' }, 2);
+
+// --- BAYS (three main processing halls) ---
+MODEL.bays.forEach((bay, bi) => {
+  const c = MODEL.colors[bay.color];
+  const bx = bay.x, by = bay.y, bw = bay.w, bd = bay.d, bh = bay.h;
+  const floorH = MODEL.base.h;
+
+  // Bay floor (raised)
+  const bayFloor = G.slabOf({ x: bx + 4, y: by + 4, w: bw - 8, d: bd - 8, r: 0.6 }, floorH, 4, P, 8, 0.6);
+  addSolid(bayFloor, c, 10);
+
+  // Bay walls (three sides: back, left, right - front open)
+  // Back wall
+  const backWall = G.slabOf({ x: bx + 4, y: by + 4, w: bw - 8, d: 3, r: 0.4 }, floorH + 2, bh, P, 8, 0.4);
+  addSolid(backWall, c, 11);
+  // Left wall
+  const leftWall = G.slabOf({ x: bx + 4, y: by + 4, w: 3, d: bd - 8, r: 0.4 }, floorH + 2, bh, P, 8, 0.4);
+  addSolid(leftWall, c, 11);
+  // Right wall
+  const rightWall = G.slabOf({ x: bx + bw - 7, y: by + 4, w: 3, d: bd - 8, r: 0.4 }, floorH + 2, bh, P, 8, 0.4);
+  addSolid(rightWall, c, 11);
+
+  // Bay label on front beam
+  const labelBeam = G.slabOf({ x: bx + 4, y: by + 4, w: bw - 8, d: 3, r: 0.4 }, floorH + bh + 2, 18, P, 8, 0.4);
+  addSolid(labelBeam, { ...c, fill: c.stroke + '30' }, 12);
+
+  // Equipment inside each bay
+  if (bay.name === 'ingestion') {
+    // Ingestion: 4 capture engines (AF_PACKET, XDP, DPDK, nl80211)
+    for (let i = 0; i < 4; i++) {
+      const ex = bx + 20 + i * 35;
+      const ey = by + 30;
+      const engine = G.slabOf({ x: ex, y: ey, w: 28, d: 40, r: 1 }, floorH + 4, 50, P, 8, 1);
+      addSolid(engine, { ...c, fill: '#08120e' }, 20);
+      // Intake pipe from front (vertical cylinder at front edge)
+      const intake = G.cylinder(ex + 14, by + 4, 6, floorH + 4, ey - by - 4, P, 24);
+      addSolid(intake, MODEL.colors.pipe, 19);
+      // Exhaust to conveyor (vertical cylinder)
+      const exhaust = G.cylinder(ex + 14, ey + 40, 4, floorH + 4, 190 - (ey + 40), P, 24);
+      addSolid(exhaust, MODEL.colors.pipe, 21);
+      // Status light
+      const light = G.cylinder(ex + 24, ey + 36, 2, floorH + 54, 4, P, 16);
+      addSolid(light, { ...c, fill: MODEL.colors.lit }, 22);
+    }
+    // Ring buffer display (vertical cylinder on side)
+    const ringBuf = G.cylinder(bx + bw - 4, by + 80, 18, floorH + 4, 120, P, 24);
+    addSolid(ringBuf, { ...c, fill: '#06100a' }, 20);
+  }
+
+  if (bay.name === 'analysis') {
+    // Analysis Lab: Parser rack + Detection microscopes
+    // Parser rack (left side)
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 2; col++) {
+        const px = bx + 20 + col * 55;
+        const py = by + 30 + row * 70;
+        const parser = G.slabOf({ x: px, y: py, w: 45, d: 30, r: 1 }, floorH + 4, 55, P, 8, 1);
+        addSolid(parser, { ...c, fill: '#12160a' }, 20);
+        // Protocol labels
+        const protoLabel = G.slabOf({ x: px + 2.5, y: py + 30, w: 40, d: 1.5, r: 0.2 }, floorH + 59, 8, P, 4, 0.2);
+        addSolid(protoLabel, { ...c, fill: c.stroke + '40' }, 21);
+      }
+    }
+    // Detection microscopes (right side - 3 units)
+    for (let i = 0; i < 3; i++) {
+      const dx = bx + bw - 50;
+      const dy = by + 40 + i * 85;
+      // Base
+      const base = G.slabOf({ x: dx, y: dy, w: 38, d: 38, r: 1 }, floorH + 4, 12, P, 8, 1);
+      addSolid(base, { ...c, fill: '#101408' }, 20);
+      // Column
+      const column = G.cylinder(dx + 19, dy + 19, 5, floorH + 16, 70, P, 24);
+      addSolid(column, c, 21);
+      // Head (microscope)
+      const head = G.slabOf({ x: dx - 2, y: dy + 5, w: 42, d: 28, r: 1.5 }, floorH + 86, 22, P, 8, 1.5);
+      addSolid(head, { ...c, fill: '#0a0e06' }, 22);
+      // Eyepiece (small vertical cylinder)
+      const eye = G.cylinder(dx + 40, dy + 19, 6, floorH + 97, 12, P, 16);
+      addSolid(eye, { ...c, fill: '#080c04' }, 23);
+      // Focus knob
+      const knob = G.cylinder(dx + 19, dy - 2, 4, floorH + 100, 6, P, 16);
+      addSolid(knob, { ...c, fill: c.accent }, 24);
+    }
+    // Central flow pipe from ingestion to response (vertical pipe)
+    const flowPipe = G.cylinder(bx + bw/2, by + 20, 10, floorH + 20, bd - 40, P, 24);
+    addSolid(flowPipe, MODEL.colors.pipe, 19);
+  }
+
+  if (bay.name === 'response') {
+    // Response Armory: Action lockers + Playbook executor
+    // Lockers (4)
+    for (let i = 0; i < 4; i++) {
+      const lx = bx + 15;
+      const ly = by + 30 + i * 75;
+      const locker = G.slabOf({ x: lx, y: ly, w: 50, d: 35, r: 1 }, floorH + 4, 60, P, 8, 1);
+      addSolid(locker, { ...c, fill: '#1a080c' }, 20);
+      // Door
+      const door = G.slabOf({ x: lx + 2, y: ly + 35, w: 46, d: 2, r: 0.4 }, floorH + 6, 56, P, 8, 0.4);
+      addSolid(door, { ...c, fill: c.stroke + '60' }, 21);
+      // Handle (small vertical cylinder)
+      const handle = G.cylinder(lx + 2, ly + 35, 1.5, floorH + 34, 12, P, 16);
+      addSolid(handle, { ...c, fill: c.accent }, 22);
+      // Label
+      const label = G.slabOf({ x: lx + 10, y: ly + 35, w: 30, d: 1.5, r: 0.2 }, floorH + 62, 6, P, 4, 0.2);
+      addSolid(label, { ...c, fill: c.stroke + '80' }, 22);
+    }
+    // Playbook executor (center rear)
+    const executor = G.slabOf({ x: bx + bw/2 - 35, y: by + bd - 50, w: 70, d: 40, r: 1.5 }, floorH + 4, 80, P, 8, 1.5);
+    addSolid(executor, { ...c, fill: '#14060a' }, 20);
+    // Display
+    const display = G.slabOf({ x: bx + bw/2 - 25, y: by + bd - 50, w: 50, d: 2, r: 0.4 }, floorH + 50, 30, P, 8, 0.4);
+    addSolid(display, { ...c, fill: '#001a10' }, 21);
+    // Status lights
+    for (let i = 0; i < 5; i++) {
+      const light = G.cylinder(bx + bw/2 - 20 + i * 10, by + bd - 46, 2, floorH + 84, 4, P, 16);
+      addSolid(light, { ...c, fill: i % 2 === 0 ? MODEL.colors.lit : c.accent }, 22);
+    }
+  }
+});
+
+// --- CONVEYOR BELT (connects all three bays) ---
+const convY = MODEL.conveyor.y;
+const convH = MODEL.conveyor.h;
+const convBeltW = MODEL.conveyor.beltW;
+const convColor = MODEL.colors.conveyor;
+
+// Belt runs along front of all bays
+const belt = G.slabOf({ x: 20, y: convY - convBeltW/2, w: MODEL.base.w - 40, d: convBeltW, r: 1 }, MODEL.base.h, convH, P, 8, 1);
+addSolid(belt, convColor, 15);
+
+// Rollers (vertical cylinders)
+for (let x = 30; x < MODEL.base.w - 20; x += 60) {
+  const roller = G.cylinder(x, convY, 6, MODEL.base.h, convBeltW + 4, P, 24);
+  addSolid(roller, { ...convColor, fill: '#0a0a0a' }, 16);
+}
+
+// --- CONTROL TOWER (rear center) ---
+const tw = MODEL.tower;
+const tc = MODEL.colors[tw.color];
+const twFloorH = MODEL.base.h;
+
+// Tower base
+const towerBase = G.slabOf({ x: tw.x + 4, y: tw.y + 4, w: tw.w - 8, d: tw.d - 8, r: 1 }, twFloorH, 8, P, 8, 1);
+addSolid(towerBase, tc, 30);
+
+// Tower shaft
+const towerShaft = G.slabOf({ x: tw.x + 8, y: tw.y + 8, w: tw.w - 16, d: tw.d - 16, r: 0.8 }, twFloorH + 8, tw.h - 40, P, 8, 0.8);
+addSolid(towerShaft, { ...tc, fill: '#101208' }, 31);
+
+// Windows (4 levels × 3 windows)
+for (let level = 0; level < 4; level++) {
+  const wz = twFloorH + 20 + level * 45;
+  for (let w = 0; w < 3; w++) {
+    const wx = tw.x + 12 + w * (tw.w - 24) / 3;
+    const window = G.slabOf({ x: wx + 3, y: tw.y + 4, w: (tw.w - 24) / 3 - 6, d: 2, r: 0.3 }, wz, 30, P, 8, 0.3);
+    addSolid(window, { ...tc, fill: '#001810' }, 32);
+  }
+}
+
+// Antenna mast
+const mast = G.cylinder(tw.x + tw.w/2, tw.y + tw.d/2, 2, twFloorH + tw.h, 60, P, 24);
+addSolid(mast, { ...tc, fill: tc.stroke }, 33);
+const antenna = G.cylinder(tw.x + tw.w/2, tw.y + tw.d/2, 0.8, twFloorH + tw.h + 60, 30, P, 16);
+addSolid(antenna, { ...tc, fill: MODEL.colors.lit }, 34);
+
+// --- DASHBOARD WALL (rear, full width) ---
+const dw = MODEL.dashWall;
+const dc = MODEL.colors[dw.color];
+const dashWall = G.slabOf({ x: dw.x, y: dw.y, w: dw.w, d: dw.d, r: 0.4 }, MODEL.base.h + 4, dw.h, P, 8, 0.4);
+addSolid(dashWall, dc, 40);
+
+// Dashboard screens (4 modules)
+const modW = (dw.w - 20) / 4;
+for (let i = 0; i < 4; i++) {
+  const mx = dw.x + 10 + i * (modW + 5);
+  const screen = G.slabOf({ x: mx, y: dw.y + dw.d, w: modW, d: 2, r: 0.4 }, MODEL.base.h + 20, 100, P, 8, 0.4);
+  addSolid(screen, { ...dc, fill: '#05030a' }, 41);
+  // Screen border
+  const border = G.slabOf({ x: mx - 2, y: dw.y + dw.d - 1, w: modW + 4, d: 3, r: 0.6 }, MODEL.base.h + 18, 104, P, 8, 0.6);
+  addSolid(border, { ...dc, fill: dc.stroke + '40' }, 40);
+  // Module label
+  const modNames = ['TOPOLOGY', 'ALERTS', 'THREAT HUNT', 'COMPLIANCE'];
+  const label = G.slabOf({ x: mx + 5, y: dw.y + dw.d + 1, w: modW - 10, d: 1.5, r: 0.2 }, MODEL.base.h + 115, 10, P, 4, 0.2);
+  addSolid(label, { ...dc, fill: dc.stroke + '80' }, 42);
+}
+
+// Unified store indicator (glowing bar at bottom of dash wall)
+const storeBar = G.slabOf({ x: dw.x + 10, y: dw.y + dw.d, w: dw.w - 20, d: 3, r: 1 }, MODEL.base.h + 4, 8, P, 8, 1);
+addSolid(storeBar, { ...dc, fill: dc.accent }, 42);
+
+// --- CABLES & PIPES (connecting systems) ---
+// Power cable from base to tower (use tubePieces for 3D routing)
+const powerRoute = [
+  [MODEL.base.w/2, 20, MODEL.base.h],
+  [MODEL.base.w/2, 20, twFloorH + tw.h],
+  [tw.x + tw.w/2, tw.y, twFloorH + tw.h]
+];
+const powerCable = T.tubePieces(powerRoute, 4, P, { breaks: [], gaps: [], rings: false });
+powerCable.forEach(p => addTube(p, MODEL.colors.cable.tone || 'lo'));
+
+// Data pipes from tower to each bay (control signals)
+MODEL.bays.forEach(bay => {
+  const pipeRoute = [
+    [tw.x + tw.w/2, tw.y, twFloorH + 50],
+    [tw.x + tw.w/2, tw.y, MODEL.base.h + bay.h/2],
+    [bay.x + bay.w/2, bay.y + bay.d, MODEL.base.h + bay.h/2]
+  ];
+  const pipe = T.tubePieces(pipeRoute, 3, P, { breaks: [], gaps: [], rings: false });
+  pipe.forEach(p => addTube(p, MODEL.colors.pipe.tone || 'hi'));
+});
+
+// --- LEGEND / SCALE ---
+const scaleBar = G.slabOf({ x: MODEL.base.w - 120, y: MODEL.base.d - 20, w: 100, d: 4, r: 0 }, MODEL.base.h + 1, 2, P, 8, 0);
+addSolid(scaleBar, { fill: MODEL.colors.hi, stroke: 'none' }, 100);
+
+// ============================================================
+// RENDER: Sort by painter's order and output SVG
+// ============================================================
+
+// Sort render list by order
+R.sort((a, b) => (a.order || 0) - (b.order || 0));
+
+// Build SVG strings
+const solids = R.map(r => G.solidSvg(r.mesh, r.color));
+const lines = R.filter(r => r.mesh.type === 'line').map(r => G.lineSvg(r.mesh, r.color));
+const wires = R.filter(r => r.mesh.type === 'wire').map(r => G.wireSvg(r.mesh, r.color));
+
+const figure = G.figureSvg({
+  solids: solids.join('') + tubeSvgs.join(''),
+  lines: lines.join(''),
+  wires: wires.join(''),
+  dots: '',
+  faceText: '',
+  width: WIDTH,
+  height: HEIGHT,
+  pad: 20,
+  azimuth: 45,
+  elevation: 30,
+  title: 'Fig 1',
+  subtitle: 'netsword Architecture — Three Planes, Twelve Crates, Four Dashboard Modules',
+  hint: 'Hover bays for crate details',
+  readout: 'Data Plane → Control Plane → Dashboard Plane'
+});
+
+// Generate HTML page
+const html = G.pageHtml({
+  title: 'netsword Architecture — Anatomy Figure',
+  figure,
+  script: G.kitScript() + G.live,
+  css: G.ISO_CSS
+});
+
+writeFileSync(resolve('C:/projects/net/.teach/lessons/0001-netsword-anatomy.html'), html);
+console.log('Anatomy figure written to 0001-netsword-anatomy.html');

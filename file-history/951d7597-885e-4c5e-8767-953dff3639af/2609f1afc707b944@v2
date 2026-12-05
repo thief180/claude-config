@@ -1,0 +1,224 @@
+//! SMB (Server Message Block) parser
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+/// SMB command codes
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum SmbCommand {
+    Negotiate = 0x72,
+    SessionSetup = 0x73,
+    Logoff = 0x74,
+    TreeConnect = 0x75,
+    TreeDisconnect = 0x76,
+    Create = 0x77,
+    Close = 0x78,
+    Flush = 0x79,
+    Read = 0x7A,
+    Write = 0x7B,
+    Lock = 0x7C,
+    Ioctl = 0x7D,
+    Cancel = 0x7E,
+    Echo = 0x7F,
+    QueryDirectory = 0x80,
+    ChangeNotify = 0x81,
+    QueryInfo = 0x82,
+    SetInfo = 0x83,
+    OplockBreak = 0x84,
+    SessionSetupAndX = 0x73,
+    // SMB1 commands
+    Smb1Negotiate = 0x25,
+    Smb1SessionSetup = 0x73,
+    Smb1TreeConnect = 0x75,
+    Smb1Create = 0xA2,
+    Smb1Read = 0x2E,
+    Smb1Write = 0x2F,
+}
+
+/// Parsed SMB packet
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmbPacket {
+    pub protocol: SmbProtocol,
+    pub command: SmbCommand,
+    pub status: u32,
+    pub flags: SmbFlags,
+    pub tree_id: u32,
+    pub session_id: u64,
+    pub message_id: u64,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SmbProtocol {
+    Smb1,
+    Smb2,
+    Smb3,
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SmbFlags: u16 {
+        const REPLY = 0x0001;
+        const SIGNED = 0x0008;
+        const RELATED_OPERATIONS = 0x0040;
+    }
+}
+
+/// Parse SMB packet
+pub fn parse(data: &[u8]) -> Result<SmbPacket> {
+    if data.len() < 64 {
+        anyhow::bail!("SMB packet too short");
+    }
+
+    // Check for SMB2/3 signature
+    if data[0..4] == [0xFE, b'S', b'M', b'B'] {
+        parse_smb2(data)
+    } else if data.len() >= 4 && data[0] == 0xFF && &data[1..4] == b"SMB" {
+        parse_smb1(data)
+    } else {
+        anyhow::bail!("Not an SMB packet");
+    }
+}
+
+fn parse_smb2(data: &[u8]) -> Result<SmbPacket> {
+    if data.len() < 64 {
+        anyhow::bail!("SMB2 header too short");
+    }
+
+    let protocol = match data[12] {
+        0x02 => SmbProtocol::Smb2,
+        0x03 => SmbProtocol::Smb3,
+        _ => SmbProtocol::Smb2,
+    };
+
+    let command = SmbCommand::from_u8(data[13]).unwrap_or(SmbCommand::Negotiate);
+    let status = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+    let flags = SmbFlags::from_bits_retain(u16::from_le_bytes([data[14], data[15]]));
+    let tree_id = u32::from_le_bytes([data[28], data[29], data[30], data[31]]);
+    let session_id = u64::from_le_bytes([
+        data[32], data[33], data[34], data[35],
+        data[36], data[37], data[38], data[39],
+    ]);
+    let message_id = u64::from_le_bytes([
+        data[40], data[41], data[42], data[43],
+        data[44], data[45], data[46], data[47],
+    ]);
+
+    Ok(SmbPacket {
+        protocol,
+        command,
+        status,
+        flags,
+        tree_id,
+        session_id,
+        message_id,
+        data: data[64..].to_vec(),
+    })
+}
+
+fn parse_smb1(data: &[u8]) -> Result<SmbPacket> {
+    if data.len() < 35 {
+        anyhow::bail!("SMB1 header too short");
+    }
+
+    let command = SmbCommand::from_u8(data[4]).unwrap_or(SmbCommand::Negotiate);
+    let status = u32::from_le_bytes([data[5], data[6], data[7], data[8]]);
+    let flags = SmbFlags::from_bits_retain(u16::from_le_bytes([data[9], data[10]]));
+
+    Ok(SmbPacket {
+        protocol: SmbProtocol::Smb1,
+        command,
+        status,
+        flags,
+        tree_id: 0,
+        session_id: 0,
+        message_id: 0,
+        data: data[35..].to_vec(),
+    })
+}
+
+/// Detect SMB exploitation attempts
+pub fn detect_exploits(packet: &SmbPacket) -> Vec<SmbExploit> {
+    let mut exploits = Vec::new();
+
+    // EternalBlue (MS17-010) - large transaction in SMB1
+    if packet.protocol == SmbProtocol::Smb1 && packet.command == SmbCommand::Smb1Write {
+        if packet.data.len() > 4096 {
+            exploits.push(SmbExploit::EternalBlue);
+        }
+    }
+
+    // SMBGhost (CVE-2020-0796) - compression in SMB3
+    if packet.protocol == SmbProtocol::Smb3 && packet.command == SmbCommand::Negotiate {
+        if packet.data.windows(2).any(|w| w == [0x01, 0x00]) { // Compression capability
+            exploits.push(SmbExploit::SMBGhost);
+        }
+    }
+
+    // Pass-the-Hash - NTLM authentication in session setup
+    if packet.command == SmbCommand::SessionSetup {
+        if packet.data.windows(8).any(|w| w == [0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x00]) { // NTLMSSP
+            exploits.push(SmbExploit::PassTheHash);
+        }
+    }
+
+    exploits
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SmbExploit {
+    EternalBlue,
+    SMBGhost,
+    PassTheHash,
+    WannaCry,
+    NotPetya,
+}
+
+impl SmbCommand {
+    pub fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            0x72 => Some(Self::Negotiate),
+            0x73 => Some(Self::SessionSetup),
+            0x74 => Some(Self::Logoff),
+            0x75 => Some(Self::TreeConnect),
+            0x76 => Some(Self::TreeDisconnect),
+            0x77 => Some(Self::Create),
+            0x78 => Some(Self::Close),
+            0x79 => Some(Self::Flush),
+            0x7A => Some(Self::Read),
+            0x7B => Some(Self::Write),
+            0x7C => Some(Self::Lock),
+            0x7D => Some(Self::Ioctl),
+            0x7E => Some(Self::Cancel),
+            0x7F => Some(Self::Echo),
+            0x80 => Some(Self::QueryDirectory),
+            0x81 => Some(Self::ChangeNotify),
+            0x82 => Some(Self::QueryInfo),
+            0x83 => Some(Self::SetInfo),
+            0x84 => Some(Self::OplockBreak),
+            0x25 => Some(Self::Smb1Negotiate),
+            0x2E => Some(Self::Smb1Read),
+            0x2F => Some(Self::Smb1Write),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_smb2() {
+        let mut packet = vec![0u8; 64];
+        packet[0..4].copy_from_slice(&[0xFE, b'S', b'M', b'B']);
+        packet[12] = 0x02; // SMB2
+        packet[13] = 0x72; // Negotiate
+        packet[28..32].copy_from_slice(&1u32.to_le_bytes()); // Tree ID
+
+        let smb = parse(&packet).unwrap();
+        assert_eq!(smb.protocol, SmbProtocol::Smb2);
+        assert_eq!(smb.command, SmbCommand::Negotiate);
+    }
+}

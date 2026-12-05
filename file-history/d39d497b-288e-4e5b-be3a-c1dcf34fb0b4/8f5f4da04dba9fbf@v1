@@ -1,0 +1,41 @@
+use netsword_telemetry::{TelemetryModule, types::TelemetryConfig};
+use netsword_control_plane::{IdentityManager, ServerConfig};
+use netsword_agents::{IntegratedAgent, AgentConfig, AgentType};
+use netsword_parsers::dns::parse;
+use anyhow::Result;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // 1. Test telemetry
+    println!("Testing telemetry...");
+    let telemetry_config = TelemetryConfig::default();
+    let telemetry = TelemetryModule::new(telemetry_config).await?;
+    telemetry.record_metric("test.counter", 1.0, vec![("key".into(), "value".into())]);
+    let span = telemetry.create_span("test.operation");
+    span.in_scope(|| println!("Inside span"));
+    drop(span);
+    println!("✓ Telemetry works");
+
+    // 2. Test DNS parser
+    println!("\nTesting DNS parser...");
+    let dns_query = vec![
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x03, b'w', b'w', b'w', 0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00,
+        0x00, 0x01, 0x00, 0x01
+    ];
+    let parsed = parse(&dns_query)?;
+    println!("✓ DNS parsed: {:?}", parsed.queries.first().map(|q| &q.name));
+
+    // 3. Test agents
+    println!("\nTesting agents...");
+    let agent_config = AgentConfig {
+        name: "test-agent".into(),
+        agent_type: AgentType::Sensor,
+        ..Default::default()
+    };
+    let (mut agent, _handle) = netsword_agents::IntegratedAgent::new(agent_config).await?;
+    println!("✓ Agent created");
+
+    println!("\n✅ All crates work!");
+    Ok(())
+}

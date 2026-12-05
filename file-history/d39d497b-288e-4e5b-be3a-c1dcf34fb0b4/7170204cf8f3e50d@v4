@@ -1,0 +1,615 @@
+//! Simulation mode (dry-run) for safe testing of response actions
+
+use anyhow::{Context, Result};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::types::{
+    ImpactEstimate, RiskLevel, SimulationConfig, SimulatedAction,
+};
+
+// Re-export types for external use
+pub use crate::types::{SimulationMode, SimulationResult, SimulationStatus};
+
+/// Simulation manager for dry-run and shadow mode
+pub struct SimulationManager {
+    config: SimulationConfig,
+    simulations: Arc<DashMap<String, SimulationResult>>,
+    action_handlers: Arc<DashMap<String, Box<dyn SimulationHandler>>>,
+}
+
+/// Trait for simulating specific action types
+pub trait SimulationHandler: Send + Sync {
+    fn action_type(&self) -> &str;
+    fn simulate(&self, action: &SimulationAction) -> SimulationOutcome;
+}
+
+/// Simulation action input
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationAction {
+    pub action_type: String,
+    pub target: String,
+    pub parameters: HashMap<String, serde_json::Value>,
+    pub context: HashMap<String, serde_json::Value>,
+}
+
+/// Simulation outcome
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationOutcome {
+    pub would_execute: bool,
+    pub reason: Option<String>,
+    pub estimated_effect: String,
+    pub affected_flows: u64,
+    pub affected_hosts: u64,
+    pub estimated_downtime: Duration,
+    pub risk_level: RiskLevel,
+    pub side_effects: Vec<String>,
+}
+
+impl SimulationManager {
+    /// Create a new simulation manager
+    pub fn new(config: &SimulationConfig) -> Result<Self> {
+        info!("Initializing simulation manager");
+
+        let mut manager = Self {
+            config: config.clone(),
+            simulations: Arc::new(DashMap::new()),
+            action_handlers: Arc::new(DashMap::new()),
+        };
+
+        // Register built-in handlers
+        manager.register_default_handlers();
+
+        info!("Simulation manager initialized");
+        Ok(manager)
+    }
+
+    /// Register default simulation handlers
+    fn register_default_handlers(&mut self) {
+        // Block action handler
+        self.register_handler(Box::new(BlockActionHandler));
+
+        // Rate limit action handler
+        self.register_handler(Box::new(RateLimitActionHandler));
+
+        // Quarantine action handler
+        self.register_handler(Box::new(QuarantineActionHandler));
+
+        // Redirect action handler
+        self.register_handler(Box::new(RedirectActionHandler));
+
+        // Degrade action handler
+        self.register_handler(Box::new(DegradeActionHandler));
+    }
+
+    /// Register a custom simulation handler
+    pub fn register_handler(&mut self, handler: Box<dyn SimulationHandler>) {
+        let action_type = handler.action_type().to_string();
+        self.action_handlers.insert(action_type, handler);
+    }
+
+    /// Run a simulation
+    pub async fn run_simulation(
+        &self,
+        actions: Vec<SimulationAction>,
+        mode: Option<SimulationMode>,
+    ) -> Result<SimulationResult> {
+        let mode = mode.unwrap_or(self.config.default_mode);
+        let simulation_id = Uuid::new_v4().to_string();
+        let started_at = SystemTime::now();
+
+        info!("Starting simulation {} in {:?} mode", simulation_id, mode);
+
+        let mut simulated_actions = Vec::new();
+        let mut total_affected_flows = 0;
+        let mut total_affected_hosts = 0;
+        let mut max_downtime = Duration::ZERO;
+        let mut max_risk = RiskLevel::None;
+
+        for action in actions {
+            let outcome = self.simulate_action(&action).await;
+
+            let simulated = SimulatedAction {
+                action_type: action.action_type.clone(),
+                target: action.target.clone(),
+                would_execute: outcome.would_execute,
+                reason: outcome.reason.clone(),
+                estimated_effect: outcome.estimated_effect.clone(),
+            };
+
+            total_affected_flows += outcome.affected_flows;
+            total_affected_hosts += outcome.affected_hosts;
+            max_downtime = max_downtime.max(outcome.estimated_downtime);
+            max_risk = max_risk.max(outcome.risk_level);
+
+            simulated_actions.push(simulated);
+        }
+
+        let result = SimulationResult {
+            id: Uuid::new_v4(),
+            simulation_id: simulation_id.clone(),
+            mode,
+            actions: simulated_actions,
+            started_at,
+            completed_at: Some(SystemTime::now()),
+            status: SimulationStatus::Completed,
+            estimated_impact: ImpactEstimate {
+                affected_flows: total_affected_flows,
+                affected_hosts: total_affected_hosts,
+                estimated_downtime: max_downtime,
+                risk_level: max_risk,
+            },
+        };
+
+        self.simulations.insert(simulation_id.clone(), result.clone());
+
+        info!("Simulation {} completed: {:?}", simulation_id, result.estimated_impact);
+        Ok(result)
+    }
+
+    /// Simulate a single action
+    async fn simulate_action(&self, action: &SimulationAction) -> SimulationOutcome {
+        if let Some(handler) = self.action_handlers.get(&action.action_type) {
+            handler.simulate(action)
+        } else {
+            SimulationOutcome {
+                would_execute: false,
+                reason: Some(format!("Unknown action type: {}", action.action_type)),
+                estimated_effect: "No simulation available".to_string(),
+                affected_flows: 0,
+                affected_hosts: 0,
+                estimated_downtime: Duration::ZERO,
+                risk_level: RiskLevel::None,
+                side_effects: vec!["Unknown action type".to_string()],
+            }
+        }
+    }
+
+    /// Get simulation result
+    pub fn get_simulation(&self, simulation_id: &str) -> Option<SimulationResult> {
+        self.simulations.get(simulation_id).map(|s| s.value().clone())
+    }
+
+    /// List all simulations
+    pub fn list_simulations(&self) -> Vec<SimulationResult> {
+        self.simulations.iter().map(|s| s.value().clone()).collect()
+    }
+
+    /// Cancel a running simulation
+    pub fn cancel_simulation(&self, simulation_id: &str) -> Result<()> {
+        if let Some(mut sim) = self.simulations.get_mut(simulation_id) {
+            if sim.status == SimulationStatus::Running {
+                sim.status = SimulationStatus::Cancelled;
+                sim.completed_at = Some(SystemTime::now());
+                info!("Simulation {} cancelled", simulation_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Compare two simulations
+    pub fn compare_simulations(&self, id1: &str, id2: &str) -> Result<SimulationComparison> {
+        let sim1 = self.get_simulation(id1).context("Simulation 1 not found")?;
+        let sim2 = self.get_simulation(id2).context("Simulation 2 not found")?;
+
+        let mut comparison = SimulationComparison {
+            simulation_1: sim1.simulation_id.clone(),
+            simulation_2: sim2.simulation_id.clone(),
+            actions_only_in_1: Vec::new(),
+            actions_only_in_2: Vec::new(),
+            actions_different: Vec::new(),
+            impact_difference: ImpactDifference {
+                flows_diff: sim2.estimated_impact.affected_flows as i64 - sim1.estimated_impact.affected_flows as i64,
+                hosts_diff: sim2.estimated_impact.affected_hosts as i64 - sim1.estimated_impact.affected_hosts as i64,
+                downtime_diff: sim2.estimated_impact.estimated_downtime.as_millis() as i64 - sim1.estimated_impact.estimated_downtime.as_millis() as i64,
+                risk_change: format!("{:?} -> {:?}", sim1.estimated_impact.risk_level, sim2.estimated_impact.risk_level),
+            },
+        };
+
+        let actions1: HashMap<_, _> = sim1.actions.iter().map(|a| (format!("{}:{}", a.action_type, a.target), a)).collect();
+        let actions2: HashMap<_, _> = sim2.actions.iter().map(|a| (format!("{}:{}", a.action_type, a.target), a)).collect();
+
+        for (key, action) in &actions1 {
+            if !actions2.contains_key(key) {
+                comparison.actions_only_in_1.push((*action).clone());
+            }
+        }
+
+        for (key, action) in &actions2 {
+            if !actions1.contains_key(key) {
+                comparison.actions_only_in_2.push((*action).clone());
+            } else {
+                let a1 = actions1[key];
+                let a2 = action;
+                if a1.would_execute != a2.would_execute {
+                    comparison.actions_different.push(ActionDifference {
+                        action_type: a1.action_type.clone(),
+                        target: a1.target.clone(),
+                        sim1_execute: a1.would_execute,
+                        sim2_execute: a2.would_execute,
+                    });
+                }
+            }
+        }
+
+        Ok(comparison)
+    }
+}
+
+/// Comparison between two simulations
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationComparison {
+    pub simulation_1: String,
+    pub simulation_2: String,
+    pub actions_only_in_1: Vec<SimulatedAction>,
+    pub actions_only_in_2: Vec<SimulatedAction>,
+    pub actions_different: Vec<ActionDifference>,
+    pub impact_difference: ImpactDifference,
+}
+
+/// Difference in action execution
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionDifference {
+    pub action_type: String,
+    pub target: String,
+    pub sim1_execute: bool,
+    pub sim2_execute: bool,
+}
+
+/// Impact difference
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpactDifference {
+    pub flows_diff: i64,
+    pub hosts_diff: i64,
+    pub downtime_diff: i64,
+    pub risk_change: String,
+}
+
+/// Built-in simulation handlers
+
+/// Block action handler (firewall block)
+struct BlockActionHandler;
+
+impl SimulationHandler for BlockActionHandler {
+    fn action_type(&self) -> &str {
+        "block"
+    }
+
+    fn simulate(&self, action: &SimulationAction) -> SimulationOutcome {
+        let target = &action.target;
+        let params = &action.parameters;
+
+        // Parse parameters
+        let duration = params.get("duration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(3600) as u64;
+        let protocol = params.get("protocol")
+            .and_then(|v| v.as_str())
+            .unwrap_or("any");
+        let port = params.get("port")
+            .and_then(|v| v.as_u64());
+
+        let mut affected_flows = 0;
+        let mut affected_hosts = 0;
+        let mut side_effects = Vec::new();
+
+        // Estimate based on target
+        if target.contains("/") {
+            // CIDR notation - network block
+            affected_hosts = 256; // Estimate for /24
+            affected_flows = affected_hosts * 10;
+            side_effects.push("Blocks entire network segment".to_string());
+        } else if target.contains(":") {
+            // IPv6 address
+            affected_hosts = 1;
+            affected_flows = 5;
+        } else {
+            // Single IPv4 address
+            affected_hosts = 1;
+            affected_flows = 10;
+        }
+
+        if let Some(port) = port {
+            side_effects.push(format!("Only affects port {}", port));
+            affected_flows = (affected_flows as f64 * 0.1) as u64;
+        }
+
+        if protocol != "any" {
+            side_effects.push(format!("Only affects {} protocol", protocol));
+        }
+
+        let risk = if affected_hosts > 100 {
+            RiskLevel::High
+        } else if affected_hosts > 10 {
+            RiskLevel::Medium
+        } else {
+            RiskLevel::Low
+        };
+
+        SimulationOutcome {
+            would_execute: true,
+            reason: None,
+            estimated_effect: format!("Block {} for {} seconds", target, duration),
+            affected_flows,
+            affected_hosts,
+            estimated_downtime: Duration::from_secs(duration),
+            risk_level: risk,
+            side_effects,
+        }
+    }
+}
+
+/// Rate limit action handler
+struct RateLimitActionHandler;
+
+impl SimulationHandler for RateLimitActionHandler {
+    fn action_type(&self) -> &str {
+        "rate_limit"
+    }
+
+    fn simulate(&self, action: &SimulationAction) -> SimulationOutcome {
+        let params = &action.parameters;
+        let rate = params.get("rate")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(100);
+        let burst = params.get("burst")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(20);
+
+        SimulationOutcome {
+            would_execute: true,
+            reason: None,
+            estimated_effect: format!("Rate limit to {}/sec with burst {}", rate, burst),
+            affected_flows: 1000,
+            affected_hosts: 50,
+            estimated_downtime: Duration::ZERO,
+            risk_level: RiskLevel::Low,
+            side_effects: vec![
+                "May cause legitimate traffic delays".to_string(),
+                "Burst allowance provides some buffer".to_string(),
+            ],
+        }
+    }
+}
+
+/// Quarantine action handler
+struct QuarantineActionHandler;
+
+impl SimulationHandler for QuarantineActionHandler {
+    fn action_type(&self) -> &str {
+        "quarantine"
+    }
+
+    fn simulate(&self, action: &SimulationAction) -> SimulationOutcome {
+        let target = &action.target;
+
+        SimulationOutcome {
+            would_execute: true,
+            reason: None,
+            estimated_effect: format!("Quarantine host {}", target),
+            affected_flows: 0,
+            affected_hosts: 1,
+            estimated_downtime: Duration::from_secs(3600), // Until manual release
+            risk_level: RiskLevel::Medium,
+            side_effects: vec![
+                "Host loses all network connectivity".to_string(),
+                "Requires manual intervention to release".to_string(),
+                "May disrupt legitimate services on host".to_string(),
+            ],
+        }
+    }
+}
+
+/// Redirect action handler
+struct RedirectActionHandler;
+
+impl SimulationHandler for RedirectActionHandler {
+    fn action_type(&self) -> &str {
+        "redirect"
+    }
+
+    fn simulate(&self, action: &SimulationAction) -> SimulationOutcome {
+        let params = &action.parameters;
+        let destination = params.get("destination")
+            .and_then(|v| v.as_str())
+            .unwrap_or("honeypot");
+
+        SimulationOutcome {
+            would_execute: true,
+            reason: None,
+            estimated_effect: format!("Redirect traffic to {}", destination),
+            affected_flows: 100,
+            affected_hosts: 10,
+            estimated_downtime: Duration::ZERO,
+            risk_level: RiskLevel::Low,
+            side_effects: vec![
+                format!("Attacker interacts with {} instead of real target", destination),
+                "May reveal defense capabilities to attacker".to_string(),
+            ],
+        }
+    }
+}
+
+/// Degrade action handler
+struct DegradeActionHandler;
+
+impl SimulationHandler for DegradeActionHandler {
+    fn action_type(&self) -> &str {
+        "degrade"
+    }
+
+    fn simulate(&self, action: &SimulationAction) -> SimulationOutcome {
+        let params = &action.parameters;
+        let factor = params.get("factor")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.5);
+
+        SimulationOutcome {
+            would_execute: true,
+            reason: None,
+            estimated_effect: format!("Degrade performance by {}%", (1.0 - factor) * 100.0),
+            affected_flows: 500,
+            affected_hosts: 20,
+            estimated_downtime: Duration::ZERO,
+            risk_level: RiskLevel::Low,
+            side_effects: vec![
+                "Legitimate users experience reduced performance".to_string(),
+                "Attacker may not notice degradation".to_string(),
+            ],
+        }
+    }
+}
+
+/// Shadow mode runner - runs simulation alongside real execution
+pub struct ShadowModeRunner {
+    simulation_manager: Arc<SimulationManager>,
+    real_executor: Arc<dyn RealExecutor>,
+}
+
+#[async_trait::async_trait]
+pub trait RealExecutor: Send + Sync {
+    async fn execute(&self, action: &SimulationAction) -> Result<ExecutionResult>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionResult {
+    pub success: bool,
+    pub output: String,
+    pub error: Option<String>,
+}
+
+impl ShadowModeRunner {
+    pub fn new(
+        simulation_manager: Arc<SimulationManager>,
+        real_executor: Arc<dyn RealExecutor>,
+    ) -> Self {
+        Self {
+            simulation_manager,
+            real_executor,
+        }
+    }
+
+    pub async fn run_shadow(&self, action: &SimulationAction) -> Result<ShadowResult> {
+        // Run simulation
+        let simulation = self.simulation_manager
+            .run_simulation(vec![action.clone()], Some(SimulationMode::Shadow))
+            .await?;
+
+        // Execute real action
+        let real_result = self.real_executor.execute(action).await?;
+        let real_success = real_result.success;
+
+        // Compare
+        let sim_action = &simulation.actions[0];
+
+        Ok(ShadowResult {
+            simulation: sim_action.clone(),
+            real_result,
+            matched: sim_action.would_execute == real_success,
+            discrepancy: if sim_action.would_execute != real_success {
+                Some(format!(
+                    "Simulation predicted {}, real execution {}",
+                    if sim_action.would_execute { "success" } else { "failure" },
+                    if real_success { "succeeded" } else { "failed" }
+                ))
+            } else {
+                None
+            },
+        })
+    }
+}
+
+/// Shadow mode result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShadowResult {
+    pub simulation: SimulatedAction,
+    pub real_result: ExecutionResult,
+    pub matched: bool,
+    pub discrepancy: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_simulation_block() {
+        let config = SimulationConfig::default();
+        let manager = SimulationManager::new(&config).unwrap();
+
+        let action = SimulationAction {
+            action_type: "block".to_string(),
+            target: "192.168.1.100".to_string(),
+            parameters: {
+                let mut p = HashMap::new();
+                p.insert("duration".to_string(), serde_json::json!(3600));
+                p.insert("protocol".to_string(), serde_json::json!("tcp"));
+                p.insert("port".to_string(), serde_json::json!(80));
+                p
+            },
+            context: HashMap::new(),
+        };
+
+        let result = manager.run_simulation(vec![action], None).await.unwrap();
+
+        assert_eq!(result.actions.len(), 1);
+        assert!(result.actions[0].would_execute);
+        assert_eq!(result.estimated_impact.affected_hosts, 1);
+        assert_eq!(result.estimated_impact.risk_level, RiskLevel::Low);
+    }
+
+    #[tokio::test]
+    async fn test_simulation_quarantine() {
+        let config = SimulationConfig::default();
+        let manager = SimulationManager::new(&config).unwrap();
+
+        let action = SimulationAction {
+            action_type: "quarantine".to_string(),
+            target: "192.168.1.50".to_string(),
+            parameters: HashMap::new(),
+            context: HashMap::new(),
+        };
+
+        let result = manager.run_simulation(vec![action], None).await.unwrap();
+
+        assert_eq!(result.actions[0].would_execute, true);
+        assert_eq!(result.estimated_impact.risk_level, RiskLevel::Medium);
+    }
+
+    #[tokio::test]
+    async fn test_shadow_mode() {
+        let config = SimulationConfig::default();
+        let sim_manager = Arc::new(SimulationManager::new(&config).unwrap());
+
+        // Mock real executor
+        struct MockExecutor;
+        #[async_trait::async_trait]
+        impl RealExecutor for MockExecutor {
+            async fn execute(&self, _action: &SimulationAction) -> Result<ExecutionResult> {
+                Ok(ExecutionResult {
+                    success: true,
+                    output: "Blocked".to_string(),
+                    error: None,
+                })
+            }
+        }
+
+        let runner = ShadowModeRunner::new(sim_manager.clone(), Arc::new(MockExecutor));
+
+        let action = SimulationAction {
+            action_type: "block".to_string(),
+            target: "10.0.0.1".to_string(),
+            parameters: HashMap::new(),
+            context: HashMap::new(),
+        };
+
+        let result = runner.run_shadow(&action).await.unwrap();
+        assert!(result.matched);
+    }
+}

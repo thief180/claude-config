@@ -1,0 +1,290 @@
+#!/usr/bin/env python
+"""
+Playwright-based OAuth automation for Composio.
+
+Automates the authorization flow for Instagram and Meta Ads connections.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from playwright.async_api import async_playwright
+
+
+async def run_oauth_flow(
+    auth_url: str,
+    app_name: str,
+    headless: bool = False,
+    timeout: int = 300000,
+) -> bool:
+    """
+    Run OAuth flow using Playwright.
+
+    Args:
+        auth_url: The Composio authorization URL
+        app_name: "instagram" or "metaads" (for logging)
+        headless: Run browser in headless mode
+        timeout: Maximum time in milliseconds to wait for completion
+
+    Returns:
+        True if authorization successful, False otherwise
+    """
+    print(f"\n[{app_name.upper()}] Starting OAuth automation...")
+    print(f"   URL: {auth_url}")
+    print(f"   Headless: {headless}")
+
+    async with async_playwright() as p:
+        # Launch browser
+        browser = await p.chromium.launch(
+            headless=headless,
+            args=["--no-sandbox", "--disable-setuid-sandbox"],
+        )
+
+        try:
+            context = await browser.new_context(
+                viewport={"width": 1280, "height": 800},
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            )
+            page = await context.new_page()
+
+            # Navigate to auth URL
+            print(f"   Navigating to authorization page...")
+            try:
+                response = await page.goto(auth_url, wait_until="domcontentloaded", timeout=60000)
+                print(f"   Response status: {response.status if response else 'None'}")
+            except Exception as e:
+                print(f"   Goto error (may be redirect): {e}")
+
+            # Wait for page to load
+            await page.wait_for_load_state("domcontentloaded", timeout=30000)
+
+            # Extra wait for redirects
+            await asyncio.sleep(3)
+
+            # Take screenshot for debugging
+            screenshot_path = f"oauth_{app_name}_start.png"
+            try:
+                await page.screenshot(path=screenshot_path, full_page=True)
+                print(f"   Screenshot saved: {screenshot_path}")
+            except Exception as e:
+                print(f"   Screenshot failed (page may have closed): {e}")
+
+            # Handle different OAuth providers
+            # The Composio page redirects to the provider's OAuth page
+            # We need to wait for the redirect and handle login/authorization
+
+            # Common selectors for OAuth pages
+            selectors_to_try = [
+                # Facebook/Meta login
+                'input[name="email"]',
+                'input[id="email"]',
+                'input[type="email"]',
+                # Instagram login (same as Facebook)
+                # Generic continue/allow buttons
+                'button:has-text("Continue")',
+                'button:has-text("Allow")',
+                'button:has-text("Authorize")',
+                'button:has-text("Log In")',
+                'button:has-text("Iniciar sesión")',
+                'button:has-text("Entrar")',
+                'div[role="button"]:has-text("Continue")',
+                'div[role="button"]:has-text("Allow")',
+                # Submit buttons
+                'button[type="submit"]',
+                'input[type="submit"]',
+            ]
+
+            # Try to find and fill login form if present
+            await asyncio.sleep(2)
+
+            # Check if we're on a login page
+            current_url = page.url
+            print(f"   Current URL: {current_url}")
+
+            # If on Facebook/Instagram login page
+            if any(domain in current_url for domain in ["facebook.com", "instagram.com", "accounts.facebook.com"]):
+                print(f"   Detected Facebook/Instagram login page")
+
+                # Wait for email field
+                email_field = await page.wait_for_selector(
+                    'input[name="email"], input[id="email"], input[type="email"]',
+                    timeout=10000,
+                )
+
+                if email_field:
+                    # Get credentials from environment
+                    email = os.getenv("META_EMAIL") or os.getenv("FACEBOOK_EMAIL")
+                    password = os.getenv("META_PASSWORD") or os.getenv("FACEBOOK_PASSWORD")
+
+                    if email and password:
+                        print(f"   Filling credentials...")
+                        await email_field.fill(email)
+
+                        # Find password field
+                        password_field = await page.wait_for_selector(
+                            'input[name="pass"], input[id="pass"], input[type="password"]',
+                            timeout=5000,
+                        )
+                        if password_field:
+                            await password_field.fill(password)
+
+                            # Click login button
+                            login_btn = await page.wait_for_selector(
+                                'button[name="login"], button[type="submit"], input[value="Log In"], input[value="Iniciar sesión"]',
+                                timeout=5000,
+                            )
+                            if login_btn:
+                                await login_btn.click()
+                                print(f"   Submitted login form")
+                                await page.wait_for_load_state("networkidle", timeout=30000)
+                    else:
+                        print(f"   [WARN] No credentials in env vars (META_EMAIL/META_PASSWORD)")
+                        print(f"   Please log in manually in the browser window...")
+                        # Wait for manual login
+                        await page.wait_for_url(
+                            lambda url: "composio.dev" in url or "success" in url.lower() or "callback" in url.lower(),
+                            timeout=timeout,
+                        )
+
+            # After login, wait for authorization page
+            await asyncio.sleep(3)
+
+            # Look for authorization buttons (Allow, Continue, Authorize)
+            auth_selectors = [
+                'button:has-text("Allow")',
+                'button:has-text("Continue")',
+                'button:has-text("Authorize")',
+                'button:has-text("Permitir")',
+                'button:has-text("Continuar")',
+                'div[role="button"]:has-text("Allow")',
+                'div[role="button"]:has-text("Continue")',
+            ]
+
+            for selector in auth_selectors:
+                try:
+                    btn = await page.wait_for_selector(selector, timeout=5000)
+                    if btn and await btn.is_visible():
+                        print(f"   Clicking authorization button: {selector}")
+                        await btn.click()
+                        await page.wait_for_load_state("networkidle", timeout=15000)
+                        break
+                except Exception:
+                    continue
+
+            # Wait for redirect back to Composio or success page
+            print(f"   Waiting for authorization to complete...")
+            try:
+                await page.wait_for_url(
+                    lambda url: any(
+                        indicator in url.lower()
+                        for indicator in [
+                            "composio.dev/callback",
+                            "composio.dev/success",
+                            "connected_account",
+                            "success",
+                            "authorized",
+                            "dashboard.composio.dev/link",
+                        ]
+                    ),
+                    timeout=timeout,
+                )
+                print(f"   [OK] Authorization completed successfully!")
+                print(f"   Final URL: {page.url}")
+            except Exception as e:
+                # Check if we're back on Composio
+                try:
+                    current_url = page.url
+                    if "composio.dev" in current_url:
+                        print(f"   [OK] Redirected back to Composio")
+                        print(f"   Final URL: {current_url}")
+                    else:
+                        print(f"   [WARN] Timeout waiting for completion")
+                        print(f"   Current URL: {current_url}")
+                except Exception:
+                    print(f"   [WARN] Page closed or error getting URL: {e}")
+                    print(f"   [INFO] Check browser window - may need manual completion")
+
+            # Final screenshot
+            try:
+                screenshot_path = f"oauth_{app_name}_complete.png"
+                await page.screenshot(path=screenshot_path, full_page=True)
+                print(f"   Screenshot saved: {screenshot_path}")
+            except Exception:
+                pass
+
+            # Keep browser open for a bit for manual verification
+            if not headless:
+                print(f"   Keeping browser open for 10 seconds for verification...")
+                await asyncio.sleep(10)
+
+            return True
+
+        except Exception as e:
+            print(f"   [FAIL] Error: {e}")
+            return False
+
+        finally:
+            await browser.close()
+
+
+async def main():
+    parser = argparse.ArgumentParser(description="Playwright OAuth automation for Composio")
+    parser.add_argument(
+        "--auth-url",
+        required=True,
+        help="Composio authorization URL",
+    )
+    parser.add_argument(
+        "--app",
+        choices=["instagram", "metaads", "facebook"],
+        required=True,
+        help="App to authorize",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run in headless mode",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=300000,
+        help="Timeout in milliseconds",
+    )
+
+    args = parser.parse_args()
+
+    # Check for credentials
+    if not (os.getenv("META_EMAIL") or os.getenv("FACEBOOK_EMAIL")):
+        print("\n[WARN] No credentials found in environment variables.")
+        print("Set these for automated login:")
+        print("  export META_EMAIL='your_email@domain.com'")
+        print("  export META_PASSWORD='your_password'")
+        print("\nThe script will open a browser window for manual login.\n")
+
+    success = await run_oauth_flow(
+        auth_url=args.auth_url,
+        app_name=args.app,
+        headless=args.headless,
+        timeout=args.timeout,
+    )
+
+    if success:
+        print(f"\n[SUCCESS] {args.app.upper()} OAuth flow completed")
+        print("Check Composio dashboard for connection status")
+        sys.exit(0)
+    else:
+        print(f"\n[FAIL] {args.app.upper()} OAuth flow failed")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

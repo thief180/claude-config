@@ -1,0 +1,224 @@
+# Perfume Marketing Automation — Instagram & Facebook
+
+Production-ready API integration layer for Instagram Graph API v20+ and Facebook Marketing API v20+.
+
+## Architecture
+
+```
+instagram/
+├── __init__.py
+├── auth.py           # OAuth 2.0 flow, token refresh, long-lived tokens
+├── models.py         # Pydantic models (Media, Insight, Comment, User, Hashtag, etc.)
+├── client.py         # Instagram Graph API client (media, insights, comments, stories, reels)
+├── rate_limiter.py   # Token bucket rate limiting (200 calls/hour/user, 4800/day/app)
+├── webhooks.py       # Real-time webhook handler (comments, mentions, story replies)
+│
+facebook/
+├── __init__.py
+├── client.py         # Facebook Marketing API (ads, campaigns, audiences, boosting)
+│
+config/
+├── __init__.py       # Configuration management (pydantic-settings)
+├── api_keys.example.json  # Template for credentials
+│
+scripts/
+├── __init__.py
+├── claude_integration.py  # Bridge between Claude CLI and content pipeline
+├── auth_flow.py      # OAuth flow helper
+├── webhook_server.py # Webhook server entry point
+│
+evidence/             # Chain of custody (auto-generated)
+├── raw/              # Raw API responses, Claude generations
+├── processed/        # Parsed, validated content
+├── screenshots/      # Published content captures
+└── chain_of_custody.log  # Immutable audit log
+```
+
+## Quick Start
+
+### 1. Install Dependencies
+
+```bash
+pip install -e ".[dev,monitoring,database,storage]"
+```
+
+### 2. Configure Credentials
+
+```bash
+cp config/api_keys.example.json config/api_keys.json
+# Edit config/api_keys.json with your Meta App credentials
+```
+
+Or use environment variables:
+
+```bash
+cp .env.example .env
+# Edit .env with your credentials
+```
+
+### 3. Complete OAuth Flow
+
+```bash
+# Start OAuth flow (opens browser)
+python scripts/auth_flow.py start
+
+# After authorization, complete with the code
+python scripts/auth_flow.py complete <AUTH_CODE>
+```
+
+### 4. Run Webhook Server
+
+```bash
+python scripts/webhook_server.py run
+```
+
+### 5. Generate Content with Claude
+
+```bash
+# Single content piece
+python scripts/claude_integration.py generate \
+  --campaign summer_2024 \
+  --pillar educational \
+  --format reel \
+  --fragrance rose_noir \
+  --objective "save_rate" \
+  --hook "The secret note nobody talks about" \
+  --key-message "Rose Noir uses 300 roses per bottle" \
+  --key-message "Sourced from Grasse, France" \
+  --season summer \
+  --occasion date_night \
+  --occasion daily_wear
+
+# Batch generation
+python scripts/claude_integration.py batch tasks.json
+```
+
+## Key Features
+
+### Instagram Graph API (`instagram/client.py`)
+- **Media**: Create, publish, delete posts, Reels, Stories, Carousels
+- **Insights**: Media and account-level metrics with breakdowns
+- **Comments**: List, reply, hide, delete with auto-moderation
+- **Hashtags**: Search, get top/recent media
+- **Stories**: Get stories, mentions, replies
+- **Rate Limited**: Token bucket per user/app/endpoint
+
+### Facebook Marketing API (`facebook/client.py`)
+- **Campaigns**: Create, update, delete with objectives
+- **Ad Sets**: Targeting, budgets, optimization goals
+- **Ads**: Creatives, status management
+- **Audiences**: Custom, Lookalike, Saved
+- **Insights**: Multi-level with breakdowns
+- **Boost Posts**: One-call Instagram media boosting
+
+### Authentication (`instagram/auth.py`)
+- OAuth 2.0 with PKCE support
+- Short-lived → Long-lived token exchange
+- Automatic token refresh (60-day extension)
+- Multi-page token management
+- Secure token storage with evidence logging
+
+### Rate Limiting (`instagram/rate_limiter.py`)
+- Token bucket algorithm
+- In-memory and Redis backends
+- Multi-tier limits (user, app, endpoint)
+- Async context manager for easy use
+- Lua script for atomic Redis operations
+
+### Webhooks (`instagram/webhooks.py`)
+- FastAPI-based server
+- Signature verification (HMAC-SHA256)
+- Handlers for comments, mentions, story replies
+- Auto-reply, auto-hide, custom handlers
+- Testing utilities
+
+### Content Generation (`scripts/claude_integration.py`)
+- Structured prompts per content pillar/format
+- FTC compliance enforcement
+- Brand safety validation
+- Evidence logging for chain of custody
+- Batch generation with concurrency control
+
+### Compliance & Evidence
+- Immutable audit trail in `evidence/`
+- Chain of custody logging
+- FTC disclosure validation
+- Brand safety hooks
+- GDPR-ready data handling
+
+## Project Structure Details
+
+### Models (`instagram/models.py`)
+All entities use Pydantic v2 with strict typing:
+- `User`, `Media`, `Insight`, `Comment`, `Hashtag`
+- `StoryMention`, `StoryReply`, `WebhookEvent`
+- `FacebookAdAccount`, `FacebookCampaign`, `FacebookAdSet`, `FacebookAd`, `FacebookInsight`
+- `Audience`, `TokenData`, `RateLimitInfo`
+- Enums for `MediaType`, `InsightMetric`, `CampaignObjective`, etc.
+
+### Configuration (`config/__init__.py`)
+- `pydantic-settings` for env + file config
+- Nested configuration with `__` delimiter
+- Type-safe access via `AppConfig` dataclass
+
+### Evidence Chain
+Every API operation logs to `evidence/`:
+```
+evidence/
+├── raw/
+│   ├── media/           # API responses
+│   ├── comments/
+│   ├── insights/
+│   ├── webhooks/
+│   └── claude_generations/
+├── processed/           # Validated, enriched
+├── screenshots/         # Published content
+└── chain_of_custody.log # SHA-256 hashes, append-only
+```
+
+## Development
+
+### Run Tests
+```bash
+pytest -v
+pytest -v -m "not requires_api"  # Skip API tests
+```
+
+### Lint & Type Check
+```bash
+ruff check .
+mypy .
+```
+
+### Format Code
+```bash
+ruff format .
+```
+
+## Compliance Checklist
+
+- [x] FTC disclosure enforcement (#ad, #sponsored, #gifted)
+- [x] No medical/health claims
+- [x] Meta Community Standards compliance
+- [x] GDPR consent tracking
+- [x] Rate limit enforcement (token bucket)
+- [x] Immutable audit trail
+- [x] PII redaction in logs
+- [x] Secure token storage
+
+## Environment Variables
+
+| Variable | Description | Required |
+|----------|-------------|----------|
+| `META__APP_ID` | Meta App ID | Yes |
+| `META__APP_SECRET` | Meta App Secret | Yes |
+| `META__REDIRECT_URI` | OAuth redirect URI | Yes |
+| `META__VERIFY_TOKEN` | Webhook verify token | Yes |
+| `META__ACCESS_TOKEN` | Long-lived access token | After OAuth |
+| `REDIS__URL` | Redis connection URL | For distributed RL |
+| `DATABASE__PASSWORD` | PostgreSQL password | Yes |
+| `CLAUDE__CLAUDE_PATH` | Path to Claude CLI | For content gen |
+
+## License
+
+Proprietary — Internal Use Only

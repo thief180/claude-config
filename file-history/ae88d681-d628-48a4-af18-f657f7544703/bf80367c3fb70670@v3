@@ -1,0 +1,501 @@
+"""
+Laborum application submitter using Playwright.
+Handles external redirect to candidato.laborum.cl
+"""
+import asyncio
+import os
+from datetime import datetime
+from typing import Any
+from urllib.parse import urljoin
+
+from playwright.async_api import Page, BrowserContext
+
+from core.models import Job, SiteConfig, ApplyMethod, JobStatus, JobSource
+from core.submitters.base import BaseApplicationSubmitter, ApplicationResult
+
+
+class LaborumSubmitter(BaseApplicationSubmitter):
+    """Application submitter for Laborum (Chile)."""
+
+    def __init__(self, config: SiteConfig, browser_context: BrowserContext = None, cv_path: str = None, cover_letter_path: str = None):
+        super().__init__(config, browser_context, cv_path, cover_letter_path)
+        self.apply_selectors = config.apply_flow.get('selectors', {})
+        self.auth_config = config.auth
+
+    async def initialize(self) -> bool:
+        """Initialize browser context and load cookies."""
+        if self.browser_context:
+            self.page = await self.browser_context.new_page()
+            # Set up stealth
+            await self.page.add_init_script("""
+                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+            """)
+            return await self.login()
+        return False
+
+    async def cleanup(self):
+        """Clean up page."""
+        if self.page:
+            await self.page.close()
+            self.page = None
+
+    async def login(self) -> bool:
+        """Login to Laborum using cookies or credentials."""
+        try:
+            # Navigate to main page first
+            await self.page.goto(self.config.base_url, wait_until='domcontentloaded', timeout=30000)
+            await self.page.wait_for_timeout(2000)
+
+            # Check if already logged in
+            profile_indicators = [
+                'a[href*="/candidato"]',
+                '[class*="user-menu"]',
+                '[class*="profile"]',
+                'text=Mi cuenta',
+                'text=Cerrar sesión',
+                '[data-testid*="user"]'
+            ]
+
+            for selector in profile_indicators:
+                try:
+                    if await self.page.locator(selector).first.count() > 0:
+                        print("  Already logged in to Laborum")
+                        return True
+                except:
+                    continue
+
+            print("  No active session found. Please ensure cookies are set.")
+            return False
+
+        except Exception as e:
+            print(f"  Login check failed: {e}")
+            return False
+
+    async def apply(self, job: Job, cv_path: str = None, cover_letter_path: str = None) -> ApplicationResult:
+        """Submit application for a Laborum job."""
+        cv_path = cv_path or self.cv_path
+        cover_letter_path = cover_letter_path or self.cover_letter_path
+
+        screenshots = []
+        artifacts = []
+        confirmation_text = ""
+        confirmation_url = ""
+        error = ""
+
+        try:
+            print(f"  Applying to: {job.title} at {job.company}")
+
+            # Get apply URL from job raw_data
+            apply_url = job.raw_data.get('apply_url', '')
+
+            if not apply_url:
+                # Try to navigate to job detail first to get apply URL
+                print("  No apply URL found, fetching job detail...")
+                job_url = job.url
+                await self.page.goto(job_url, wait_until='domcontentloaded', timeout=60000)
+                await self.page.wait_for_timeout(3000)
+
+                # Try to find apply button
+                apply_btn = await self._find_apply_button()
+                if apply_btn:
+                    await apply_btn.click()
+                    await self.page.wait_for_timeout(3000)
+                    apply_url = self.page.url
+                else:
+                    return ApplicationResult(
+                        success=False,
+                        error="No apply button found on job detail page",
+                        apply_method=ApplyMethod.EXTERNAL_REDIRECT
+                    )
+
+            # Apply rate limit
+            await self._rate_limit(self.config.rate_limits.get('min_apply_interval_sec', 60))
+
+            # Navigate to apply URL
+            print(f"  Navigating to apply URL: {apply_url}")
+            await self.page.goto(apply_url, wait_until='domcontentloaded', timeout=60000)
+            await self.page.wait_for_timeout(3000)
+
+            # Take screenshot
+            screenshot = await self._take_screenshot(f"laborum_apply_{job.job_id}")
+            if screenshot:
+                screenshots.append(screenshot)
+
+            # Save HTML
+            artifact = await self._save_page_html(f"laborum_apply_{job.job_id}")
+            if artifact:
+                artifacts.append(artifact)
+
+            # Check if redirected to login
+            if 'ingresar' in self.page.url or 'login' in self.page.url or 'auth' in self.page.url:
+                print("  Redirected to login page")
+                login_success = await self._handle_login()
+                if not login_success:
+                    return ApplicationResult(
+                        success=False,
+                        error="Login required but failed",
+                        screenshots=screenshots,
+                        artifacts=artifacts,
+                        apply_method=ApplyMethod.EXTERNAL_REDIRECT
+                    )
+                await self.page.wait_for_timeout(3000)
+
+            # Check if already applied
+            already_applied = await self._check_already_applied()
+            if already_applied:
+                return ApplicationResult(
+                    success=False,
+                    error="Already applied to this job",
+                    screenshots=screenshots,
+                    artifacts=artifacts,
+                    apply_method=ApplyMethod.EXTERNAL_REDIRECT
+                )
+
+            # Handle application form on candidato.laborum.cl
+            apply_success = await self._fill_application_form(cv_path, cover_letter_path)
+
+            if apply_success:
+                confirmation_text = await self._capture_confirmation()
+                confirmation_url = self.page.url
+
+                screenshot = await self._take_screenshot(f"laborum_confirm_{job.job_id}")
+                if screenshot:
+                    screenshots.append(screenshot)
+
+                artifact = await self._save_page_html(f"laborum_confirm_{job.job_id}")
+                if artifact:
+                    artifacts.append(artifact)
+
+                application = self._create_application(
+                    job=job,
+                    apply_method=ApplyMethod.EXTERNAL_REDIRECT,
+                    apply_url=apply_url,
+                    confirmation_text=confirmation_text,
+                    confirmation_url=confirmation_url,
+                    screenshots=screenshots,
+                    artifacts=artifacts
+                )
+
+                return ApplicationResult(
+                    success=True,
+                    application=application,
+                    screenshots=screenshots,
+                    artifacts=artifacts,
+                    confirmation_text=confirmation_text,
+                    confirmation_url=confirmation_url,
+                    apply_method=ApplyMethod.EXTERNAL_REDIRECT
+                )
+            else:
+                return ApplicationResult(
+                    success=False,
+                    error="Failed to complete application form",
+                    screenshots=screenshots,
+                    artifacts=artifacts,
+                    apply_method=ApplyMethod.EXTERNAL_REDIRECT
+                )
+
+        except Exception as e:
+            error = f"Application failed: {str(e)}"
+            print(f"  {error}")
+            return ApplicationResult(
+                success=False,
+                error=error,
+                screenshots=screenshots,
+                artifacts=artifacts,
+                apply_method=ApplyMethod.EXTERNAL_REDIRECT
+            )
+
+    async def _find_apply_button(self):
+        """Find the apply button on job detail page."""
+        apply_selectors = [
+            'button:has-text("Postular")',
+            'a:has-text("Postular")',
+            '[data-testid*="apply"]',
+            'button[class*="apply"]',
+            'button:has-text("Aplicar")'
+        ]
+
+        for selector in apply_selectors:
+            try:
+                btn = self.page.locator(selector).first
+                if await btn.count() > 0:
+                    return btn
+            except:
+                continue
+        return None
+
+    async def _handle_login(self) -> bool:
+        """Handle login on Laborum."""
+        try:
+            await self.page.wait_for_selector('input[type="email"], input[name="email"]', timeout=10000)
+
+            email = os.environ.get('LABORUM_EMAIL')
+            password = os.environ.get('LABORUM_PASSWORD')
+
+            if not email or not password:
+                print("  Credentials not found in environment variables")
+                return False
+
+            await self.page.fill('input[type="email"], input[name="email"]', email)
+            await self.page.fill('input[type="password"], input[name="password"]', password)
+
+            await self.page.click('button[type="submit"], button:has-text("Ingresar")')
+            await self.page.wait_for_timeout(3000)
+
+            await self.page.wait_for_url(lambda url: 'ingresar' not in url and 'login' not in url, timeout=10000)
+
+            print("  Login successful")
+            return True
+
+        except Exception as e:
+            print(f"  Login failed: {e}")
+            return False
+
+    async def _check_already_applied(self) -> bool:
+        """Check if already applied to this job."""
+        try:
+            indicators = [
+                'text=Ya postulado',
+                'text=Ya aplicaste',
+                'text=Postulado',
+                '.postulated',
+                '[class*="postulated"]',
+                'button:has-text("Ya postulado")',
+                '[data-testid*="applied"]'
+            ]
+
+            for indicator in indicators:
+                try:
+                    if await self.page.locator(indicator).first.count() > 0:
+                        return True
+                except:
+                    continue
+            return False
+        except:
+            return False
+
+    async def _fill_application_form(self, cv_path: str, cover_letter_path: str) -> bool:
+        """Fill the application form on candidato.laborum.cl."""
+        try:
+            print("  Filling application form...")
+            await self.page.wait_for_timeout(2000)
+
+            # Wait for form
+            form_selectors = [
+                'form[id*="apply"]',
+                'form[class*="apply"]',
+                'form',
+                '[class*="application-form"]',
+                '[data-testid*="form"]'
+            ]
+
+            form_found = False
+            for sel in form_selectors:
+                try:
+                    if await self.page.locator(sel).first.count() > 0:
+                        form_found = True
+                        break
+                except:
+                    continue
+
+            if not form_found:
+                print("  No application form found")
+                return False
+
+            # Upload CV
+            if cv_path and os.path.exists(cv_path):
+                cv_uploaded = await self._upload_cv(cv_path)
+                if not cv_uploaded:
+                    print("  Warning: CV upload failed")
+
+            # Upload cover letter
+            if cover_letter_path and os.path.exists(cover_letter_path):
+                await self._upload_cover_letter(cover_letter_path)
+
+            # Fill required fields
+            await self._fill_required_fields()
+
+            # Submit
+            return await self._submit_application()
+
+        except Exception as e:
+            print(f"  Form filling failed: {e}")
+            return False
+
+    async def _upload_cv(self, cv_path: str) -> bool:
+        """Upload CV file."""
+        try:
+            file_inputs = [
+                'input[type="file"][accept*="pdf"]',
+                'input[type="file"][name*="cv"]',
+                'input[type="file"][name*="curriculum"]',
+                'input[type="file"][id*="cv"]',
+                'input[type="file"][data-testid*="cv"]',
+                'input[type="file"]'
+            ]
+
+            for selector in file_inputs:
+                try:
+                    file_input = self.page.locator(selector).first
+                    if await file_input.count() > 0:
+                        await file_input.set_input_files(cv_path)
+                        await self.page.wait_for_timeout(2000)
+                        print("  CV uploaded successfully")
+                        return True
+                except:
+                    continue
+
+            print("  No file input found for CV")
+            return False
+
+        except Exception as e:
+            print(f"  CV upload failed: {e}")
+            return False
+
+    async def _upload_cover_letter(self, cover_letter_path: str) -> bool:
+        """Upload cover letter file."""
+        try:
+            file_inputs = [
+                'input[type="file"][accept*="pdf"]',
+                'input[type="file"][name*="cover"]',
+                'input[type="file"][name*="carta"]',
+                'input[type="file"][data-testid*="cover"]',
+                'input[type="file"]'
+            ]
+
+            for selector in file_inputs:
+                try:
+                    file_input = self.page.locator(selector).first
+                    if await file_input.count() > 0:
+                        await file_input.set_input_files(cover_letter_path)
+                        await self.page.wait_for_timeout(1000)
+                        print("  Cover letter uploaded")
+                        return True
+                except:
+                    continue
+            return False
+        except:
+            return False
+
+    async def _fill_required_fields(self):
+        """Fill any required form fields."""
+        try:
+            fields = {
+                'input[name*="name"], input[id*="name"], [data-testid*="name"] input': "name",
+                'input[name*="email"], input[id*="email"], [data-testid*="email"] input': "email",
+                'input[name*="phone"], input[id*="phone"], [data-testid*="phone"] input': "phone",
+                'input[name*="linkedin"], input[id*="linkedin"]': "linkedin",
+                'textarea[name*="message"], textarea[id*="message"], [data-testid*="message"] textarea': "message",
+                'textarea[name*="cover"], textarea[id*="cover"]': "cover_letter",
+            }
+
+            values = {
+                "name": os.environ.get('APPLICANT_NAME', ''),
+                "email": os.environ.get('APPLICANT_EMAIL', ''),
+                "phone": os.environ.get('APPLICANT_PHONE', ''),
+                "linkedin": os.environ.get('APPLICANT_LINKEDIN', ''),
+                "message": os.environ.get('APPLICANT_MESSAGE', ''),
+                "cover_letter": "",
+            }
+
+            if self.cover_letter_path and os.path.exists(self.cover_letter_path):
+                try:
+                    with open(self.cover_letter_path, 'r', encoding='utf-8') as f:
+                        values["cover_letter"] = f.read()
+                except:
+                    pass
+
+            for selector, field_type in fields.items():
+                try:
+                    el = self.page.locator(selector).first
+                    if await el.count() > 0:
+                        value = values.get(field_type, '')
+                        if value:
+                            await el.fill(value)
+                            print(f"  Filled {field_type}")
+                except:
+                    continue
+
+        except Exception as e:
+            print(f"  Field filling error: {e}")
+
+    async def _submit_application(self) -> bool:
+        """Submit the application form."""
+        try:
+            submit_selectors = [
+                'button[type="submit"]:has-text("Postular")',
+                'button[type="submit"]:has-text("Aplicar")',
+                'button[type="submit"]:has-text("Enviar")',
+                'button:has-text("Postularme")',
+                'button:has-text("Enviar solicitud")',
+                'button[data-testid*="submit"]',
+                'input[type="submit"][value*="Postular"]',
+                'button[type="submit"]'
+            ]
+
+            for selector in submit_selectors:
+                try:
+                    btn = self.page.locator(selector).first
+                    if await btn.count() > 0:
+                        is_disabled = await btn.get_attribute('disabled')
+                        if is_disabled:
+                            continue
+
+                        await btn.click()
+                        await self.page.wait_for_timeout(5000)
+                        print("  Application submitted")
+                        return True
+                except:
+                    continue
+
+            print("  No submit button found")
+            return False
+
+        except Exception as e:
+            print(f"  Submit failed: {e}")
+            return False
+
+    async def _capture_confirmation(self) -> str:
+        """Capture confirmation text after submission."""
+        try:
+            await self.page.wait_for_timeout(3000)
+
+            confirm_selectors = [
+                '[class*="success"]',
+                '[class*="confirmation"]',
+                '[class*="applied"]',
+                '[data-testid*="success"]',
+                'text=Postulación enviada',
+                'text=Se ha postulado',
+                'text=Gracias por postular',
+                'text=Application submitted',
+                '.toast-success',
+                '.alert-success'
+            ]
+
+            for selector in confirm_selectors:
+                try:
+                    el = self.page.locator(selector).first
+                    if await el.count() > 0:
+                        text = await el.text_content()
+                        if text:
+                            return text.strip()
+                except:
+                    continue
+
+            title = await self.page.title()
+            if any(word in title.lower() for word in ['exito', 'success', 'gracias', 'enviado']):
+                return title
+
+            return "Application submitted successfully"
+
+        except Exception as e:
+            print(f"  Confirmation capture failed: {e}")
+            return ""
+
+
+async def create_laborum_submitter(config: SiteConfig, browser_context: BrowserContext, cv_path: str = None, cover_letter_path: str = None) -> LaborumSubmitter:
+    """Factory function to create Laborum submitter."""
+    submitter = LaborumSubmitter(config, browser_context, cv_path, cover_letter_path)
+    await submitter.initialize()
+    return submitter

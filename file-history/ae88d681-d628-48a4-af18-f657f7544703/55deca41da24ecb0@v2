@@ -1,0 +1,454 @@
+"""
+Cover Letter Writer - generates personalized cover letters for job applications.
+"""
+import os
+import re
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass
+
+
+@dataclass
+class CoverLetter:
+    """Generated cover letter."""
+    job_id: str
+    content: str
+    pdf_path: str = ""
+    word_count: int = 0
+
+
+class CoverLetterWriter:
+    """Generate personalized cover letters."""
+
+    TEMPLATES = {
+        'standard': {
+            'name': 'Standard Professional',
+            'structure': ['hook', 'match_evidence', 'motivation', 'call_to_action']
+        },
+        'story': {
+            'name': 'Story-driven',
+            'structure': ['hook', 'story', 'match_evidence', 'motivation', 'call_to_action']
+        },
+        'concise': {
+            'name': 'Concise/Direct',
+            'structure': ['hook', 'match_evidence', 'call_to_action']
+        }
+    }
+
+    def __init__(self, cv_path: str = None):
+        self.cv_path = cv_path
+        self.cv_data = {}
+        if cv_path and os.path.exists(cv_path):
+            from core.cv.parser import CVParser
+            parser = CVParser()
+            self.cv_data = parser.parse(cv_path)
+
+    def generate(self, job, template: str = 'standard', output_path: str = None) -> CoverLetter:
+        """Generate cover letter for a job."""
+        if template not in self.TEMPLATES:
+            template = 'standard'
+
+        config = self.TEMPLATES[template]
+
+        # Build sections
+        sections = {}
+        for section_name in config['structure']:
+            sections[section_name] = self._generate_section(section_name, job)
+
+        # Assemble letter
+        content = self._assemble_letter(sections, job)
+
+        # Generate PDF if output path provided
+        pdf_path = ""
+        if output_path:
+            pdf_path = self._generate_pdf(content, output_path, job)
+
+        return CoverLetter(
+            job_id=job.job_id,
+            content=content,
+            pdf_path=pdf_path,
+            word_count=len(content.split())
+        )
+
+    def _generate_section(self, section_name: str, job) -> str:
+        """Generate a specific section of the cover letter."""
+        personal = self.cv_data.get('personal_info', {})
+        candidate_name = personal.get('name', 'Candidate')
+
+        if section_name == 'hook':
+            return self._generate_hook(job, candidate_name)
+        elif section_name == 'story':
+            return self._generate_story(job)
+        elif section_name == 'match_evidence':
+            return self._generate_match_evidence(job)
+        elif section_name == 'motivation':
+            return self._generate_motivation(job, candidate_name)
+        elif section_name == 'call_to_action':
+            return self._generate_call_to_action(job, candidate_name)
+        return ""
+
+    def _generate_hook(self, job, candidate_name: str) -> str:
+        """Generate opening hook."""
+        hooks = [
+            f"When I saw the {job.title} position at {job.company}, I knew I had to apply.",
+            f"I've been following {job.company}'s work in {self._extract_company_domain(job)} and the {job.title} role aligns perfectly with my background.",
+            f"As a {self._get_current_title()} with {self._calculate_experience_years()}+ years of experience, I was excited to discover the {job.title} opportunity at {job.company}.",
+            f"The {job.title} role at {job.company} caught my attention because it combines my expertise in {self._get_top_skills(3)} with my passion for {self._extract_company_domain(job)}."
+        ]
+
+        # Select hook based on job seniority
+        seniority = getattr(job, 'experience_level', '').lower()
+        if 'senior' in seniority or 'lead' in seniority:
+            return hooks[2]
+        elif 'junior' in seniority:
+            return hooks[0]
+        else:
+            return hooks[1]
+
+    def _generate_story(self, job) -> str:
+        """Generate a brief professional story."""
+        experience = self.cv_data.get('experience', [])
+        if not experience:
+            return ""
+
+        # Find most relevant experience
+        relevant_exp = experience[0]
+        role = relevant_exp.get('role', '')
+        company = relevant_exp.get('company', '')
+
+        stories = [
+            f"In my recent role as {role} at {company}, I led a team that {self._get_achievement_highlight(relevant_exp)}. This experience taught me the importance of {self._extract_key_learning(job)}.",
+            f"During my time at {company} as a {role}, I {self._get_achievement_highlight(relevant_exp)}. This project reinforced my belief that {self._extract_key_learning(job)}.",
+            f"My experience as {role} at {company} gave me hands-on experience with {self._get_top_skills(2)}. When I {self._get_achievement_highlight(relevant_exp)}, I realized how critical {self._extract_key_learning(job)} is for success."
+        ]
+
+        return stories[0]
+
+    def _generate_match_evidence(self, job) -> str:
+        """Generate evidence of match between candidate and job."""
+        # Get matched skills from job raw_data or calculate
+        matched_skills = []
+        if hasattr(job, 'raw_data') and job.raw_data:
+            matched_skills = job.raw_data.get('matched_skills', [])
+
+        if not matched_skills:
+            # Calculate from CV skills
+            cv_skills = set(s.lower() for s in self.cv_data.get('skills', []))
+            job_text = f"{job.title} {job.description} {' '.join(job.requirements)}".lower()
+            for skill in cv_skills:
+                if skill in job_text:
+                    matched_skills.append(skill)
+
+        matched_skills = matched_skills[:5]  # Top 5
+
+        if not matched_skills:
+            return f"My background in {self._get_top_skills(3)} has prepared me well for the challenges of this role."
+
+        evidence_parts = []
+
+        # Technical skills match
+        tech_skills = [s for s in matched_skills if s in ['python', 'javascript', 'typescript', 'java', 'go', 'rust', 'react', 'vue', 'angular', 'django', 'flask', 'fastapi', 'spring', 'aws', 'docker', 'kubernetes', 'postgresql', 'mongodb', 'redis']]
+        if tech_skills:
+            evidence_parts.append(f"My technical expertise in {', '.join(tech_skills[:3])} directly addresses your requirements for this position.")
+
+        # Experience match
+        cv_years = self._calculate_experience_years()
+        job_years = 0
+        if hasattr(job, 'raw_data') and job.raw_data:
+            job_exp = job.raw_data.get('job_experience', {})
+            job_years = job_exp.get('years_min', 0)
+
+        if cv_years >= job_years:
+            evidence_parts.append(f"With {cv_years}+ years of professional experience, I exceed the {job_years}+ years requirement and bring proven ability to deliver results in similar environments.")
+
+        # Soft skills / culture match
+        soft_skills = [s for s in matched_skills if s in ['leadership', 'communication', 'teamwork', 'agile', 'scrum', 'mentoring', 'problem solving']]
+        if soft_skills:
+            evidence_parts.append(f"My experience with {', '.join(soft_skills[:2])} aligns with your team's collaborative culture.")
+
+        return " ".join(evidence_parts) if evidence_parts else f"My background in {self._get_top_skills(3)} makes me a strong fit for this role."
+
+    def _generate_motivation(self, job, candidate_name: str) -> str:
+        """Generate motivation section."""
+        company_domain = self._extract_company_domain(job)
+
+        motivations = [
+            f"I'm particularly drawn to {job.company} because of your reputation for {company_domain} innovation and your commitment to {self._extract_company_value(job)}.",
+            f"What excites me about {job.company} is the opportunity to work on {self._extract_interesting_aspect(job)} while growing alongside a talented team.",
+            f"I admire {job.company}'s approach to {company_domain} and would welcome the chance to contribute to {self._extract_company_goal(job)}.",
+            f"The chance to join {job.company} as a {job.title} aligns with my career goal of {self._get_career_goal()}."
+        ]
+
+        return motivations[0]
+
+    def _generate_call_to_action(self, job, candidate_name: str) -> str:
+        """Generate closing call to action."""
+        ctas = [
+            f"I would welcome the opportunity to discuss how my experience with {self._get_top_skills(2)} can contribute to {job.company}'s success. Thank you for your consideration.",
+            f"I'm eager to bring my expertise in {self._get_top_skills(2)} to the {job.title} role and would appreciate the chance to speak with you about how I can add value to your team.",
+            f"Thank you for reviewing my application. I look forward to the possibility of discussing how I can help {job.company} achieve its goals in the {job.title} position.",
+            f"I would be thrilled to discuss how my background aligns with your needs for the {job.title} role. Thank you for your time and consideration."
+        ]
+
+        return ctas[0]
+
+    def _assemble_letter(self, sections: dict, job) -> str:
+        """Assemble cover letter sections into final document."""
+        personal = self.cv_data.get('personal_info', {})
+        candidate_name = personal.get('name', 'Candidate')
+
+        lines = []
+
+        # Header
+        lines.append(f"{candidate_name}")
+        contact_parts = []
+        if personal.get('email'):
+            contact_parts.append(personal['email'])
+        if personal.get('phone'):
+            contact_parts.append(personal['phone'])
+        if personal.get('linkedin'):
+            contact_parts.append(personal['linkedin'])
+        lines.append(" | ".join(contact_parts))
+        lines.append("")
+
+        # Date
+        from datetime import datetime
+        lines.append(datetime.now().strftime("%B %d, %Y"))
+        lines.append("")
+
+        # Recipient
+        lines.append(f"Hiring Team")
+        lines.append(f"{job.company}")
+        lines.append("")
+
+        # Subject
+        lines.append(f"Re: Application for {job.title} Position")
+        lines.append("")
+
+        # Salutation
+        lines.append("Dear Hiring Team,")
+        lines.append("")
+
+        # Body sections in order
+        section_order = ['hook', 'story', 'match_evidence', 'motivation', 'call_to_action']
+        for section in section_order:
+            if section in sections and sections[section]:
+                lines.append(sections[section])
+                lines.append("")
+
+        # Closing
+        lines.append("Sincerely,")
+        lines.append(candidate_name)
+
+        return "\n".join(lines)
+
+    def _generate_pdf(self, content: str, output_path: str, job) -> str:
+        """Generate PDF from cover letter content."""
+        try:
+            from weasyprint import HTML, CSS
+
+            # Convert to HTML with styling
+            html_content = content.replace('\n', '<br>\n')
+
+            styled_html = f"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta charset="utf-8">
+                <style>
+                    @page {{ margin: 2.5cm; }}
+                    body {{ font-family: 'Georgia', serif; line-height: 1.7; color: #333; max-width: 100%; }}
+                    .header {{ margin-bottom: 30px; }}
+                    .name {{ font-size: 18px; font-weight: bold; color: #1a1a2e; margin-bottom: 8px; }}
+                    .contact {{ font-size: 12px; color: #666; margin-bottom: 20px; }}
+                    .date {{ margin-bottom: 20px; }}
+                    .recipient {{ margin-bottom: 20px; }}
+                    .subject {{ font-weight: bold; margin-bottom: 20px; }}
+                    .salutation {{ margin-bottom: 20px; }}
+                    .body {{ text-align: justify; }}
+                    .closing {{ margin-top: 30px; }}
+                    .signature {{ margin-top: 40px; }}
+                </style>
+            </head>
+            <body>
+                <div class="header">
+                    <div class="name">{personal.get('name', 'Candidate')}</div>
+                    <div class="contact">{' | '.join(contact_parts)}</div>
+                </div>
+                <div class="date">{datetime.now().strftime("%B %d, %Y")}</div>
+                <div class="recipient">Hiring Team<br>{job.company}</div>
+                <div class="subject">Re: Application for {job.title} Position</div>
+                <div class="salutation">Dear Hiring Team,</div>
+                <div class="body">{html_content.split('Dear Hiring Team,<br>')[-1].split('<br><br>Sincerely,')[0]}</div>
+                <div class="closing">Sincerely,</div>
+                <div class="signature">{personal.get('name', 'Candidate')}</div>
+            </body>
+            </html>
+            """
+
+            # Extract body content properly
+            body_start = content.find('Dear Hiring Team,') + len('Dear Hiring Team,')
+            body_end = content.rfind('Sincerely,')
+            body_content = content[body_start:body_end].strip()
+            body_html = body_content.replace('\n\n', '</p><p>').replace('\n', '<br>')
+            body_html = f"<p>{body_html}</p>"
+
+            contact_parts = []
+            if personal.get('email'):
+                contact_parts.append(personal['email'])
+            if personal.get('phone'):
+                contact_parts.append(personal['phone'])
+            if personal.get('linkedin'):
+                contact_parts.append(personal['linkedin'])
+
+            final_html = f"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta charset="utf-8">
+                <style>
+                    @page {{ margin: 2.5cm; }}
+                    body {{ font-family: 'Georgia', serif; line-height: 1.7; color: #333; }}
+                    .name {{ font-size: 18px; font-weight: bold; color: #1a1a2e; margin-bottom: 8px; }}
+                    .contact {{ font-size: 12px; color: #666; margin-bottom: 20px; }}
+                    .date {{ margin-bottom: 20px; }}
+                    .recipient {{ margin-bottom: 20px; }}
+                    .subject {{ font-weight: bold; margin-bottom: 20px; }}
+                    .salutation {{ margin-bottom: 20px; }}
+                    .body {{ text-align: justify; }}
+                    .closing {{ margin-top: 30px; }}
+                    .signature {{ margin-top: 40px; }}
+                </style>
+            </head>
+            <body>
+                <div class="name">{personal.get('name', 'Candidate')}</div>
+                <div class="contact">{" | ".join(contact_parts)}</div>
+                <div class="date">{datetime.now().strftime("%B %d, %Y")}</div>
+                <div class="recipient">Hiring Team<br>{job.company}</div>
+                <div class="subject">Re: Application for {job.title} Position</div>
+                <div class="salutation">Dear Hiring Team,</div>
+                <div class="body">{body_html}</div>
+                <div class="closing">Sincerely,</div>
+                <div class="signature">{personal.get('name', 'Candidate')}</div>
+            </body>
+            </html>
+            """
+
+            HTML(string=final_html).write_pdf(output_path)
+            return output_path
+
+        except ImportError:
+            # Fallback: save as text
+            txt_path = output_path.replace('.pdf', '.txt')
+            with open(txt_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+            return txt_path
+        except Exception as e:
+            print(f"  PDF generation failed: {e}")
+            txt_path = output_path.replace('.pdf', '.txt')
+            with open(txt_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+            return txt_path
+
+    # Helper methods
+    def _get_current_title(self) -> str:
+        exp = self.cv_data.get('experience', [])
+        if exp:
+            return exp[0].get('role', 'Software Engineer')
+        return 'Software Engineer'
+
+    def _calculate_experience_years(self) -> int:
+        total = 0
+        for exp in self.cv_data.get('experience', []):
+            if exp.get('start_date') and exp.get('end_date'):
+                try:
+                    start = int(exp['start_date'][:4])
+                    end_str = exp['end_date'].lower()
+                    if 'present' in end_str or 'actualidad' in end_str:
+                        end = 2025
+                    else:
+                        end = int(end_str[:4])
+                    total += max(0, end - start)
+                except:
+                    pass
+        return total
+
+    def _get_top_skills(self, n: int = 3) -> str:
+        skills = self.cv_data.get('skills', [])
+        return ', '.join(skills[:n])
+
+    def _get_achievement_highlight(self, exp: dict) -> str:
+        desc = exp.get('description', '')
+        # Extract first sentence with achievement keywords
+        sentences = re.split(r'[.•]\s+', desc)
+        for s in sentences:
+            if any(kw in s.lower() for kw in ['increased', 'decreased', 'improved', 'reduced', 'saved', 'delivered', 'built', 'created', 'developed', 'designed', 'implemented', 'optimized', 'led', 'managed', 'achieved']):
+                return s.strip()
+        return sentences[0].strip() if sentences else "delivered significant results"
+
+    def _extract_company_domain(self, job) -> str:
+        """Extract company domain/industry from job."""
+        # Simple heuristic based on job description
+        text = f"{job.description} {' '.join(job.requirements)}".lower()
+        domains = {
+            'fintech': ['fintech', 'financial', 'banking', 'payments', 'trading'],
+            'healthtech': ['health', 'medical', 'healthcare', 'clinical', 'patient'],
+            'edtech': ['education', 'learning', 'edtech', 'course', 'student'],
+            'ecommerce': ['ecommerce', 'e-commerce', 'retail', 'marketplace', 'shopping'],
+            'saas': ['saas', 'software', 'platform', 'b2b', 'enterprise'],
+            'ai/ml': ['machine learning', 'ai', 'artificial intelligence', 'ml', 'data science'],
+            'cybersecurity': ['security', 'cybersecurity', 'infosec', 'compliance'],
+            'gaming': ['gaming', 'game', 'unity', 'unreal'],
+            'blockchain': ['blockchain', 'crypto', 'web3', 'defi', 'smart contract']
+        }
+
+        for domain, keywords in domains.items():
+            if any(kw in text for kw in keywords):
+                return domain
+        return "technology"
+
+    def _extract_company_value(self, job) -> str:
+        values = ['innovation', 'quality', 'customer success', 'collaboration', 'excellence', 'growth', 'impact']
+        text = f"{job.description} {' '.join(job.requirements)}".lower()
+        for v in values:
+            if v in text:
+                return v
+        return "excellence"
+
+    def _extract_interesting_aspect(self, job) -> str:
+        text = f"{job.description} {' '.join(job.requirements)}".lower()
+        aspects = ['scalable systems', 'complex challenges', 'cutting-edge technology', 'high-impact projects', 'cross-functional collaboration', 'technical leadership']
+        for a in aspects:
+            if any(w in text for w in a.split()):
+                return a
+        return "challenging projects"
+
+    def _extract_company_goal(self, job) -> str:
+        return "your mission"
+
+    def _get_career_goal(self) -> str:
+        return "growing as a technical leader"
+
+
+from datetime import datetime
+
+if __name__ == "__main__":
+    import sys
+    import json
+
+    if len(sys.argv) > 2:
+        cv_path = sys.argv[1]
+        job_path = sys.argv[2]
+
+        writer = CoverLetterWriter(cv_path)
+
+        with open(job_path) as f:
+            job_data = json.load(f)
+
+        from core.models import Job
+        job = Job.from_dict(job_data)
+
+        for template in ['standard', 'story', 'concise']:
+            output = f"cl_{job.job_id}_{template}.pdf"
+            result = writer.generate(job, template, output)
+            print(f"Generated {template}: {result.pdf_path} ({result.word_count} words)")

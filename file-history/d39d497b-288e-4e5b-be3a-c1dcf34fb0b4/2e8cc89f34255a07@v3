@@ -1,0 +1,805 @@
+//! Telemetry for control plane
+
+use crate::types::{AuditEventType, AuditResult};
+use netsword_telemetry::{MetricsRegistry, TelemetryModule};
+use prometheus::{CounterVec, GaugeVec, HistogramVec, Opts};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Control plane telemetry wrapper
+pub struct ControlPlaneTelemetry {
+    module: Option<Arc<TelemetryModule>>,
+    metrics: Option<Arc<ControlPlaneMetrics>>,
+    last_export: Instant,
+    export_interval: Duration,
+}
+
+impl Clone for ControlPlaneTelemetry {
+    fn clone(&self) -> Self {
+        Self {
+            module: self.module.clone(),
+            metrics: self.metrics.clone(),
+            last_export: self.last_export,
+            export_interval: self.export_interval,
+        }
+    }
+}
+
+impl ControlPlaneTelemetry {
+    /// Create a new control plane telemetry instance
+    pub fn new(module: Arc<TelemetryModule>) -> Self {
+        let metrics = ControlPlaneMetrics::register(module.metrics());
+        Self {
+            module: Some(module),
+            metrics: Some(metrics),
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(10),
+        }
+    }
+
+    /// Create a disabled telemetry instance (for testing)
+    pub fn disabled() -> Self {
+        Self {
+            module: None,
+            metrics: None,
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(10),
+        }
+    }
+
+    /// Check if telemetry is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.module.is_some()
+    }
+
+    // ========================================================================
+    // Authentication metrics
+    // ========================================================================
+
+    pub fn record_auth_attempt(&self, method: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.auth_attempts.with_label_values(&[method, result]).inc();
+        }
+    }
+
+    pub fn record_mfa_challenge(&self, method: &str) {
+        if let Some(m) = &self.metrics {
+            m.mfa_challenges.with_label_values(&[method]).inc();
+        }
+    }
+
+    pub fn record_mfa_verification(&self, method: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.mfa_verifications.with_label_values(&[method, result]).inc();
+        }
+    }
+
+    pub fn record_login(&self, method: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.logins.with_label_values(&[method, result]).inc();
+        }
+    }
+
+    pub fn record_logout(&self) {
+        if let Some(m) = &self.metrics {
+            m.logouts.inc();
+        }
+    }
+
+    pub fn record_session_created(&self) {
+        if let Some(m) = &self.metrics {
+            m.sessions_created.inc();
+        }
+    }
+
+    pub fn record_session_expired(&self) {
+        if let Some(m) = &self.metrics {
+            m.sessions_expired.inc();
+        }
+    }
+
+    // ========================================================================
+    // mTLS/SPIFFE metrics
+    // ========================================================================
+
+    pub fn record_cert_issued(&self, spiffe_id: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.certs_issued.with_label_values(&[spiffe_id, result]).inc();
+        }
+    }
+
+    pub fn record_cert_rotation(&self, spiffe_id: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.cert_rotations.with_label_values(&[spiffe_id, result]).inc();
+        }
+    }
+
+    pub fn record_cert_verified(&self, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.cert_verifications.with_label_values(&[result]).inc();
+        }
+    }
+
+    pub fn record_cert_expiring_soon(&self, spiffe_id: &str) {
+        if let Some(m) = &self.metrics {
+            m.certs_expiring.with_label_values(&[spiffe_id]).inc();
+        }
+    }
+
+    pub fn record_active_certs(&self, count: usize) {
+        if let Some(m) = &self.metrics {
+            m.active_certs.set(count as f64);
+        }
+    }
+
+    // ========================================================================
+    // RBAC metrics
+    // ========================================================================
+
+    pub fn record_rbac_decision(&self, resource: &str, action: &str, decision: &str) {
+        if let Some(m) = &self.metrics {
+            m.rbac_decisions.with_label_values(&[resource, action, decision]).inc();
+        }
+    }
+
+    pub fn record_role_assignment(&self, role: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.role_assignments.with_label_values(&[role, result]).inc();
+        }
+    }
+
+    pub fn record_policy_evaluation_latency(&self, latency_ms: f64) {
+        if let Some(m) = &self.metrics {
+            m.policy_eval_latency.observe(latency_ms);
+        }
+    }
+
+    // ========================================================================
+    // Audit metrics
+    // ========================================================================
+
+    pub fn record_audit_event(&self, event_type: &AuditEventType, result: &AuditResult) {
+        if let Some(m) = &self.metrics {
+            let et = format!("{:?}", event_type);
+            let res = format!("{:?}", result);
+            m.audit_events.with_label_values(&[&et, &res]).inc();
+        }
+    }
+
+    pub fn record_audit_query_latency(&self, latency_ms: f64) {
+        if let Some(m) = &self.metrics {
+            m.audit_query_latency.observe(latency_ms);
+        }
+    }
+
+    pub fn record_audit_export(&self, format: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.audit_exports.with_label_values(&[format, result]).inc();
+        }
+    }
+
+    pub fn record_audit_integrity_check(&self, valid: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if valid { "valid" } else { "invalid" };
+            m.audit_integrity_checks.with_label_values(&[result]).inc();
+        }
+    }
+
+    // ========================================================================
+    // Config management metrics
+    // ========================================================================
+
+    pub fn record_config_change(&self, operation: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.config_changes.with_label_values(&[operation, result]).inc();
+        }
+    }
+
+    pub fn record_config_deploy(&self, version: u64, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.config_deploys.with_label_values(&[&version.to_string(), result]).inc();
+        }
+    }
+
+    pub fn record_config_rollback(&self, from_version: u64, to_version: u64, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.config_rollbacks.with_label_values(&[&from_version.to_string(), &to_version.to_string(), result]).inc();
+        }
+    }
+
+    pub fn record_config_drift(&self, detected: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if detected { "detected" } else { "clean" };
+            m.config_drifts.with_label_values(&[result]).inc();
+        }
+    }
+
+    // ========================================================================
+    // Agent management metrics
+    // ========================================================================
+
+    pub fn record_agent_registration(&self, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.agent_registrations.with_label_values(&[result]).inc();
+        }
+    }
+
+    pub fn record_agent_heartbeat(&self, status: &str) {
+        if let Some(m) = &self.metrics {
+            m.agent_heartbeats.with_label_values(&[status]).inc();
+        }
+    }
+
+    pub fn record_agent_status_change(&self, from: &str, to: &str) {
+        if let Some(m) = &self.metrics {
+            m.agent_status_changes.with_label_values(&[from, to]).inc();
+        }
+    }
+
+    pub fn record_active_agents(&self, count: usize) {
+        if let Some(m) = &self.metrics {
+            m.active_agents.set(count as f64);
+        }
+    }
+
+    // ========================================================================
+    // User management metrics
+    // ========================================================================
+
+    pub fn record_user_created(&self) {
+        if let Some(m) = &self.metrics {
+            m.users_created.inc();
+        }
+    }
+
+    pub fn record_user_updated(&self) {
+        if let Some(m) = &self.metrics {
+            m.users_updated.inc();
+        }
+    }
+
+    pub fn record_user_deleted(&self) {
+        if let Some(m) = &self.metrics {
+            m.users_deleted.inc();
+        }
+    }
+
+    // ========================================================================
+    // Recovery/Backup metrics
+    // ========================================================================
+
+    pub fn record_backup_triggered(&self, backup_type: &str) {
+        if let Some(m) = &self.metrics {
+            m.backups_triggered.with_label_values(&[backup_type]).inc();
+        }
+    }
+
+    pub fn record_backup_completed(&self, backup_type: &str, duration_ms: f64, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.backup_duration.with_label_values(&[backup_type, result]).observe(duration_ms);
+            m.backups_completed.with_label_values(&[backup_type, result]).inc();
+        }
+    }
+
+    pub fn record_recovery_procedure(&self, procedure: &str, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.recovery_procedures.with_label_values(&[procedure, result]).inc();
+        }
+    }
+
+    // ========================================================================
+    // Simulation metrics
+    // ========================================================================
+
+    pub fn record_simulation_run(&self, mode: &str, actions: usize, success: bool) {
+        if let Some(m) = &self.metrics {
+            let result = if success { "success" } else { "failure" };
+            m.simulations_run.with_label_values(&[mode, result]).inc();
+            m.simulation_actions.observe(actions as f64);
+        }
+    }
+
+    // ========================================================================
+    // HTTP/Server metrics
+    // ========================================================================
+
+    pub fn record_http_request(&self, method: &str, path: &str, status: u16, latency_ms: f64) {
+        if let Some(m) = &self.metrics {
+            m.http_requests.with_label_values(&[method, path, &status.to_string()]).inc();
+            m.http_latency.with_label_values(&[method, path]).observe(latency_ms);
+        }
+    }
+
+    pub fn record_rate_limit_exceeded(&self, client_ip: &str) {
+        if let Some(m) = &self.metrics {
+            m.rate_limit_exceeded.with_label_values(&[client_ip]).inc();
+        }
+    }
+
+    // ========================================================================
+    // Error metrics
+    // ========================================================================
+
+    pub fn record_error(&self, component: &str, error: &str) {
+        if let Some(m) = &self.metrics {
+            m.errors.with_label_values(&[component, error]).inc();
+        }
+    }
+
+    /// Get the underlying metrics registry for advanced usage
+    pub fn metrics_registry(&self) -> Option<&MetricsRegistry> {
+        self.module.as_ref().map(|m| m.metrics())
+    }
+}
+
+/// Control plane specific metrics
+struct ControlPlaneMetrics {
+    // Auth
+    auth_attempts: CounterVec,
+    mfa_challenges: CounterVec,
+    mfa_verifications: CounterVec,
+    logins: CounterVec,
+    logouts: CounterVec,
+    sessions_created: CounterVec,
+    sessions_expired: CounterVec,
+
+    // mTLS/SPIFFE
+    certs_issued: CounterVec,
+    cert_rotations: CounterVec,
+    cert_verifications: CounterVec,
+    certs_expiring: CounterVec,
+    active_certs: GaugeVec,
+
+    // RBAC
+    rbac_decisions: CounterVec,
+    role_assignments: CounterVec,
+    policy_eval_latency: HistogramVec,
+
+    // Audit
+    audit_events: CounterVec,
+    audit_query_latency: HistogramVec,
+    audit_exports: CounterVec,
+    audit_integrity_checks: CounterVec,
+
+    // Config
+    config_changes: CounterVec,
+    config_deploys: CounterVec,
+    config_rollbacks: CounterVec,
+    config_drifts: CounterVec,
+
+    // Agents
+    agent_registrations: CounterVec,
+    agent_heartbeats: CounterVec,
+    agent_status_changes: CounterVec,
+    active_agents: GaugeVec,
+
+    // Users
+    users_created: CounterVec,
+    users_updated: CounterVec,
+    users_deleted: CounterVec,
+
+    // Recovery
+    backups_triggered: CounterVec,
+    backup_duration: HistogramVec,
+    backups_completed: CounterVec,
+    recovery_procedures: CounterVec,
+
+    // Simulation
+    simulations_run: CounterVec,
+    simulation_actions: HistogramVec,
+
+    // HTTP
+    http_requests: CounterVec,
+    http_latency: HistogramVec,
+    rate_limit_exceeded: CounterVec,
+
+    // Errors
+    errors: CounterVec,
+}
+
+impl ControlPlaneMetrics {
+    fn register(registry: &MetricsRegistry) -> Self {
+        let auth_attempts = register_counter_vec(
+            registry,
+            "control_plane_auth_attempts_total",
+            "Total authentication attempts",
+            &["method", "result"],
+        );
+
+        let mfa_challenges = register_counter_vec(
+            registry,
+            "control_plane_mfa_challenges_total",
+            "Total MFA challenges issued",
+            &["method"],
+        );
+
+        let mfa_verifications = register_counter_vec(
+            registry,
+            "control_plane_mfa_verifications_total",
+            "Total MFA verifications",
+            &["method", "result"],
+        );
+
+        let logins = register_counter_vec(
+            registry,
+            "control_plane_logins_total",
+            "Total logins",
+            &["method", "result"],
+        );
+
+        let logouts = register_counter_vec(
+            registry,
+            "control_plane_logouts_total",
+            "Total logouts",
+            &[],
+        );
+
+        let sessions_created = register_counter_vec(
+            registry,
+            "control_plane_sessions_created_total",
+            "Total sessions created",
+            &[],
+        );
+
+        let sessions_expired = register_counter_vec(
+            registry,
+            "control_plane_sessions_expired_total",
+            "Total sessions expired",
+            &[],
+        );
+
+        let certs_issued = register_counter_vec(
+            registry,
+            "control_plane_certs_issued_total",
+            "Total certificates issued",
+            &["spiffe_id", "result"],
+        );
+
+        let cert_rotations = register_counter_vec(
+            registry,
+            "control_plane_cert_rotations_total",
+            "Total certificate rotations",
+            &["spiffe_id", "result"],
+        );
+
+        let cert_verifications = register_counter_vec(
+            registry,
+            "control_plane_cert_verifications_total",
+            "Total certificate verifications",
+            &["result"],
+        );
+
+        let certs_expiring = register_counter_vec(
+            registry,
+            "control_plane_certs_expiring_total",
+            "Total certificates expiring soon",
+            &["spiffe_id"],
+        );
+
+        let active_certs = register_gauge_vec(
+            registry,
+            "control_plane_active_certificates",
+            "Number of active certificates",
+            &["spiffe_id"],
+        );
+
+        let rbac_decisions = register_counter_vec(
+            registry,
+            "control_plane_rbac_decisions_total",
+            "Total RBAC authorization decisions",
+            &["resource", "action", "decision"],
+        );
+
+        let role_assignments = register_counter_vec(
+            registry,
+            "control_plane_role_assignments_total",
+            "Total role assignments",
+            &["role", "result"],
+        );
+
+        let policy_eval_latency = register_histogram_vec(
+            registry,
+            "control_plane_policy_evaluation_duration_seconds",
+            "Policy evaluation latency in seconds",
+            &["resource", "action"],
+            vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0],
+        );
+
+        let audit_events = register_counter_vec(
+            registry,
+            "control_plane_audit_events_total",
+            "Total audit events logged",
+            &["event_type", "result"],
+        );
+
+        let audit_query_latency = register_histogram_vec(
+            registry,
+            "control_plane_audit_query_duration_seconds",
+            "Audit query latency in seconds",
+            &["operation"],
+            vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0],
+        );
+
+        let audit_exports = register_counter_vec(
+            registry,
+            "control_plane_audit_exports_total",
+            "Total audit exports",
+            &["format", "result"],
+        );
+
+        let audit_integrity_checks = register_counter_vec(
+            registry,
+            "control_plane_audit_integrity_checks_total",
+            "Total audit integrity checks",
+            &["result"],
+        );
+
+        let config_changes = register_counter_vec(
+            registry,
+            "control_plane_config_changes_total",
+            "Total config changes",
+            &["operation", "result"],
+        );
+
+        let config_deploys = register_counter_vec(
+            registry,
+            "control_plane_config_deploys_total",
+            "Total config deployments",
+            &["version", "result"],
+        );
+
+        let config_rollbacks = register_counter_vec(
+            registry,
+            "control_plane_config_rollbacks_total",
+            "Total config rollbacks",
+            &["from_version", "to_version", "result"],
+        );
+
+        let config_drifts = register_counter_vec(
+            registry,
+            "control_plane_config_drifts_total",
+            "Total config drifts detected",
+            &["result"],
+        );
+
+        let agent_registrations = register_counter_vec(
+            registry,
+            "control_plane_agent_registrations_total",
+            "Total agent registrations",
+            &["result"],
+        );
+
+        let agent_heartbeats = register_counter_vec(
+            registry,
+            "control_plane_agent_heartbeats_total",
+            "Total agent heartbeats",
+            &["status"],
+        );
+
+        let agent_status_changes = register_counter_vec(
+            registry,
+            "control_plane_agent_status_changes_total",
+            "Total agent status changes",
+            &["from", "to"],
+        );
+
+        let active_agents = register_gauge_vec(
+            registry,
+            "control_plane_active_agents",
+            "Number of active agents",
+            &[],
+        );
+
+        let users_created = register_counter_vec(
+            registry,
+            "control_plane_users_created_total",
+            "Total users created",
+            &[],
+        );
+
+        let users_updated = register_counter_vec(
+            registry,
+            "control_plane_users_updated_total",
+            "Total users updated",
+            &[],
+        );
+
+        let users_deleted = register_counter_vec(
+            registry,
+            "control_plane_users_deleted_total",
+            "Total users deleted",
+            &[],
+        );
+
+        let backups_triggered = register_counter_vec(
+            registry,
+            "control_plane_backups_triggered_total",
+            "Total backups triggered",
+            &["backup_type"],
+        );
+
+        let backup_duration = register_histogram_vec(
+            registry,
+            "control_plane_backup_duration_seconds",
+            "Backup duration in seconds",
+            &["backup_type", "result"],
+            vec![1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0],
+        );
+
+        let backups_completed = register_counter_vec(
+            registry,
+            "control_plane_backups_completed_total",
+            "Total backups completed",
+            &["backup_type", "result"],
+        );
+
+        let recovery_procedures = register_counter_vec(
+            registry,
+            "control_plane_recovery_procedures_total",
+            "Total recovery procedures executed",
+            &["procedure", "result"],
+        );
+
+        let simulations_run = register_counter_vec(
+            registry,
+            "control_plane_simulations_run_total",
+            "Total simulations run",
+            &["mode", "result"],
+        );
+
+        let simulation_actions = register_histogram_vec(
+            registry,
+            "control_plane_simulation_actions",
+            "Number of actions in simulation",
+            &["mode"],
+            vec![1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0],
+        );
+
+        let http_requests = register_counter_vec(
+            registry,
+            "control_plane_http_requests_total",
+            "Total HTTP requests",
+            &["method", "path", "status"],
+        );
+
+        let http_latency = register_histogram_vec(
+            registry,
+            "control_plane_http_request_duration_seconds",
+            "HTTP request latency in seconds",
+            &["method", "path"],
+            vec![0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0],
+        );
+
+        let rate_limit_exceeded = register_counter_vec(
+            registry,
+            "control_plane_rate_limit_exceeded_total",
+            "Total rate limit exceeded events",
+            &["client_ip"],
+        );
+
+        let errors = register_counter_vec(
+            registry,
+            "control_plane_errors_total",
+            "Total errors by component",
+            &["component", "error"],
+        );
+
+        Self {
+            auth_attempts,
+            mfa_challenges,
+            mfa_verifications,
+            logins,
+            logouts,
+            sessions_created,
+            sessions_expired,
+            certs_issued,
+            cert_rotations,
+            cert_verifications,
+            certs_expiring,
+            active_certs,
+            rbac_decisions,
+            role_assignments,
+            policy_eval_latency,
+            audit_events,
+            audit_query_latency,
+            audit_exports,
+            audit_integrity_checks,
+            config_changes,
+            config_deploys,
+            config_rollbacks,
+            config_drifts,
+            agent_registrations,
+            agent_heartbeats,
+            agent_status_changes,
+            active_agents,
+            users_created,
+            users_updated,
+            users_deleted,
+            backups_triggered,
+            backup_duration,
+            backups_completed,
+            recovery_procedures,
+            simulations_run,
+            simulation_actions,
+            http_requests,
+            http_latency,
+            rate_limit_exceeded,
+            errors,
+        }
+    }
+}
+
+fn register_counter_vec(
+    registry: &MetricsRegistry,
+    name: &str,
+    help: &str,
+    labels: &[&str],
+) -> CounterVec {
+    let opts = Opts::new(name, help);
+    let cv = CounterVec::new(opts, labels).expect("Failed to create CounterVec");
+    registry.register(Box::new(cv.clone()));
+    cv
+}
+
+fn register_gauge_vec(
+    registry: &MetricsRegistry,
+    name: &str,
+    help: &str,
+    labels: &[&str],
+) -> GaugeVec {
+    let opts = Opts::new(name, help);
+    let gv = GaugeVec::new(opts, labels).expect("Failed to create GaugeVec");
+    registry.register(Box::new(gv.clone()));
+    gv
+}
+
+fn register_histogram_vec(
+    registry: &MetricsRegistry,
+    name: &str,
+    help: &str,
+    labels: &[&str],
+    buckets: Vec<f64>,
+) -> HistogramVec {
+    let opts = Opts::new(name, help);
+    let hv = HistogramVec::new(opts, labels, buckets).expect("Failed to create HistogramVec");
+    registry.register(Box::new(hv.clone()));
+    hv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netsword_telemetry::TelemetryConfig;
+
+    #[tokio::test]
+    async fn test_control_plane_telemetry_creation() {
+        let config = TelemetryConfig::default();
+        let module = TelemetryModule::new(config).await.unwrap();
+        let telemetry = ControlPlaneTelemetry::new(Arc::new(module));
+        assert!(telemetry.is_enabled());
+    }
+
+    #[test]
+    fn test_control_plane_telemetry_disabled() {
+        let telemetry = ControlPlaneTelemetry::disabled();
+        assert!(!telemetry.is_enabled());
+        // Should not panic
+        telemetry.record_auth_attempt("password", true);
+        telemetry.record_mfa_challenge("totp");
+        telemetry.record_rbac_decision("agents", "read", "allow");
+    }
+}

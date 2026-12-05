@@ -1,0 +1,305 @@
+﻿//! False Positive Rate Measurement and Tracking
+//!
+//! This module provides comprehensive FP rate validation:
+//! - Synthetic traffic generation for baseline FP measurement
+//! - Historical alert analysis for FP trend tracking
+//! - Rule-level FP rate calculation
+//! - Automated FP regression detection
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::{ValidationTest, TestResult, TestStatus, ValidationConfig, ValidationRunner, ValidationType, TestArtifact, ArtifactType};
+
+/// FP rate test configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FpRateTestConfig {
+    pub test: ValidationTest,
+    pub measurement_window: Duration,
+    pub traffic_profiles: Vec<TrafficProfile>,
+    pub rules_under_test: Vec<String>,
+    pub baseline_fp_rate: Option<f64>,
+    pub threshold_fp_rate: f64,
+    pub sample_size: usize,
+    pub confidence_level: f64,
+}
+
+/// Traffic profile for synthetic generation
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrafficProfile {
+    pub profile_id: String,
+    pub name: String,
+    pub description: String,
+    pub protocols: Vec<ProtocolMix>,
+    pub packet_rate_pps: u64,
+    pub duration: Duration,
+    pub payload_generators: Vec<PayloadGenerator>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProtocolMix {
+    pub protocol: String,
+    pub percentage: f64,
+    pub ports: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayloadGenerator {
+    pub generator_type: PayloadGeneratorType,
+    pub parameters: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PayloadGeneratorType {
+    Random, BenignHttp, BenignDns, BenignSmb, BenignSsh, BenignRdp,
+    LegitimateAdminTools, SoftwareUpdates, BackupTraffic, Custom(String),
+}
+
+/// FP measurement result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FpMeasurement {
+    pub measurement_id: Uuid,
+    pub rule_id: String,
+    pub total_alerts: u64,
+    pub true_positives: u64,
+    pub false_positives: u64,
+    pub unknown: u64,
+    pub fp_rate: f64,
+    pub confidence_interval: (f64, f64),
+    pub measurement_window: Duration,
+    pub traffic_volume: TrafficVolume,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrafficVolume {
+    pub packets: u64,
+    pub bytes: u64,
+    pub flows: u64,
+    pub unique_src_ips: u64,
+    pub unique_dst_ips: u64,
+}
+
+/// FP rate analyzer
+pub struct FpRateAnalyzer {
+    measurements: DashMap<String, Vec<FpMeasurement>>,
+    traffic_generator: TrafficGenerator,
+    alert_collector: AlertCollector,
+    labeler: AlertLabeler,
+}
+
+impl FpRateAnalyzer {
+    pub fn new() -> Self {
+        Self { measurements: DashMap::new(), traffic_generator: TrafficGenerator::new(), alert_collector: AlertCollector::new(), labeler: AlertLabeler::new() }
+    }
+
+    pub async fn measure_fp_rate(&self, config: &FpRateTestConfig) -> Result<Vec<FpMeasurement>> {
+        let mut measurements = Vec::new();
+
+        // Generate synthetic traffic
+        for profile in &config.traffic_profiles {
+            let traffic_result = self.traffic_generator.generate(profile).await?;
+
+            // Collect alerts during traffic generation
+            let alerts = self.alert_collector.collect(&config.rules_under_test, profile.duration).await?;
+
+            // Label alerts (in reality, would use ground truth or analyst labeling)
+            let labeled_alerts = self.labeler.label_alerts(alerts).await?;
+
+            // Calculate FP rate per rule
+            for rule_id in &config.rules_under_test {
+                let rule_alerts: Vec<_> = labeled_alerts.iter().filter(|a| a.rule_id == *rule_id).collect();
+                let total = rule_alerts.len() as u64;
+                let fp = rule_alerts.iter().filter(|a| a.label == AlertLabel::FalsePositive).count() as u64;
+                let tp = rule_alerts.iter().filter(|a| a.label == AlertLabel::TruePositive).count() as u64;
+                let unknown = rule_alerts.iter().filter(|a| a.label == AlertLabel::Unknown).count() as u64;
+
+                let fp_rate = if total > 0 { fp as f64 / total as f64 } else { 0.0 };
+
+                // Wilson score interval for confidence
+                let (ci_low, ci_high) = self.wilson_score_interval(fp, total, config.confidence_level);
+
+                let measurement = FpMeasurement {
+                    measurement_id: Uuid::new_v4(), rule_id: rule_id.clone(),
+                    total_alerts: total, true_positives: tp, false_positives: fp, unknown,
+                    fp_rate, confidence_interval: (ci_low, ci_high),
+                    measurement_window: profile.duration, traffic_volume: traffic_result.volume,
+                    timestamp: Utc::now(),
+                };
+
+                self.measurements.entry(rule_id.clone()).or_default().push(measurement.clone());
+                measurements.push(measurement);
+            }
+        }
+
+        Ok(measurements)
+    }
+
+    pub async fn analyze_historical(&self, rule_id: &str, window: Duration) -> Result<FpTrendAnalysis> {
+        let measurements = self.measurements.get(rule_id).map(|m| m.clone()).unwrap_or_default();
+        let cutoff = Utc::now() - window;
+        let recent: Vec<_> = measurements.iter().filter(|m| m.timestamp > cutoff).collect();
+
+        if recent.is_empty() { return Err(anyhow::anyhow!("No measurements in window")); }
+
+        let avg_fp_rate = recent.iter().map(|m| m.fp_rate).sum::<f64>() / recent.len() as f64;
+        let trend = self.calculate_trend(&recent);
+
+        Ok(FpTrendAnalysis {
+            rule_id: rule_id.to_string(), window, measurement_count: recent.len(),
+            avg_fp_rate, min_fp_rate: recent.iter().map(|m| m.fp_rate).fold(f64::INFINITY, f64::min),
+            max_fp_rate: recent.iter().map(|m| m.fp_rate).fold(f64::NEG_INFINITY, f64::max),
+            trend, trend_slope: self.calculate_slope(&recent),
+            last_measurement: recent.last().map(|m| m.timestamp),
+        })
+    }
+
+    fn calculate_trend(&self, measurements: &[&FpMeasurement]) -> TrendDirection {
+        if measurements.len() < 3 { return TrendDirection::Stable; }
+        let slope = self.calculate_slope(measurements);
+        if slope > 0.01 { TrendDirection::Increasing } else if slope < -0.01 { TrendDirection::Decreasing } else { TrendDirection::Stable }
+    }
+
+    fn calculate_slope(&self, measurements: &[&FpMeasurement]) -> f64 {
+        let n = measurements.len() as f64;
+        let x: Vec<f64> = (0..measurements.len()).map(|i| i as f64).collect();
+        let y: Vec<f64> = measurements.iter().map(|m| m.fp_rate).collect();
+        let x_mean = x.iter().sum::<f64>() / n;
+        let y_mean = y.iter().sum::<f64>() / n;
+        let numerator: f64 = x.iter().zip(y.iter()).map(|(xi, yi)| (xi - x_mean) * (yi - y_mean)).sum();
+        let denominator: f64 = x.iter().map(|xi| (xi - x_mean).powi(2)).sum();
+        if denominator == 0.0 { 0.0 } else { numerator / denominator }
+    }
+
+    fn wilson_score_interval(&self, successes: u64, trials: u64, confidence: f64) -> (f64, f64) {
+        if trials == 0 { return (0.0, 1.0); }
+        let p = successes as f64 / trials as f64;
+        let z = match confidence { 0.95 => 1.96, 0.99 => 2.576, _ => 1.96 };
+        let denominator = 1.0 + z * z / trials as f64;
+        let center = (p + z * z / (2.0 * trials as f64)) / denominator;
+        let half_width = z * ((p * (1.0 - p) / trials as f64 + z * z / (4.0 * trials as f64 * trials as f64)).sqrt()) / denominator;
+        (center - half_width, center + half_width)
+    }
+
+    pub fn get_measurements(&self, rule_id: &str) -> Vec<FpMeasurement> {
+        self.measurements.get(rule_id).map(|m| m.clone()).unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrendDirection { Increasing, Decreasing, Stable, Unknown }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FpTrendAnalysis {
+    pub rule_id: String, pub window: Duration, pub measurement_count: usize,
+    pub avg_fp_rate: f64, pub min_fp_rate: f64, pub max_fp_rate: f64,
+    pub trend: TrendDirection, pub trend_slope: f64, pub last_measurement: Option<DateTime<Utc>>,
+}
+
+/// Traffic generator
+pub struct TrafficGenerator;
+impl TrafficGenerator {
+    pub fn new() -> Self { Self }
+    pub async fn generate(&self, profile: &TrafficProfile) -> Result<TrafficResult> {
+        // Simplified - would use packet crafting libraries in reality
+        Ok(TrafficResult { volume: TrafficVolume { packets: profile.packet_rate_pps * profile.duration.as_secs(), bytes: profile.packet_rate_pps * profile.duration.as_secs() * 1500, flows: profile.packet_rate_pps / 100, unique_src_ips: 10, unique_dst_ips: 5 } })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrafficResult { pub volume: TrafficVolume }
+
+/// Alert collector
+pub struct AlertCollector;
+impl AlertCollector {
+    pub fn new() -> Self { Self }
+    pub async fn collect(&self, rule_ids: &[String], duration: Duration) -> Result<Vec<RawAlert>> {
+        // Would query alert store in reality
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawAlert {
+    pub alert_id: Uuid, pub rule_id: String, pub timestamp: DateTime<Utc>,
+    pub severity: String, pub source_ip: String, pub dest_ip: String,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+/// Alert labeler
+pub struct AlertLabeler;
+impl AlertLabeler {
+    pub fn new() -> Self { Self }
+    pub async fn label_alerts(&self, alerts: Vec<RawAlert>) -> Result<Vec<LabeledAlert>> {
+        let mut labeled = Vec::new();
+        for alert in alerts {
+            // Simplified labeling logic - would use ground truth, threat intel, analyst input
+            let label = if alert.metadata.get("ground_truth").and_then(|v| v.as_bool()).unwrap_or(false) {
+                AlertLabel::TruePositive
+            } else if alert.metadata.get("known_benign").and_then(|v| v.as_bool()).unwrap_or(false) {
+                AlertLabel::FalsePositive
+            } else { AlertLabel::Unknown };
+
+            labeled.push(LabeledAlert { alert, label });
+        }
+        Ok(labeled)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabeledAlert { pub alert: RawAlert, pub label: AlertLabel }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlertLabel { TruePositive, FalsePositive, Unknown, BenignPositive }
+
+/// FP rate runner
+pub struct FpRateRunner { analyzer: Arc<FpRateAnalyzer>; }
+impl FpRateRunner {
+    pub fn new(analyzer: Arc<FpRateAnalyzer>) -> Self { Self { analyzer } }
+}
+
+#[async_trait]
+impl ValidationRunner for FpRateRunner {
+    fn validation_type(&self) -> ValidationType { ValidationType::FalsePositiveRate }
+
+    async fn run_test(&self, test: &ValidationTest, config: &ValidationConfig) -> Result<TestResult> {
+        let fp_config: FpRateTestConfig = serde_json::from_value(serde_json::to_value(test)?)?;
+        let measurements = self.analyzer.measure_fp_rate(&fp_config).await?;
+
+        let mut passed = true;
+        let mut errors = Vec::new();
+        let mut overall_fp_rate = 0.0;
+
+        for m in &measurements {
+            overall_fp_rate += m.fp_rate;
+            if m.fp_rate > fp_config.threshold_fp_rate {
+                passed = false;
+                errors.push(format!("Rule {} FP rate {:.2}% exceeds threshold {:.2}%", m.rule_id, m.fp_rate * 100.0, fp_config.threshold_fp_rate * 100.0));
+            }
+        }
+
+        overall_fp_rate /= measurements.len().max(1) as f64;
+
+        Ok(TestResult {
+            test_id: test.test_id, execution_id: Uuid::new_v4(), status: if passed { TestStatus::Passed } else { TestStatus::Failed },
+            started_at: Utc::now(), completed_at: Some(Utc::now()), duration: None,
+            score: Some(1.0 - overall_fp_rate), details: serde_json::to_value(&measurements)?,
+            errors, warnings: Vec::new(), artifacts: Vec::new(),
+        })
+    }
+
+    async fn validate_setup(&self) -> Result<()> { Ok(()) }
+    async fn cleanup(&self) -> Result<()> { Ok(()) }
+}
+
+#[cfg(test)] mod tests { use super::*; #[tokio::test] async fn test_fp_analyzer_creation() { let analyzer = FpRateAnalyzer::new(); assert_eq!(analyzer.measurements.len(), 0); } #[test] fn test_wilson_score() { let analyzer = FpRateAnalyzer::new(); let (low, high) = analyzer.wilson_score_interval(5, 100, 0.95); assert!(low >= 0.0 && high <= 1.0); assert!(low < high); } }

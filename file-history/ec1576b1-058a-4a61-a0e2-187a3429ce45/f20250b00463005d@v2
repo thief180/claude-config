@@ -1,0 +1,55 @@
+{# Story Template - Perfume Marketing #}
+{% set disclosure = "#ad" %}
+{% set fragrance = fragrance_data %}
+{% set hook = hook_data %}
+{% set frames = story_frames %}
+{% set interactive = interactive_element %}
+
+📱 **STORY SEQUENCE: {{ fragrance.name }} by {{ fragrance.brand }}**
+
+**Format:** 9:16 • **Frames:** {{ frames | length }} • **Duration:** {{ frames | length * 5 }}s total
+
+---
+
+{% for frame in frames %}
+**Frame {{ loop.index }} ({{ frame.duration | default(5) }}s)**
+   🎨 **Visual:** {{ frame.visual }}
+   📝 **Text Overlay:** "{{ frame.text }}"
+   {% if frame.interactive %}
+   🔘 **Interactive:** {{ frame.interactive.type }} — {{ frame.interactive.prompt }}
+   {% endif %}
+   {% if frame.swipe_up %}
+   🔗 **Link:** {{ frame.swipe_up }}
+   {% endif %}
+{% endfor %}
+
+---
+
+**FRAME BREAKDOWN:**
+
+1️⃣ **Hook** — {{ frames[0].text if frames else "Stop scrolling..." }}
+   {{ disclosure }} visible top-left
+
+2️⃣ **The Reveal** — Bottle hero shot + {{ fragrance.top_notes[0] if fragrance.top_notes else "top note" }} callout
+
+3️⃣ **The Journey** — {{ fragrance.heart_notes[0] if fragrance.heart_notes else "Heart notes" }} moment
+
+4️⃣ **The Staying Power** — "{{ fragrance.longevity_hours }}h longevity • {{ fragrance.sillage }} sillage"
+
+5️⃣ **CTA + {{ interactive.type | default("Poll") }}** — {{ interactive.prompt | default("Which note speaks to you?") }}
+   {% if interactive.options %}Options: {{ interactive.options | join(" / ") }}{% endif %}
+   🔗 Swipe up: {{ frames[-1].swipe_up if frames and frames[-1].swipe_up else "Link in bio" }}
+
+---
+
+**CAPTION (if shared to feed):**
+
+{{ hook.text }}
+
+{{ fragrance.name }} by {{ fragrance.brand }}. {{ fragrance.description | truncate(100) }}
+
+{{ disclosure }} #sponsored
+
+{{ hashtags | join(" ") }}
+
+#{{ fragrance.brand | lower | replace(" ", "") }} #{{ fragrance.name | lower | replace(" ", "") }} #perfumestory #fragrancecommunity #{{ fragrance.family | lower }}

@@ -1,0 +1,327 @@
+'use client';
+
+import { useState, useCallback } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Plus, Filter, Download, RefreshCw } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kbeauty/ui-components/components/select';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+import { Skeleton } from '@kbeauty/ui-components/components/skeleton';
+import { toast } from 'sonner';
+import { ProductTable } from '@/components/products/product-table';
+import { useProductsApi } from '@/lib/api/products';
+import { useCategoriesApi } from '@/lib/api/categories';
+import { useBrandsApi } from '@/lib/api/brands';
+import { useSuppliersApi } from '@/lib/api/suppliers';
+import type { Product } from '@/lib/api/client';
+
+const statusOptions = [
+  { value: 'DRAFT', label: 'Draft' },
+  { value: 'ACTIVE', label: 'Active' },
+  { value: 'INACTIVE', label: 'Inactive' },
+  { value: 'ARCHIVED', label: 'Archived' },
+  { value: 'OUT_OF_STOCK', label: 'Out of Stock' },
+  { value: 'DISCONTINUED', label: 'Discontinued' },
+];
+
+export default function ProductsPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const productsApi = useProductsApi();
+  const categoriesApi = useCategoriesApi();
+  const brandsApi = useBrandsApi();
+  const suppliersApi = useSuppliersApi();
+
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const [status, setStatus] = useState<string[]>(
+    searchParams.get('status')?.split(',').filter(Boolean) || []
+  );
+  const [categoryId, setCategoryId] = useState(searchParams.get('categoryId') || '');
+  const [brandId, setBrandId] = useState(searchParams.get('brandId') || '');
+  const [supplierId, setSupplierId] = useState(searchParams.get('supplierId') || '');
+  const [sortBy, setSortBy] = useState(searchParams.get('sortBy') || 'createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(
+    (searchParams.get('sortOrder') as 'asc' | 'desc') || 'desc'
+  );
+  const [selectedRows, setSelectedRows] = useState<Record<string, boolean>>({});
+  const [isExporting, setIsExporting] = useState(false);
+
+  const { data: productsData, isLoading: productsLoading, error: productsError, refetch: refetchProducts } = productsApi.list({
+    page,
+    limit,
+    search: search || undefined,
+    status: status.length > 0 ? status : undefined,
+    categoryId: categoryId || undefined,
+    brandId: brandId || undefined,
+    supplierId: supplierId || undefined,
+    sortBy,
+    sortOrder,
+  });
+
+  const { data: categoriesData } = categoriesApi.list({ limit: 100 });
+  const { data: brandsData } = brandsApi.list({ limit: 100 });
+  const { data: suppliersData } = suppliersApi.list({ limit: 100, isActive: true });
+
+  const handlePageChange = useCallback((newPage: number) => {
+    setPage(newPage);
+  }, []);
+
+  const handlePageSizeChange = useCallback((newLimit: number) => {
+    setLimit(newLimit);
+    setPage(1);
+  }, []);
+
+  const handleSortingChange = useCallback((sorting: any[]) => {
+    if (sorting.length > 0) {
+      setSortBy(sorting[0].id);
+      setSortOrder(sorting[0].desc ? 'desc' : 'asc');
+    }
+  }, []);
+
+  const handleFilterChange = useCallback((filters: any[]) => {
+    // Handle column filters if needed
+  }, []);
+
+  const handleGlobalFilterChange = useCallback((filter: string) => {
+    setSearch(filter);
+    setPage(1);
+  }, []);
+
+  const handleRowSelectionChange = useCallback((rows: Record<string, boolean>) => {
+    setSelectedRows(rows);
+  }, []);
+
+  const handleSelectAllChange = useCallback((selected: boolean) => {
+    if (productsData?.data) {
+      const newSelection: Record<string, boolean> = {};
+      productsData.data.forEach(product => {
+        newSelection[product.id] = selected;
+      });
+      setSelectedRows(newSelection);
+    }
+  }, [productsData?.data]);
+
+  const handleRowClick = useCallback((product: Product) => {
+    router.push(`/products/${product.id}`);
+  }, [router]);
+
+  const handleEdit = useCallback((product: Product) => {
+    router.push(`/products/${product.id}/edit`);
+  }, [router]);
+
+  const handleDelete = async (product: Product) => {
+    if (confirm(`Are you sure you want to delete "${product.name}"?`)) {
+      try {
+        await productsApi.delete(product.id);
+        toast.success('Product deleted successfully');
+        refetchProducts();
+      } catch (err) {
+        toast.error('Failed to delete product');
+      }
+    }
+  };
+
+  const handleView = (product: Product) => {
+    router.push(`/products/${product.id}`);
+  };
+
+  const handleExport = async () => {
+    setIsExporting(true);
+    try {
+      const blob = await productsApi.bulkExport({ format: 'csv' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `products-${new Date().toISOString().split('T')[0]}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success('Export completed');
+    } catch (err) {
+      toast.error('Export failed');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleCreate = () => {
+    router.push('/products/create');
+  };
+
+  const hasActiveFilters = search || status.length > 0 || categoryId || brandId || supplierId;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Products</h1>
+          <p className="text-muted-foreground">Manage your product catalog</p>
+        </div>
+        <Button onClick={handleCreate}>
+          <Plus className="h-4 w-4 mr-2" />
+          Add Product
+        </Button>
+      </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-lg">Filters</CardTitle>
+          <div className="flex items-center gap-2">
+            {hasActiveFilters && (
+              <Button variant="ghost" size="sm" onClick={() => {
+                setSearch('');
+                setStatus([]);
+                setCategoryId('');
+                setBrandId('');
+                setSupplierId('');
+                setPage(1);
+              }}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-col sm:flex-row gap-4">
+            <div className="relative flex-1 max-w-md">
+              <Input
+                placeholder="Search products..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && setPage(1)}
+              />
+            </div>
+            <Select value={categoryId} onValueChange={setCategoryId}>
+              <SelectTrigger>
+                <SelectValue placeholder="All Categories" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Categories</SelectItem>
+                {categoriesData?.data?.map(c => (
+                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={brandId} onValueChange={setBrandId}>
+              <SelectTrigger>
+                <SelectValue placeholder="All Brands" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Brands</SelectItem>
+                {brandsData?.data?.map(b => (
+                  <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={supplierId} onValueChange={setSupplierId}>
+              <SelectTrigger>
+                <SelectValue placeholder="All Suppliers" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Suppliers</SelectItem>
+                {suppliersData?.data?.map(s => (
+                  <SelectItem key={s.id} value={s.id}>{s.companyName}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={status.join(',')} onValueChange={(v) => setStatus(v ? v.split(',') : [])}>
+              <SelectTrigger>
+                <SelectValue placeholder="All Statuses" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Statuses</SelectItem>
+                {statusOptions.map(opt => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={sortBy} onValueChange={setSortBy}>
+              <SelectTrigger className="w-[180px]">
+                <SelectValue placeholder="Sort by" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="createdAt">Created Date</SelectItem>
+                <SelectItem value="name">Name</SelectItem>
+                <SelectItem value="sku">SKU</SelectItem>
+                <SelectItem value="retailPrice">Retail Price</SelectItem>
+                <SelectItem value="costPrice">Cost Price</SelectItem>
+                <SelectItem value="updatedAt">Updated Date</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={sortOrder} onValueChange={setSortOrder}>
+              <SelectTrigger className="w-[160px]">
+                <SelectValue placeholder="Order" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="desc">Descending</SelectItem>
+                <SelectItem value="asc">Ascending</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Products ({productsData?.pagination.total || 0})</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {productsError ? (
+            <div className="text-center py-8 text-destructive">
+              <p>Failed to load products</p>
+              <Button variant="outline" size="sm" onClick={() => refetchProducts()} className="mt-2">
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <ProductTable
+              data={productsData?.data || []}
+              isLoading={productsLoading}
+              error={productsError}
+              pagination={{
+                pageIndex: page - 1,
+                pageSize: limit,
+                total: productsData?.pagination.total || 0,
+                onPageChange: handlePageChange,
+                onPageSizeChange: handlePageSizeChange,
+              }}
+              sorting={{
+                sorting: [{ id: sortBy, desc: sortOrder === 'desc' }],
+                onSortingChange: handleSortingChange,
+              }}
+              filtering={{
+                columnFilters: [],
+                onColumnFiltersChange: handleFilterChange,
+                globalFilter: search,
+                onGlobalFilterChange: handleGlobalFilterChange,
+              }}
+              selection={{
+                selectedRows,
+                onRowSelectionChange: handleRowSelectionChange,
+                onSelectAllChange: handleSelectAllChange,
+              }}
+              onRowClick={handleRowClick}
+              onEdit={handleEdit}
+              onDelete={handleDelete}
+              onView={handleView}
+              toolbar={{
+                title: 'Products',
+                showSearch: false,
+                showExport: true,
+                showColumnVisibility: true,
+                onExport: handleExport,
+              }}
+            />
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

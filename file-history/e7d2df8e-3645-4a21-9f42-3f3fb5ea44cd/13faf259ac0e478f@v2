@@ -1,0 +1,40 @@
+import json
+from pathlib import Path
+
+sem = json.loads(Path('graphify-out/.graphify_semantic.json').read_text(encoding="utf-8"))
+
+# Add source_file to nodes that don't have it
+for n in sem['nodes']:
+    if 'source_file' not in n:
+        # Extract file path from source_location or id
+        src_loc = n.get('source_location', '')
+        if src_loc:
+            # source_location format: "file:L123" or "file#L123"
+            if ':' in src_loc:
+                n['source_file'] = src_loc.split(':')[0]
+            elif '#' in src_loc:
+                n['source_file'] = src_loc.split('#')[0]
+            else:
+                n['source_file'] = src_loc
+        elif n['id'].startswith('doc:'):
+            # id format: "doc:filepath#section"
+            n['source_file'] = n['id'][4:].split('#')[0]
+        else:
+            n['source_file'] = ''
+
+# Also add to edges if missing
+for e in sem['edges']:
+    if 'source_file' not in e:
+        src_loc = e.get('source_location', '')
+        if src_loc:
+            if ':' in src_loc:
+                e['source_file'] = src_loc.split(':')[0]
+            elif '#' in src_loc:
+                e['source_file'] = src_loc.split('#')[0]
+            else:
+                e['source_file'] = src_loc
+        else:
+            e['source_file'] = ''
+
+Path('graphify-out/.graphify_semantic.json').write_text(json.dumps(sem, indent=2, ensure_ascii=False), encoding="utf-8")
+print(f'Fixed {len(sem["nodes"])} nodes, {len(sem["edges"])} edges')

@@ -1,0 +1,138 @@
+/**
+ * @kbeauty/rate-limiter - Multi-platform rate limiting
+ * Token bucket + sliding window algorithms, Redis-backed
+ */
+
+import Redis from 'ioredis';
+import { z } from 'zod';
+
+export const RateLimitConfigSchema = z.object({
+  capacity: z.number().positive(),
+  refillRate: z.number().positive(),
+  keyPrefix: z.string().default('ratelimit'),
+  blockDurationMs: z.number().positive().optional(),
+  cost: z.number().positive().default(1),
+});
+
+export type RateLimitConfig = z.infer<typeof RateLimitConfigSchema>;
+
+export interface RateLimitResult {
+  allowed: boolean;
+  remainingTokens: number;
+  retryAfterMs?: number;
+  blocked?: boolean;
+  resetTimeMs?: number;
+}
+
+export const PLATFORM_LIMITS = {
+  instagram: {
+    graphApi: { capacity: 200, refillRate: 200/3600, keyPrefix: 'ratelimit:instagram:graph', blockDurationMs: 3600000, cost: 1 },
+  },
+  tiktok: {
+    business: { capacity: 1000, refillRate: 1000/86400, keyPrefix: 'ratelimit:tiktok:business', blockDurationMs: 86400000, cost: 1 },
+  },
+  twitter: {
+    pro: {
+      read: { capacity: 5000, refillRate: 5000/900, keyPrefix: 'ratelimit:twitter:pro:read', blockDurationMs: 900000, cost: 1 },
+      write: { capacity: 300, refillRate: 300/900, keyPrefix: 'ratelimit:twitter:pro:write', blockDurationMs: 900000, cost: 1 },
+    },
+    basic: {
+      read: { capacity: 300, refillRate: 300/900, keyPrefix: 'ratelimit:twitter:basic:read', blockDurationMs: 900000, cost: 1 },
+      write: { capacity: 50, refillRate: 50/900, keyPrefix: 'ratelimit:twitter:basic:write', blockDurationMs: 900000, cost: 1 },
+    },
+  },
+  facebook: {
+    graphApi: { capacity: 200, refillRate: 200/3600, keyPrefix: 'ratelimit:facebook:graph', blockDurationMs: 3600000, cost: 1 },
+  },
+  firecrawl: {
+    scale: { capacity: 20, refillRate: 20/60, keyPrefix: 'ratelimit:firecrawl:scale', blockDurationMs: 60000, cost: 1 },
+  },
+  playwright: {
+    pool: { capacity: 8, refillRate: 8/60, keyPrefix: 'ratelimit:playwright:pool', blockDurationMs: 60000, cost: 1 },
+  },
+} as const;
+
+export class TokenBucketRateLimiter {
+  private redis: Redis;
+  private config: RateLimitConfig;
+  private script: string;
+
+  constructor(redis: Redis, config: RateLimitConfig) {
+    this.redis = redis;
+    this.config = RateLimitConfigSchema.parse(config);
+    this.script = `
+      local key = KEYS[1]
+      local capacity = tonumber(ARGV[1])
+      local refillRate = tonumber(ARGV[2])
+      local cost = tonumber(ARGV[3])
+      local now = tonumber(ARGV[4])
+      local blockDuration = tonumber(ARGV[5])
+      local bucket = redis.call('HMGET', key, 'tokens', 'lastRefill', 'blockedUntil')
+      local tokens = tonumber(bucket[1])
+      local lastRefill = tonumber(bucket[2])
+      local blockedUntil = tonumber(bucket[3])
+      if tokens == nil then tokens = capacity; lastRefill = now; blockedUntil = 0 end
+      if blockedUntil > now then return {0, tokens, blockedUntil - now, blockedUntil} end
+      local elapsed = (now - lastRefill) / 1000
+      local newTokens = math.min(capacity, tokens + (elapsed * refillRate))
+      if newTokens >= cost then
+        newTokens = newTokens - cost
+        redis.call('HMSET', key, 'tokens', newTokens, 'lastRefill', now, 'blockedUntil', 0)
+        redis.call('EXPIRE', key, math.ceil(capacity / refillRate) + 60)
+        return {1, newTokens, 0, 0}
+      else
+        local needed = cost - newTokens
+        local retryMs = math.ceil((needed / refillRate) * 1000)
+        return {0, newTokens, retryMs, 0}
+      end
+    `;
+  }
+
+  async acquire(key: string, cost?: number): Promise<RateLimitResult> {
+    const fullKey = `${this.config.keyPrefix}:${key}`;
+    const now = Date.now();
+    const actualCost = cost ?? this.config.cost;
+    const result = await this.redis.eval(this.script, 1, fullKey, this.config.capacity, this.config.refillRate, actualCost, now, this.config.blockDurationMs ?? 0) as [number, number, number, number];
+    const [allowed, remaining, retryMs] = result;
+    if (!allowed && this.config.blockDurationMs && retryMs > 0) {
+      await this.redis.hset(fullKey, 'blockedUntil', now + this.config.blockDurationMs);
+    }
+    return { allowed: allowed === 1, remainingTokens: remaining, retryAfterMs: retryMs > 0 ? retryMs : undefined, resetTimeMs: now + (remaining / this.config.refillRate) * 1000 };
+  }
+}
+
+export class RateLimiterManager {
+  private redis: Redis;
+  private limiters: Map<string, TokenBucketRateLimiter> = new Map();
+
+  constructor(redisUrl: string = 'redis://localhost:6379') {
+    this.redis = new Redis(redisUrl, { maxRetriesPerRequest: 3, lazyConnect: true });
+  }
+
+  async connect() { await this.redis.connect(); }
+  async disconnect() { await this.redis.quit(); }
+
+  getLimiter(name: string, config: RateLimitConfig): TokenBucketRateLimiter {
+    if (!this.limiters.has(name)) {
+      this.limiters.set(name, new TokenBucketRateLimiter(this.redis, config));
+    }
+    return this.limiters.get(name)!;
+  }
+
+  getPlatformLimiter(platform: keyof typeof PLATFORM_LIMITS, variant: string): TokenBucketRateLimiter {
+    const config = (PLATFORM_LIMITS[platform] as Record<string, RateLimitConfig>)[variant];
+    if (!config) throw new Error(`Unknown variant ${variant} for ${platform}`);
+    return this.getLimiter(`${platform}:${variant}`, config);
+  }
+
+  async checkInstagram(appId: string) { return this.getPlatformLimiter('instagram', 'graphApi').acquire(appId); }
+  async checkTikTok(clientKey: string) { return this.getPlatformLimiter('tiktok', 'business').acquire(clientKey); }
+  async checkTwitterRead(userId: string, tier: 'basic'|'pro'='pro') { return this.getPlatformLimiter('twitter', `${tier}:read`).acquire(userId); }
+  async checkTwitterWrite(userId: string, tier: 'basic'|'pro'='pro') { return this.getPlatformLimiter('twitter', `${tier}:write`).acquire(userId); }
+  async checkFacebook(appId: string) { return this.getPlatformLimiter('facebook', 'graphApi').acquire(appId); }
+  async checkFirecrawl(apiKey: string, plan: 'scale'|'pro'='scale') { return this.getPlatformLimiter('firecrawl', plan).acquire(apiKey); }
+  async checkPlaywright(sessionId: string) { return this.getPlatformLimiter('playwright', 'pool').acquire(sessionId); }
+}
+
+export function createRateLimiterManager(redisUrl?: string) { return new RateLimiterManager(redisUrl); }
+export default { TokenBucketRateLimiter, RateLimiterManager, createRateLimiterManager, PLATFORM_LIMITS };

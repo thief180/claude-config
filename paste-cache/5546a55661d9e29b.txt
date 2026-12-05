@@ -1,0 +1,99 @@
+
+1. Stack Profesional para E-commerce
+
+• Core: Next.js (App Router) + TypeScript (strict: true) + Tailwind CSS + shadcn/ui.
+• Base de Datos y Auth: Supabase (PostgreSQL con Row Level Security y transacciones ACID para descontar stock sin condiciones de carrera).
+• Pagos: Stripe (con Webhooks verificados por firma; o Mercado Pago / Webpay si operas localmente en Chile).
+• Validación y Estado: Zod (contratos estrictos cliente-servidor) + Zustand (carrito persistente).
+• Testing: Playwright (flujo completo de compra E2E) + Vitest (cálculo de impuestos, descuentos y stock).
+
+2. Estructura de Carpetas .claude/ (Configuración Pro)
+
+Crea esta estructura en la raíz de tu proyecto para que Claude opere como un equipo de ingeniería:
+Mostrar el código
+Descargar diagrama en formato SVG
+
+3. Archivos Listos para Copiar y Pegar
+
+
+A. CLAUDE.md (El contrato de ingeniería)
+
+markdown
+# Proyecto: E-commerce Fullstack (Nivel Producción)
+
+## Stack & Comandos
+- Framework: Next.js App Router + TypeScript (Strict)
+- DB/Auth: Supabase (PostgreSQL) | Pagos: Stripe
+- Validación: Zod en todos los Server Actions y API Routes
+- Comandos: `npm run dev`, `npm run typecheck`, `npm run lint`, `npm run test:e2e`
+
+## Reglas Críticas de Negocio (Inquebrantables)
+1. **NUNCA confiar en precios del cliente:** El total de la orden se recalcula siempre en el servidor consultando la DB.
+2. **Integridad de Stock:** El descuento de inventario debe hacerse mediante funciones RPC/transacciones atómicas en Postgres (`stock >= quantity`) para evitar sobreventa.
+3. **Webhooks Idempotentes:** Todo evento de pago debe registrar su `event_id` para evitar procesar dos veces el mismo pago.
+4. **Seguridad:** Toda tabla nueva en Supabase debe incluir políticas RLS (Row Level Security) en la misma migración.
+
+## Flujo de Trabajo
+- Antes de escribir código complejo, actualiza `docs/architecture.md`.
+- No des por terminada una tarea sin pasar `typecheck` y pruebas relevantes.
+Usa el código con precaución.
+
+B. .claude/settings.json (Hook determinista de calidad)
+
+Este hook obliga a que cada vez que Claude edite un archivo .ts o .tsx, se verifique el tipado al instante:
+json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx tsc --noEmit"
+          }
+        ]
+      }
+    ]
+  }
+}
+Usa el código con precaución.
+
+C. Subagentes en .claude/agents/
+
+Crea estos archivos para invocarlos por rol (ej. "Usa el subagente backend-payments para crear el checkout"):
+.claude/agents/backend-payments.md
+markdown
+---
+name: backend-payments
+description: Especialista en base de datos Supabase, transacciones de inventario, RLS y webhooks de pago.
+model: sonnet
+---
+Eres un Ingeniero Backend Senior especializado en sistemas transaccionales.
+- Implementa esquemas SQL limpios con índices, llaves foráneas y políticas RLS estrictas.
+- Usa funciones PostgreSQL (RPC) para operaciones críticas de carrito -> orden -> reserva de stock.
+- Valida todas las entradas con Zod y maneja errores con códigos HTTP y mensajes estructurados.
+Usa el código con precaución.
+.claude/agents/qa-security.md
+markdown
+---
+name: qa-security
+description: Auditor de seguridad y QA que ejecuta pruebas E2E con Playwright y busca fallos de lógica.
+model: opus
+---
+Eres un Ingeniero de Seguridad y QA Senior. Tu trabajo es intentar romper la aplicación.
+- Verifica que ningún usuario pueda modificar precios, ver órdenes ajenas (IDOR) o comprar sin stock.
+- Ejecuta pruebas con Playwright simulando el flujo completo: catálogo -> carrito -> checkout -> webhook simulado.
+- Reporta hallazgos con severidad y corrige vulnerabilidades antes de aprobar el commit.
+Usa el código con precaución.
+
+4. División Eficiente del Trabajo (Paso a Paso)
+
+1. Fase 1: Diseño de Datos (Modo Plan + Opus)
+Pídele al agente que diseñe en docs/architecture.md las tablas (products, variants, carts, orders, order_items, webhook_events) y la máquina de estados de una orden (pending -> paid -> fulfilled / cancelled). Audita esto tú mismo con tu criterio técnico antes de avanzar.
+2. Fase 2: Núcleo Transaccional (backend-payments + MCP de Supabase)
+Construye las migraciones, las políticas RLS y la función SQL atómica para reservar stock.
+3. Fase 3: Escaparate y Carrito (frontend-store + MCP de Playwright)
+Crea el catálogo con filtros por URL (searchParams), carrito optimista y checkout. Usa Playwright MCP para que Claude abra el navegador y verifique que el diseño responsive y el flujo de carrito funcionen sin errores en consola.
+4. Fase 4: Pasarela y Auditoría (qa-security)
+Conecta Stripe CLI (o webhooks locales) y haz que el agente de QA intente manipular el payload del carrito para confirmar que el servidor rechaza precios alterados.

@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+LCU Proxy Server - Provides REST API access to League Client Update API.
+"""
+
+import os
+import asyncio
+import ssl
+import json
+from typing import Optional
+from aiohttp import web, ClientSession, ClientTimeout
+from aiohttp.web import Request, Response
+import yaml
+
+
+class LCUProxy:
+    def __init__(self, config_path: str = "/app/config.yaml"):
+        with open(config_path) as f:
+            self.config = yaml.safe_load(f)
+
+        self.lcu_host = "127.0.0.1"
+        self.lcu_port: Optional[int] = None
+        self.lcu_token: Optional[str] = None
+        self.ssl_context: Optional[ssl.SSLContext] = None
+        self.session: Optional[ClientSession] = None
+
+    async def initialize(self):
+        """Initialize LCU connection"""
+        # Read LCU credentials from lockfile
+        lockfile_path = os.environ.get(
+            "LCU_LOCKFILE",
+            os.path.expanduser("~/.config/leagueoflegends/lockfile")
+        )
+
+        if os.path.exists(lockfile_path):
+            with open(lockfile_path) as f:
+                parts = f.read().strip().split(":")
+                if len(parts) >= 5:
+                    self.lcu_port = int(parts[2])
+                    self.lcu_token = parts[3]
+
+        # Override with environment variables
+        if os.environ.get("LCU_PORT"):
+            self.lcu_port = int(os.environ["LCU_PORT"])
+        if os.environ.get("LCU_TOKEN"):
+            self.lcu_token = os.environ["LCU_TOKEN"]
+
+        if not self.lcu_port or not self.lcu_token:
+            raise RuntimeError("LCU credentials not found. Ensure League client is running.")
+
+        # Create SSL context that accepts self-signed cert
+        self.ssl_context = ssl.create_default_context()
+        self.ssl_context.check_hostname = False
+        self.ssl_context.verify_mode = ssl.CERT_NONE
+
+        # Create auth header
+        import base64
+        auth = base64.b64encode(f"riot:{self.lcu_token}".encode()).decode()
+        self.auth_header = {"Authorization": f"Basic {auth}"}
+
+        # Create client session
+        self.session = ClientSession(
+            timeout=ClientTimeout(total=30),
+            connector=None  # Will use default with SSL context
+        )
+
+    async def close(self):
+        if self.session:
+            await self.session.close()
+
+    def _build_url(self, path: str) -> str:
+        return f"https://{self.lcu_host}:{self.lcu_port}{path}"
+
+    async def request(self, method: str, path: str, **kwargs) -> Response:
+        """Proxy request to LCU API"""
+        if not self.session:
+            return web.json_response({"error": "Not initialized"}, status=503)
+
+        url = self._build_url(path)
+
+        try:
+            async with self.session.request(
+                method, url,
+                ssl=self.ssl_context,
+                headers=self.auth_header,
+                **kwargs
+            ) as resp:
+                data = await resp.read()
+                return web.Response(
+                    body=data,
+                    status=resp.status,
+                    content_type=resp.content_type
+                )
+        except Exception as e:
+            return web.json_response({"error": str(e)}, status=502)
+
+
+async def create_app(config_path: str = "/app/config.yaml") -> web.Application:
+    proxy = LCUProxy(config_path)
+    await proxy.initialize()
+
+    app = web.Application()
+    app["proxy"] = proxy
+
+    # Health check
+    async def health(request: Request) -> Response:
+        return web.json_response({"status": "ok", "lcu_connected": True})
+
+    # Proxy all requests to LCU
+    async def proxy_handler(request: Request) -> Response:
+        path = request.path
+        if path.startswith("/lcu"):
+            path = path[4:]  # Remove /lcu prefix
+
+        return await proxy.request(
+            request.method,
+            path,
+            params=request.query,
+            data=await request.read() if request.can_read_body else None
+        )
+
+    app.router.add_get("/health", health)
+    app.router.add_route("*", "/lcu/{path:.*}", proxy_handler)
+    app.router.add_route("*", "/lcu", proxy_handler)
+
+    # Cleanup
+    async def cleanup(app: web.Application):
+        await app["proxy"].close()
+
+    app.on_cleanup.append(cleanup)
+
+    return app
+
+
+def main():
+    config_path = os.environ.get("CONFIG_PATH", "/app/config.yaml")
+    port = int(os.environ.get("PORT", "8080"))
+
+    app = asyncio.run(create_app(config_path))
+    web.run_app(app, host="0.0.0.0", port=port)
+
+
+if __name__ == "__main__":
+    main()

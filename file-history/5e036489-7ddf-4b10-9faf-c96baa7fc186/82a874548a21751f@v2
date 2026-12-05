@@ -1,0 +1,404 @@
+import {
+  Iso,
+  solidSvg, lineSvg, dotsSvg, wireSvg, faceTextSvg,
+  figureSvg, plateHtml, pageHtml, kitScript,
+  slabOf, cylinder, extrude, planOutline, topTicks, knurl, coil, radialTicks,
+  recorder, settle, auditOrExit, A,
+  G,
+  T,
+  vec,
+  deg,
+  fitProjection,
+  live
+} from "../../../../kit/iso-kit.mjs";
+
+// Security Platform Launch System - Isometric Figure
+// Metaphor: Multi-stage rocket assembly and launch facility
+// Each phase = a physical station in the facility
+
+const P = new Iso({ azimuth: 45, elevation: 30 });
+
+// ============================================================
+// WORLD UNITS: 1 unit = 1mm in the real object
+// ============================================================
+
+// Color tones (dark theme)
+const LO = "var(--lo)";
+const MID = "var(--mid)";
+const HI = "var(--hi)";
+const LIT = "var(--lit)";
+const FAINT = "var(--faint)";
+
+// ============================================================
+// PARTS LIBRARY - Small precise parts that belong to mechanism
+// ============================================================
+
+// Base platform - the foundation
+const basePlate = slabOf(P, { x: -400, y: -300, w: 800, d: 600, h: 20 }, { tone: LO });
+const baseGrooves = [
+  slabOf(P, { x: -380, y: -280, w: 760, d: 5, h: 2 }, { tone: FAINT }),
+  slabOf(P, { x: -380, y: 275, w: 760, d: 5, h: 2 }, { tone: FAINT }),
+  slabOf(P, { x: -380, y: -280, w: 5, d: 560, h: 2 }, { tone: FAINT }),
+  slabOf(P, { x: 375, y: -280, w: 5, d: 560, h: 2 }, { tone: FAINT }),
+];
+const cornerScrews = [
+  [-390, -290], [390, -290], [-390, 290], [390, 290]
+].map(([x, y]) => cylinder(P, { x, y, r: 3, h: 8 }, { tone: MID }));
+const labelPlate = slabOf(P, { x: -150, y: -295, w: 300, h: 15, d: 3 }, { tone: MID });
+const labelText = faceTextSvg(P, {
+  x: 0, y: -287, z: 18,
+  text: "SECURITY PLATFORM LAUNCH FACILITY",
+  align: "center", size: 12, tone: HI
+});
+
+// ============================================================
+// PHASE 1: STRATEGY - Mission Control Desk (left rear)
+// ============================================================
+
+const strategyDesk = slabOf(P, { x: -350, y: -200, w: 120, d: 80, h: 75 }, { tone: MID });
+const deskTop = slabOf(P, { x: -350, y: -200, w: 120, d: 80, h: 5 }, { tone: HI });
+const deskLegs = [
+  [-340, -190], [-240, -190], [-340, -120], [-240, -120]
+].map(([x, y]) => extrude(P, { x, y, w: 8, d: 8, h: 75 }, { tone: MID }));
+
+// Monitors on desk
+const monitorBase = slabOf(P, { x: -320, y: -180, w: 60, d: 15, h: 8 }, { tone: LO });
+const monitorScreen = slabOf(P, { x: -320, y: -178, w: 60, d: 2, h: 40 }, { tone: LIT });
+const monitorStand = extrude(P, { x: -295, y: -165, w: 10, d: 10, h: 25 }, { tone: MID });
+
+// Threat model board
+const threatBoard = slabOf(P, { x: -310, y: -130, w: 40, d: 3, h: 30 }, { tone: HI });
+const threatPins = [
+  [-305, -128, 15], [-295, -128, 25], [-305, -115, 20], [-295, -115, 10]
+].map(([x, y, z]) => cylinder(P, { x, y: y-1, r: 1.5, h: z }, { tone: "var(--lit)" }));
+
+// Labels for strategy items
+const strategyLabels = [
+  { x: -350, y: -110, z: 85, text: "THREAT MODEL", size: 8 },
+  { x: -350, y: -100, z: 85, text: "PRODUCT SCOPE", size: 8 },
+  { x: -350, y: -90, z: 85, text: "ARCHITECTURE", size: 8 },
+  { x: -350, y: -80, z: 85, text: "PLANNING", size: 8 },
+].map(l => faceTextSvg(P, { ...l, align: "left", tone: MID }));
+
+// ============================================================
+// PHASE 2: VALIDATION - Wind Tunnel / Test Stands (center rear)
+// ============================================================
+
+// Wind tunnel structure
+const tunnelFrame = [
+  // Vertical posts
+  extrude(P, { x: -100, y: -200, w: 12, d: 12, h: 180 }, { tone: MID }),
+  extrude(P, { x: 100, y: -200, w: 12, d: 12, h: 180 }, { tone: MID }),
+  extrude(P, { x: -100, y: -100, w: 12, d: 12, h: 180 }, { tone: MID }),
+  extrude(P, { x: 100, y: -100, w: 12, d: 12, h: 180 }, { tone: MID }),
+  // Horizontal beams
+  slabOf(P, { x: -100, y: -200, w: 212, d: 12, h: 12 }, { tone: MID }),
+  slabOf(P, { x: -100, y: -100, w: 212, d: 12, h: 12 }, { tone: MID }),
+  slabOf(P, { x: -100, y: -200, w: 12, d: 100, h: 12 }, { tone: MID }),
+  slabOf(P, { x: 100, y: -200, w: 12, d: 100, h: 12 }, { tone: MID }),
+];
+
+// Test articles inside tunnel
+const testArticles = [
+  { x: -60, y: -170, label: "THREAT INTEL", color: LIT },
+  { x: -10, y: -170, label: "VULN RESEARCH", color: HI },
+  { x: 40, y: -170, label: "COMPETITIVE", color: MID },
+].map(a => ({
+  body: slabOf(P, { x: a.x, y: a.y, w: 35, d: 25, h: 20 }, { tone: a.color }),
+  label: faceTextSvg(P, { x: a.x + 17, y: a.y - 10, z: 25, text: a.label, align: "center", size: 6, tone: HI })
+}));
+
+// Data flow arrows (wires)
+const validationWires = [
+  wireSvg(P, {
+    from: { x: -43, y: -170, z: 20 },
+    to: { x: 7, y: -170, z: 20 },
+    r: 2, tone: LIT
+  }),
+  wireSvg(P, {
+    from: { x: 7, y: -170, z: 20 },
+    to: { x: 57, y: -170, z: 20 },
+    r: 2, tone: HI
+  }),
+];
+
+const validationLabel = faceTextSvg(P, { x: 0, y: -220, z: 5, text: "VALIDATION ZONE", align: "center", size: 10, tone: HI });
+
+// ============================================================
+// PHASE 3: BUILD - Assembly Bay (center)
+// ============================================================
+
+// Assembly bay floor
+const bayFloor = slabOf(P, { x: -180, y: 20, w: 360, d: 200, h: 3 }, { tone: LO });
+const bayLines = [
+  slabOf(P, { x: -180, y: 60, w: 360, d: 1, h: 1 }, { tone: FAINT }),
+  slabOf(P, { x: -180, y: 100, w: 360, d: 1, h: 1 }, { tone: FAINT }),
+  slabOf(P, { x: -180, y: 140, w: 360, d: 1, h: 1 }, { tone: FAINT }),
+  slabOf(P, { x: -60, y: 20, w: 1, d: 200, h: 1 }, { tone: FAINT }),
+  slabOf(P, { x: 60, y: 20, w: 1, d: 200, h: 1 }, { tone: FAINT }),
+];
+
+// Build stations - each work item = a station
+const buildStations = [
+  { x: -140, y: 40, w: 50, d: 50, h: 60, label: "CORE ENGINE", color: LIT, detail: "Rust/Go\nAF_XDP/eBPF" },
+  { x: -70, y: 40, w: 50, d: 50, h: 60, label: "CONTROL PLANE", color: HI, detail: "Go\nmTLS/RBAC" },
+  { x: 0, y: 40, w: 50, d: 50, h: 60, label: "WIFI MODULE", color: MID, detail: "Kernel\n802.11" },
+  { x: -140, y: 120, w: 50, d: 50, h: 60, label: "HARDENING", color: MID, detail: "eBPF XDP/TC\nCanaries" },
+  { x: -70, y: 120, w: 50, d: 50, h: 60, label: "DASHBOARD", color: HI, detail: "React/TS\nWebSocket" },
+  { x: 0, y: 120, w: 50, d: 50, h: 60, label: "AGENTS", color: LIT, detail: "WASM\nSOAR-lite" },
+];
+
+const stationModels = buildStations.map(s => ({
+  base: slabOf(P, { x: s.x, y: s.y, w: s.w, d: s.d, h: 10 }, { tone: s.color }),
+  tower: extrude(P, { x: s.x + 5, y: s.y + 5, w: s.w - 10, d: s.d - 10, h: s.h - 10 }, { tone: s.color }),
+  label: faceTextSvg(P, { x: s.x + s.w/2, y: s.y - 10, z: s.h + 5, text: s.label, align: "center", size: 7, tone: HI }),
+  detail: faceTextSvg(P, { x: s.x + s.w/2, y: s.y + s.d + 5, z: 5, text: s.detail, align: "center", size: 5, tone: MID }),
+}));
+
+// Conveyor belt between stations
+const conveyor = slabOf(P, { x: -160, y: 95, w: 320, d: 8, h: 3 }, { tone: FAINT });
+const conveyorRollers = Array.from({ length: 10 }, (_, i) =>
+  cylinder(P, { x: -145 + i * 35, y: 99, r: 4, h: 10 }, { tone: MID })
+);
+
+const buildLabel = faceTextSvg(P, { x: 0, y: -10, z: 5, text: "BUILD ZONE — 6 STATIONS", align: "center", size: 10, tone: HI });
+
+// ============================================================
+// PHASE 4: EFFICACY - Test Fire Stand (right)
+// ============================================================
+
+const testStand = extrude(P, { x: 250, y: -50, w: 60, d: 60, h: 150 }, { tone: MID });
+const testArm = slabOf(P, { x: 240, y: -20, w: 80, d: 8, h: 8 }, { tone: HI });
+const testMount = cylinder(P, { x: 280, y: -16, r: 8, h: 20 }, { tone: LIT });
+
+// Rocket stages on test stand (representing integrated build)
+const rocketStages = [
+  { x: 280, y: -16, z: 150, h: 40, r: 20, label: "MVP", color: LIT },
+  { x: 280, y: -16, z: 195, h: 35, r: 18, label: "V1", color: HI },
+  { x: 280, y: -16, z: 235, h: 30, r: 16, label: "V2", color: MID },
+].map(s => ({
+  body: cylinder(P, { x: s.x, y: s.y, r: s.r, h: s.h }, { tone: s.color }),
+  label: faceTextSvg(P, { x: s.x + s.r + 10, y: s.y - 10, z: s.z + s.h/2, text: s.label, align: "left", size: 7, tone: s.color }),
+}));
+
+// Separation mechanisms
+const sepMechanisms = [
+  { z: 190 }, { z: 230 }
+].map(z => ({
+  ring: cylinder(P, { x: 280, y: -16, r: 22, h: 3 }, { tone: FAINT }),
+  bolts: Array.from({ length: 4 }, (_, i) =>
+    cylinder(P, {
+      x: 280 + 18 * Math.cos(i * Math.PI/2),
+      y: -16 + 18 * Math.sin(i * Math.PI/2),
+      r: 2, h: 5
+    }, { tone: MID })
+  ),
+}));
+
+const efficacyLabel = faceTextSvg(P, { x: 280, y: -90, z: 5, text: "EFFICACY TEST", align: "center", size: 10, tone: HI });
+
+// ============================================================
+// PHASE 5: LAUNCH - Launch Pad (front right)
+// ============================================================
+
+const launchPad = slabOf(P, { x: 200, y: 180, w: 160, d: 100, h: 10 }, { tone: LO });
+const padFlameTrench = slabOf(P, { x: 250, y: 190, w: 60, d: 80, h: 15 }, { tone: FAINT });
+const padFlame = slabOf(P, { x: 250, y: 190, w: 60, d: 80, h: 2 }, { tone: LIT });
+
+// Hold-down arms
+const holdDowns = [
+  { x: 220, y: 200 }, { x: 220, y: 260 }, { x: 340, y: 200 }, { x: 340, y: 260 }
+].map(p => ({
+  base: extrude(P, { x: p.x, y: p.y, w: 15, d: 15, h: 40 }, { tone: MID }),
+  arm: slabOf(P, { x: p.x - 5, y: p.y + 5, w: 25, d: 5, h: 5 }, { tone: HI }),
+  clamp: cylinder(P, { x: p.x + 18, y: p.y + 7, r: 4, h: 8 }, { tone: LIT }),
+}));
+
+// Launch tower
+const launchTower = extrude(P, { x: 370, y: 190, w: 20, d: 40, h: 200 }, { tone: MID });
+const towerArms = Array.from({ length: 4 }, (_, i) =>
+  slabOf(P, { x: 365, y: 195 + i * 45, w: 50, d: 5, h: 5 }, { tone: HI })
+);
+
+const launchLabels = [
+  { x: 280, y: 160, z: 5, text: "LAUNCH PAD", size: 10 },
+  { x: 280, y: 300, z: 5, text: "CERTS • DOCS • OUTREACH", size: 7 },
+].map(l => faceTextSvg(P, { ...l, align: "center", tone: HI }));
+
+// ============================================================
+// PHASE 6: GROWTH - Mission Control Expansion (front left)
+// ============================================================
+
+const growthDesk = slabOf(P, { x: -350, y: 180, w: 120, d: 80, h: 75 }, { tone: MID });
+const growthTop = slabOf(P, { x: -350, y: 180, w: 120, d: 80, h: 5 }, { tone: HI });
+const growthLegs = [
+  [-340, 190], [-240, 190], [-340, 250], [-240, 250]
+].map(([x, y]) => extrude(P, { x, y, w: 8, d: 8, h: 75 }, { tone: MID }));
+
+// Threat feed satellite dishes
+const dishes = [
+  { x: -300, y: 200, angle: 30 },
+  { x: -280, y: 200, angle: 45 },
+  { x: -260, y: 200, angle: 60 },
+].map(d => ({
+  base: cylinder(P, { x: d.x, y: d.y, r: 5, h: 80 }, { tone: MID }),
+  dish: slabOf(P, {
+    x: d.x + 10 * Math.cos(d.angle * Math.PI/180),
+    y: d.y + 10 * Math.sin(d.angle * Math.PI/180),
+    w: 20, d: 3, h: 15
+  }, { tone: LIT }),
+  feed: cylinder(P, { x: d.x, y: d.y, r: 2, h: 90 }, { tone: FAINT }),
+}));
+
+// Data collectors (honeypots)
+const collectors = [
+  { x: -340, y: 230, label: "COWRIE" },
+  { x: -310, y: 230, label: "DIONAEA" },
+  { x: -280, y: 230, label: "CONPOT" },
+  { x: -250, y: 230, label: "SPAM TRAP" },
+  { x: -220, y: 230, label: "CT LOG" },
+].map(c => ({
+  body: slabOf(P, { x: c.x, y: c.y, w: 20, d: 15, h: 12 }, { tone: MID }),
+  antenna: cylinder(P, { x: c.x + 10, y: c.y + 7, r: 1.5, h: 25 }, { tone: LIT }),
+  label: faceTextSvg(P, { x: c.x + 10, y: c.y - 5, z: 15, text: c.label, align: "center", size: 5, tone: HI }),
+}));
+
+const growthLabel = faceTextSvg(P, { x: -290, y: 160, z: 5, text: "GROWTH — THREAT FEED", align: "center", size: 10, tone: HI });
+
+// ============================================================
+// PIPELINE CONNECTIONS - Pipes/cables between phases
+// ============================================================
+
+// Strategy → Validation
+const pipe1 = wireSvg(P, {
+  from: { x: -230, y: -160, z: 40 },
+  to: { x: -112, y: -160, z: 40 },
+  r: 3, tone: LIT
+});
+
+// Validation → Build
+const pipe2 = wireSvg(P, {
+  from: { x: 112, y: -160, z: 40 },
+  to: { x: -180, y: 70, z: 40 },
+  r: 3, tone: HI
+});
+
+// Build → Efficacy
+const pipe3 = wireSvg(P, {
+  from: { x: 70, y: 70, z: 80 },
+  to: { x: 230, y: 0, z: 120 },
+  r: 3, tone: LIT
+});
+
+// Efficacy → Launch
+const pipe4 = wireSvg(P, {
+  from: { x: 290, y: -16, z: 150 },
+  to: { x: 290, y: 150, z: 20 },
+  r: 3, tone: HI
+});
+
+// Launch → Growth (feedback loop)
+const pipe5 = wireSvg(P, {
+  from: { x: 280, y: 230, z: 10 },
+  to: { x: -230, y: 230, z: 10 },
+  r: 3, tone: MID
+});
+
+// ============================================================
+// READOUT DISPLAYS - Live metrics
+// ============================================================
+
+const readout1 = faceTextSvg(P, { x: -300, y: -260, z: 5, text: "MVP: ████░░░░░░ 40%", align: "left", size: 9, tone: LIT });
+const readout2 = faceTextSvg(P, { x: -300, y: -250, z: 5, text: "V1:  ░░░░░░░░░░  0%", align: "left", size: 9, tone: HI });
+const readout3 = faceTextSvg(P, { x: -300, y: -240, z: 5, text: "V2:  ░░░░░░░░░░  0%", align: "left", size: 9, tone: MID });
+const readout4 = faceTextSvg(P, { x: -300, y: -230, z: 5, text: "FP RATE: 0.08% ✓", align: "left", size: 9, tone: LIT });
+const readout5 = faceTextSvg(P, { x: -300, y: -220, z: 5, text: "LINE RATE: 8.2 Gbps", align: "left", size: 9, tone: MID });
+const readout6 = faceTextSvg(P, { x: -300, y: -210, z: 5, text: "VULN SLA: 72h READY", align: "left", size: 9, tone: HI });
+
+// ============================================================
+// COMPOSE ALL PARTS
+// ============================================================
+
+const allSolids = [
+  basePlate, ...baseGrooves, ...cornerScrews, labelPlate,
+  strategyDesk, deskTop, ...deskLegs, monitorBase, monitorScreen, monitorStand,
+  threatBoard, ...threatPins, ...strategyLabels,
+  ...tunnelFrame, ...testArticles.map(t => t.body),
+  ...testArticles.map(t => t.label),
+  bayFloor, ...bayLines,
+  ...stationModels.flatMap(s => [s.base, s.tower]),
+  ...stationModels.flatMap(s => [s.label, s.detail]),
+  conveyor, ...conveyorRollers,
+  testStand, testArm, testMount,
+  ...rocketStages.map(r => r.body),
+  ...rocketStages.map(r => r.label),
+  ...sepMechanisms.flatMap(s => [s.ring, ...s.bolts]),
+  launchPad, padFlameTrench, padFlame,
+  ...holdDowns.flatMap(h => [h.base, h.arm, h.clamp]),
+  launchTower, ...towerArms,
+  growthDesk, growthTop, ...growthLegs,
+  ...dishes.flatMap(d => [d.base, d.dish, d.feed]),
+  ...collectors.flatMap(c => [c.body, c.antenna, c.label]),
+].filter(Boolean);
+
+const allLines = [
+  ...validationWires,
+  pipe1, pipe2, pipe3, pipe4, pipe5,
+].filter(Boolean);
+
+const allDots = [];
+const allWires = [];
+const allFaceText = [
+  labelText,
+  validationLabel,
+  buildLabel,
+  efficacyLabel,
+  ...launchLabels,
+  growthLabel,
+  readout1, readout2, readout3, readout4, readout5, readout6,
+].filter(Boolean);
+
+// ============================================================
+// RECORD FOR AUDIT
+// ============================================================
+
+const R = recorder(P, { order: true, spring: true });
+
+allSolids.forEach(s => { if (s) A.recorder(R, s); });
+allLines.forEach(l => { if (l) A.recorder(R, l); });
+
+// ============================================================
+// SETTLE DEPTH ORDER & AUDIT
+// ============================================================
+
+settle(R, P);
+auditOrExit(R, P);
+
+// ============================================================
+// RENDER SVG
+// ============================================================
+
+const svg = figureSvg(P, {
+  solids: allSolids,
+  lines: allLines,
+  dots: allDots,
+  wires: allWires,
+  faceText: allFaceText,
+  width: 1200,
+  height: 900,
+  pad: 40,
+  title: "Security Platform Launch Facility",
+  hint: "Drag to rotate • Scroll to zoom • Hover stations for details",
+  readout: "MVP 40% • FP 0.08% • 8.2 Gbps • 72h SLA",
+  standalone: "dark",
+});
+
+import { writeFileSync } from "fs";
+writeFileSync("security-platform.html", pageHtml({
+  title: "Security Platform Launch Facility",
+  body: svg,
+  script: kitScript() + live
+}));
+
+console.log("Built security-platform.html");
+console.log(`Solids: ${allSolids.length}, Lines: ${allLines.length}, FaceText: ${allFaceText.length}`);

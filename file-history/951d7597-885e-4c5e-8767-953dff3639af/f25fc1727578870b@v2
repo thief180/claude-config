@@ -1,0 +1,463 @@
+import { create } from 'zustand';
+import {
+  Alert,
+  AlertFilters,
+  AlertSeverity,
+  AlertStatus,
+  AlertTimelineEvent,
+  AlertHeatmapData,
+  AlertExplainability,
+  AlertStatistics,
+  MitreTechnique,
+} from './types';
+
+interface AlertsState {
+  alerts: Alert[];
+  filteredAlerts: Alert[];
+  selectedAlert: Alert | null;
+  timeline: AlertTimelineEvent[];
+  heatmapData: AlertHeatmapData[];
+  explainability: AlertExplainability | null;
+  statistics: AlertStatistics | null;
+  filters: AlertFilters;
+  isLoading: boolean;
+  error: string | null;
+  sortField: string;
+  sortDirection: 'asc' | 'desc';
+  currentPage: number;
+  pageSize: number;
+  totalPages: number;
+
+  // Actions
+  setAlerts: (alerts: Alert[]) => void;
+  addAlert: (alert: Alert) => void;
+  updateAlert: (id: string, data: Partial<Alert>) => void;
+  removeAlert: (id: string) => void;
+  setSelectedAlert: (alert: Alert | null) => Promise<void>;
+  setFilters: (filters: Partial<AlertFilters>) => void;
+  resetFilters: () => void;
+  applyFilters: () => void;
+  setSort: (field: string, direction?: 'asc' | 'desc') => void;
+  setPage: (page: number) => void;
+  setPageSize: (size: number) => void;
+  fetchAlerts: (params?: Record<string, any>) => Promise<void>;
+  fetchTimeline: (alertId: string) => Promise<void>;
+  fetchHeatmap: (filters?: AlertFilters) => Promise<void>;
+  fetchExplainability: (alertId: string) => Promise<void>;
+  fetchStatistics: () => Promise<void>;
+  acknowledgeAlert: (id: string, user: string) => Promise<void>;
+  updateAlertStatus: (id: string, status: AlertStatus, user: string) => Promise<void>;
+  assignAlert: (id: string, assignee: string) => Promise<void>;
+  suppressAlert: (id: string, reason: string) => Promise<void>;
+  exportAlerts: (options: any) => Promise<Blob>;
+  setLoading: (loading: boolean) => void;
+  setError: (error: string | null) => void;
+}
+
+const defaultFilters: AlertFilters = {
+  searchQuery: '',
+  severity: [],
+  status: [],
+  mitreTactics: [],
+  mitreTechniques: [],
+  sourceIps: [],
+  destIps: [],
+  timeRange: { start: null, end: null },
+  assignee: [],
+  tags: [],
+  ruleIds: [],
+};
+
+const MITRE_TACTICS = [
+  'reconnaissance',
+  'resource-development',
+  'initial-access',
+  'execution',
+  'persistence',
+  'privilege-escalation',
+  'defense-evasion',
+  'credential-access',
+  'discovery',
+  'lateral-movement',
+  'collection',
+  'command-and-control',
+  'exfiltration',
+  'impact',
+];
+
+const generateMockAlerts = (): Alert[] => {
+  const alerts: Alert[] = [];
+  const now = new Date();
+
+  const mockTechniques: MitreTechnique[] = [
+    { id: 'T1059', name: 'Command and Scripting Interpreter', tactic: 'execution', tacticId: 'TA0002', url: 'https://attack.mitre.org/techniques/T1059/' },
+    { id: 'T1059.001', name: 'PowerShell', tactic: 'execution', tacticId: 'TA0002', url: 'https://attack.mitre.org/techniques/T1059/001/' },
+    { id: 'T1059.004', name: 'Unix Shell', tactic: 'execution', tacticId: 'TA0002', url: 'https://attack.mitre.org/techniques/T1059/004/' },
+    { id: 'T1021', name: 'Remote Services', tactic: 'lateral-movement', tacticId: 'TA0008', url: 'https://attack.mitre.org/techniques/T1021/' },
+    { id: 'T1021.004', name: 'Pass the Hash', tactic: 'lateral-movement', tacticId: 'TA0008', url: 'https://attack.mitre.org/techniques/T1021/004/' },
+    { id: 'T1557', name: 'Adversary-in-the-Middle', tactic: 'credential-access', tacticId: 'TA0006', url: 'https://attack.mitre.org/techniques/T1557/' },
+    { id: 'T1040', name: 'Network Sniffing', tactic: 'credential-access', tacticId: 'TA0006', url: 'https://attack.mitre.org/techniques/T1040/' },
+    { id: 'T1498', name: 'Network Denial of Service', tactic: 'impact', tacticId: 'TA0040', url: 'https://attack.mitre.org/techniques/T1498/' },
+    { id: 'T1071', name: 'Application Layer Protocol', tactic: 'command-and-control', tacticId: 'TA0011', url: 'https://attack.mitre.org/techniques/T1071/' },
+    { id: 'T1071.001', name: 'Web Protocols', tactic: 'command-and-control', tacticId: 'TA0011', url: 'https://attack.mitre.org/techniques/T1071/001/' },
+    { id: 'T1005', name: 'Data from Local System', tactic: 'collection', tacticId: 'TA0009', url: 'https://attack.mitre.org/techniques/T1005/' },
+    { id: 'T1041', name: 'Exfiltration Over Command and Control Channel', tactic: 'exfiltration', tacticId: 'TA0010', url: 'https://attack.mitre.org/techniques/T1041/' },
+  ];
+
+  const mockRules = [
+    { id: 'rule-001', name: 'Suspicious PowerShell Execution' },
+    { id: 'rule-002', name: 'Pass-the-Hash Attempt' },
+    { id: 'rule-003', name: 'ARP Spoofing Detected' },
+    { id: 'rule-004', name: 'WiFi Evil Twin Attack' },
+    { { id: 'rule-005', name: 'Beacon Flood Detected' },
+    { id: 'rule-006', name: 'C2 Beaconing Detected' },
+    { id: 'rule-007', name: 'Data Exfiltration Attempt' },
+    { id: 'rule-008', name: 'Kerberos Delegation Abuse' },
+    { id: 'rule-009', name: 'SMB Admin Share Access' },
+    { id: 'rule-010', name: 'DNS Tunneling Detected' },
+  ];
+
+  for (let i = 0; i < 50; i++) {
+    const rule = mockRules[Math.floor(Math.random() * mockRules.length)];
+    const techniqueCount = Math.floor(Math.random() * 3) + 1;
+    const techniques = mockTechniques.sort(() => 0.5 - Math.random()).slice(0, techniqueCount);
+    const firstSeen = new Date(now.getTime() - Math.random() * 7 * 24 * 60 * 60 * 1000);
+    const lastSeen = new Date(firstSeen.getTime() + Math.random() * 24 * 60 * 60 * 1000);
+
+    const severities: AlertSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
+    const statuses: AlertStatus[] = ['new', 'acknowledged', 'investigating', 'resolved', 'false_positive', 'suppressed'];
+
+    alerts.push({
+      id: `alert-${i + 1}`,
+      ruleId: rule.id,
+      ruleName: rule.name,
+      severity: severities[Math.floor(Math.random() * severities.length)],
+      status: statuses[Math.floor(Math.random() * statuses.length)],
+      title: `${rule.name} - ${techniques[0].name}`,
+      description: `Detection triggered by ${rule.name} rule. ${techniques.map(t => t.name).join(', ')} observed.`,
+      source: `sensor-${Math.floor(Math.random() * 5) + 1}`,
+      sourceIp: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`,
+      destIp: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`,
+      sourcePort: Math.floor(Math.random() * 65535),
+      destPort: [22, 80, 443, 3389, 445, 135, 139, 53, 5985][Math.floor(Math.random() * 9)],
+      protocol: ['TCP', 'UDP', 'ICMP'][Math.floor(Math.random() * 3)],
+      mitreTechniques: techniques,
+      evidence: [
+        {
+          type: 'flow',
+          description: 'Network flow matching detection criteria',
+          data: { bytes: Math.floor(Math.random() * 100000), packets: Math.floor(Math.random() * 1000) },
+          timestamp: lastSeen.toISOString(),
+          source: 'engine',
+        },
+        {
+          type: 'packet',
+          description: 'Packet capture snippet',
+          data: { pcapId: `pcap-${Math.random().toString(36).substr(2, 9)}` },
+          timestamp: lastSeen.toISOString(),
+          source: 'capture',
+        },
+      ],
+      firstSeen: firstSeen.toISOString(),
+      lastSeen: lastSeen.toISOString(),
+      count: Math.floor(Math.random() * 100) + 1,
+      assignee: Math.random() > 0.5 ? `analyst-${Math.floor(Math.random() * 3) + 1}` : undefined,
+      tags: ['network', 'lateral-movement', 'credential-access'].slice(0, Math.floor(Math.random() * 3) + 1),
+      metadata: { sensorId: `sensor-${Math.floor(Math.random() * 5) + 1}`, confidence: Math.random() },
+    });
+  }
+
+  return alerts.sort((a, b) => new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime());
+};
+
+const generateMockStatistics = (alerts: Alert[]): AlertStatistics => {
+  const bySeverity: Record<AlertSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  const byStatus: Record<AlertStatus, number> = { new: 0, acknowledged: 0, investigating: 0, resolved: 0, false_positive: 0, suppressed: 0 };
+  const byTactic: Record<string, number> = {};
+  const ruleCounts: Record<string, { name: string; count: number }> = {};
+  const sourceCounts: Record<string, number> = {};
+
+  alerts.forEach(alert => {
+    bySeverity[alert.severity]++;
+    byStatus[alert.status]++;
+    alert.mitreTechniques.forEach(t => {
+      byTactic[t.tactic] = (byTactic[t.tactic] || 0) + 1;
+    });
+    ruleCounts[alert.ruleId] = ruleCounts[alert.ruleId] || { name: alert.ruleName, count: 0 };
+    ruleCounts[alert.ruleId].count++;
+    if (alert.sourceIp) {
+      sourceCounts[alert.sourceIp] = (sourceCounts[alert.sourceIp] || 0) + 1;
+    }
+  });
+
+  const trend: { date: string; count: number }[] = [];
+  for (let i = 6; i >= 0; i--) {
+    const date = new Date();
+    date.setDate(date.getDate() - i);
+    date.setHours(0, 0, 0, 0);
+    const count = alerts.filter(a => new Date(a.lastSeen) >= date && new Date(a.lastSeen) < new Date(date.getTime() + 24 * 60 * 60 * 1000)).length;
+    trend.push({ date: date.toISOString().split('T')[0], count });
+  }
+
+  return {
+    total: alerts.length,
+    bySeverity,
+    byStatus,
+    byTactic,
+    trend,
+    topRules: Object.entries(ruleCounts).map(([id, data]) => ({ ruleId: id, ruleName: data.name, count: data.count })).sort((a, b) => b.count - a.count).slice(0, 10),
+    topSources: Object.entries(sourceCounts).map(([ip, count]) => ({ ip, count })).sort((a, b) => b.count - a.count).slice(0, 10),
+  };
+};
+
+const generateMockHeatmap = (alerts: Alert[]): AlertHeatmapData[] => {
+  const tacticTechniques: Record<string, Record<string, { technique: MitreTechnique; alerts: Alert[] }>> = {};
+
+  alerts.forEach(alert => {
+    alert.mitreTechniques.forEach(tech => {
+      if (!tacticTechniques[tech.tactic]) tacticTechniques[tech.tactic] = {};
+      if (!tacticTechniques[tech.tactic][tech.id]) {
+        tacticTechniques[tech.tactic][tech.id] = { technique: tech, alerts: [] };
+      }
+      tacticTechniques[tech.tactic][tech.id].alerts.push(alert);
+    });
+  });
+
+  const heatmap: AlertHeatmapData[] = [];
+  Object.entries(tacticTechniques).forEach(([tactic, techniques]) => {
+    Object.entries(techniques).forEach(([techniqueId, data]) => {
+      const maxSeverity = data.alerts.reduce((max, a) => {
+        const severityOrder: Record<AlertSeverity, number> = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
+        return severityOrder[a.severity] > severityOrder[max] ? a.severity : max;
+      }, 'info' as AlertSeverity);
+
+      heatmap.push({
+        tactic,
+        technique: data.technique.name,
+        techniqueId,
+        count: data.alerts.length,
+        maxSeverity,
+        alerts: data.alerts.map(a => a.id),
+      });
+    });
+  });
+
+  return heatmap.sort((a, b) => b.count - a.count);
+};
+
+export const useAlertsStore = create<AlertsState>((set, get) => {
+  const mockAlerts = generateMockAlerts();
+  const mockStatistics = generateMockStatistics(mockAlerts);
+  const mockHeatmap = generateMockHeatmap(mockAlerts);
+
+  return {
+    alerts: mockAlerts,
+    filteredAlerts: mockAlerts,
+    selectedAlert: null,
+    timeline: [],
+    heatmapData: mockHeatmap,
+    explainability: null,
+    statistics: mockStatistics,
+    filters: defaultFilters,
+    isLoading: false,
+    error: null,
+    sortField: 'lastSeen',
+    sortDirection: 'desc',
+    currentPage: 1,
+    pageSize: 50,
+    totalPages: Math.ceil(mockAlerts.length / 50),
+
+    setAlerts: (alerts) => set({ alerts, filteredAlerts: alerts }),
+    addAlert: (alert) => set((state) => ({ alerts: [alert, ...state.alerts] })),
+    updateAlert: (id, data) => set((state) => ({
+      alerts: state.alerts.map((a) => a.id === id ? { ...a, ...data } : a),
+      selectedAlert: state.selectedAlert?.id === id ? { ...state.selectedAlert, ...data } : state.selectedAlert,
+    })),
+    removeAlert: (id) => set((state) => ({
+      alerts: state.alerts.filter((a) => a.id !== id),
+    })),
+
+    setSelectedAlert: async (alert) => {
+      set({ selectedAlert: alert });
+      if (alert) {
+        await Promise.all([
+          get().fetchTimeline(alert.id),
+          get().fetchExplainability(alert.id),
+        ]);
+      }
+    },
+
+    setFilters: (filters) => set((state) => ({ filters: { ...state.filters, ...filters } })),
+    resetFilters: () => set({ filters: defaultFilters }),
+
+    applyFilters: () => {
+      const { alerts, filters, sortField, sortDirection } = get();
+      let filtered = [...alerts];
+
+      if (filters.searchQuery) {
+        const query = filters.searchQuery.toLowerCase();
+        filtered = filtered.filter(a =>
+          a.title.toLowerCase().includes(query) ||
+          a.description.toLowerCase().includes(query) ||
+          a.sourceIp?.toLowerCase().includes(query) ||
+          a.destIp?.toLowerCase().includes(query) ||
+          a.ruleName.toLowerCase().includes(query)
+        );
+      }
+
+      if (filters.severity.length > 0) {
+        filtered = filtered.filter(a => filters.severity.includes(a.severity));
+      }
+
+      if (filters.status.length > 0) {
+        filtered = filtered.filter(a => filters.status.includes(a.status));
+      }
+
+      if (filters.mitreTechniques.length > 0) {
+        filtered = filtered.filter(a => a.mitreTechniques.some(t => filters.mitreTechniques.includes(t.id)));
+      }
+
+      if (filters.sourceIps.length > 0) {
+        filtered = filtered.filter(a => a.sourceIp && filters.sourceIps.includes(a.sourceIp));
+      }
+
+      if (filters.destIps.length > 0) {
+        filtered = filtered.filter(a => a.destIp && filters.destIps.includes(a.destIp));
+      }
+
+      if (filters.timeRange.start) {
+        filtered = filtered.filter(a => new Date(a.lastSeen) >= filters.timeRange.start!);
+      }
+
+      if (filters.timeRange.end) {
+        filtered = filtered.filter(a => new Date(a.lastSeen) <= filters.timeRange.end!);
+      }
+
+      if (filters.assignee.length > 0) {
+        filtered = filtered.filter(a => a.assignee && filters.assignee.includes(a.assignee));
+      }
+
+      if (filters.tags.length > 0) {
+        filtered = filtered.filter(a => a.tags.some(t => filters.tags.includes(t)));
+      }
+
+      if (filters.ruleIds.length > 0) {
+        filtered = filtered.filter(a => filters.ruleIds.includes(a.ruleId));
+      }
+
+      // Sort
+      filtered.sort((a, b) => {
+        const aVal = (a as any)[sortField];
+        const bVal = (b as any)[sortField];
+        if (aVal < bVal) return sortDirection === 'asc' ? -1 : 1;
+        if (aVal > bVal) return sortDirection === 'asc' ? 1 : -1;
+        return 0;
+      });
+
+      const totalPages = Math.ceil(filtered.length / get().pageSize);
+      set({ filteredAlerts: filtered, totalPages, currentPage: 1 });
+    },
+
+    setSort: (field, direction) => set((state) => ({
+      sortField: field,
+      sortDirection: direction || (state.sortField === field && state.sortDirection === 'asc' ? 'desc' : 'asc'),
+    })),
+
+    setPage: (page) => set({ currentPage: page }),
+    setPageSize: (size) => set({ pageSize: size, currentPage: 1 }),
+
+    fetchAlerts: async (params) => {
+      set({ isLoading: true, error: null });
+      try {
+        // In real implementation: fetch from API
+        // const response = await fetch('/api/v1/alerts', { ... });
+        // const data = await response.json();
+        // set({ alerts: data, filteredAlerts: data });
+        get().applyFilters();
+        set({ isLoading: false });
+      } catch (err) {
+        set({ error: 'Failed to fetch alerts', isLoading: false });
+      }
+    },
+
+    fetchTimeline: async (alertId) => {
+      const mockTimeline: AlertTimelineEvent[] = [
+        { id: 'tl-1', alertId, type: 'created', timestamp: new Date(Date.now() - 3600000).toISOString(), user: 'system', details: { severity: 'high' } },
+        { id: 'tl-2', alertId, type: 'acknowledged', timestamp: new Date(Date.now() - 1800000).toISOString(), user: 'analyst-1', details: {} },
+        { id: 'tl-3', alertId, type: 'status_changed', timestamp: new Date(Date.now() - 600000).toISOString(), user: 'analyst-1', details: { from: 'new', to: 'investigating' } },
+        { id: 'tl-4', alertId, type: 'commented', timestamp: new Date(Date.now() - 300000).toISOString(), user: 'analyst-1', details: { comment: 'Investigating potential lateral movement' } },
+      ];
+      set({ timeline: mockTimeline });
+    },
+
+    fetchHeatmap: async (filters) => {
+      const { alerts } = get();
+      const heatmap = generateMockHeatmap(alerts);
+      set({ heatmapData: heatmap });
+    },
+
+    fetchExplainability: async (alertId) => {
+      const { alerts } = get();
+      const alert = alerts.find(a => a.id === alertId);
+      if (!alert) return;
+
+      const explainability: AlertExplainability = {
+        alertId,
+        ruleMatched: {
+          id: alert.ruleId,
+          name: alert.ruleName,
+          description: `This rule detects ${alert.ruleName.toLowerCase()} by analyzing network traffic patterns and matching against known attack signatures.`,
+          condition: `network.protocol == "${alert.protocol}" AND flow.bytes > 1000 AND mitre.technique in ["${alert.mitreTechniques.map(t => t.id).join('", "')}"]`,
+        },
+        evidence: alert.evidence,
+        mitreMapping: alert.mitreTechniques,
+        suggestedActions: [
+          { type: 'investigate', label: 'Investigate Source Host', description: 'Perform deep analysis on the source host for signs of compromise', priority: 1, automated: false, requiresApproval: false },
+          { type: 'block', label: 'Block Source IP', description: 'Add source IP to blocklist at network perimeter', priority: 2, automated: true, requiresApproval: true },
+          { type: 'enrich', label: 'Enrich with Threat Intel', description: 'Query threat intelligence feeds for additional context on indicators', priority: 3, automated: true, requiresApproval: false },
+          { type: 'create_rule', label: 'Create Suppression Rule', description: 'Create a rule to suppress similar benign alerts', priority: 4, automated: false, requiresApproval: true },
+        ],
+        confidence: alert.metadata.confidence || 0.85,
+        falsePositiveIndicators: [
+          'Legitimate administrative activity',
+          'Scheduled vulnerability scan',
+          'Known benign application behavior',
+        ],
+      };
+      set({ explainability });
+    },
+
+    fetchStatistics: async () => {
+      const { alerts } = get();
+      set({ statistics: generateMockStatistics(alerts) });
+    },
+
+    acknowledgeAlert: async (id, user) => {
+      get().updateAlert(id, { status: 'acknowledged' });
+      // Add timeline event
+    },
+
+    updateAlertStatus: async (id, status, user) => {
+      get().updateAlert(id, { status });
+      // Add timeline event
+    },
+
+    assignAlert: async (id, assignee) => {
+      get().updateAlert(id, { assignee });
+      // Add timeline event
+    },
+
+    suppressAlert: async (id, reason) => {
+      get().updateAlert(id, { status: 'suppressed', tags: [...(get().alerts.find(a => a.id === id)?.tags || []), 'suppressed'] });
+      // Add timeline event
+    },
+
+    exportAlerts: async (options) => {
+      // In real implementation: generate export
+      return new Blob(['export'], { type: 'text/csv' });
+    },
+
+    setLoading: (loading) => set({ isLoading: loading }),
+    setError: (error) => set({ error }),
+  };
+});

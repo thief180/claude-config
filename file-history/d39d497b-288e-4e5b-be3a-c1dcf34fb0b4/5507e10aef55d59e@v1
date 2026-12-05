@@ -1,0 +1,453 @@
+﻿//! Red Team Simulation and Adversary Emulation
+//!
+//! This module provides red team capabilities for validating detection efficacy:
+//! - MITRE ATT&CK technique simulation
+//! - Adversary emulation plans (APT groups, ransomware, etc.)
+//! - Attack chain orchestration
+//! - Detection coverage mapping
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::{ValidationTest, TestResult, TestStatus, ValidationConfig, ValidationRunner, ValidationType, TestSeverity, TestArtifact, ArtifactType};
+
+/// MITRE ATT&CK technique
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MitreTechnique {
+    pub technique_id: String, // e.g., "T1059.001"
+    pub name: String,
+    pub tactic: MitreTactic,
+    pub description: String,
+    pub platforms: Vec<String>,
+    pub permissions_required: Vec<String>,
+    pub data_sources: Vec<String>,
+    pub detection_notes: String,
+}
+
+/// MITRE ATT&CK tactics
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MitreTactic {
+    Reconnaissance,
+    ResourceDevelopment,
+    InitialAccess,
+    Execution,
+    Persistence,
+    PrivilegeEscalation,
+    DefenseEvasion,
+    CredentialAccess,
+    Discovery,
+    LateralMovement,
+    Collection,
+    CommandAndControl,
+    Exfiltration,
+    Impact,
+}
+
+/// Adversary emulation plan
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmulationPlan {
+    pub plan_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub adversary_type: AdversaryType,
+    pub techniques: Vec<MitreTechnique>,
+    pub steps: Vec<EmulationStep>,
+    pub metadata: HashMap<String, serde_json::Value>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Adversary types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdversaryType {
+    APT29, APT28, APT41, Lazarus, FIN7, Carbanak,
+    RansomwareGeneric, Conti, LockBit, BlackCat,
+    InsiderThreat, ScriptKiddie, Custom(String),
+}
+
+/// Emulation step
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmulationStep {
+    pub step_id: String,
+    pub technique_id: String,
+    pub name: String,
+    pub description: String,
+    pub executor: StepExecutor,
+    pub args: HashMap<String, serde_json::Value>,
+    pub expected_detections: Vec<String>, // rule IDs that should fire
+    pub cleanup: Option<String>,
+    pub timeout: Duration,
+    pub continue_on_failure: bool,
+}
+
+/// Step executor types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepExecutor {
+    AtomicRedTeam, // Invoke-AtomicRedTeam
+    CustomScript,  // Custom PowerShell/Bash/Python
+    Caldera,       // MITRE Caldera
+    Metasploit,    // Metasploit module
+    Covenant,      // Covenant C2
+    Sliver,        // Sliver C2
+    Manual,        // Manual execution
+}
+
+/// Red team test
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedTeamTest {
+    pub test: ValidationTest,
+    pub emulation_plan: EmulationPlan,
+    pub target_scope: TargetScope,
+    pub safety_controls: SafetyControls,
+}
+
+/// Target scope for red team tests
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetScope {
+    pub included_hosts: Vec<String>,
+    pub excluded_hosts: Vec<String>,
+    pub included_networks: Vec<String>,
+    pub excluded_networks: Vec<String>,
+    pub max_blast_radius: BlastRadius,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlastRadius {
+    SingleHost,
+    NetworkSegment,
+    Domain,
+    Forest,
+    CloudTenant,
+    FullEnvironment,
+}
+
+/// Safety controls for red team tests
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafetyControls {
+    pub require_approval: bool,
+    pub approvers: Vec<String>,
+    pub kill_switch: bool,
+    pub max_duration: Duration,
+    pub snapshot_before: bool,
+    pub rollback_on_failure: bool,
+    pub notify_blue_team: bool,
+    pub allowed_hours: Option<(u8, u8)>, // (start_hour, end_hour) UTC
+}
+
+/// Red team runner
+pub struct RedTeamRunner {
+    plans: DashMap<Uuid, EmulationPlan>,
+    active_executions: DashMap<Uuid, EmulationExecution>,
+    executors: DashMap<StepExecutor, Box<dyn StepExecutorTrait>>,
+    safety_controller: SafetyController,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmulationExecution {
+    pub execution_id: Uuid,
+    pub plan_id: Uuid,
+    pub status: ExecutionStatus,
+    pub current_step: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub step_results: HashMap<String, StepResult>,
+    pub detections_triggered: Vec<DetectionEvent>,
+    pub artifacts: Vec<TestArtifact>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExecutionStatus {
+    Pending, Running, Paused, Completed, Failed, Cancelled, RolledBack,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepResult {
+    pub step_id: String,
+    pub success: bool,
+    pub output: Option<String>,
+    pub error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: DateTime<Utc>,
+    pub detections: Vec<DetectionEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectionEvent {
+    pub detection_id: Uuid,
+    pub rule_id: String,
+    pub technique_id: String,
+    pub timestamp: DateTime<Utc>,
+    pub severity: String,
+    pub matched: bool,
+    pub details: serde_json::Value,
+}
+
+/// Step executor trait
+#[async_trait]
+pub trait StepExecutorTrait: Send + Sync {
+    fn executor_type(&self) -> StepExecutor;
+    async fn execute(&self, step: &EmulationStep, context: &ExecutionContext) -> Result<StepResult>;
+    async fn validate(&self, step: &EmulationStep) -> Result<()>;
+    async fn cleanup(&self, step: &EmulationStep, context: &ExecutionContext) -> Result<()>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionContext {
+    pub execution_id: Uuid,
+    pub plan_id: Uuid,
+    pub target_scope: TargetScope,
+    pub variables: HashMap<String, serde_json::Value>,
+    pub safety_controls: SafetyControls,
+}
+
+/// Safety controller
+pub struct SafetyController {
+    kill_switch: Arc<parking_lot::Mutex<bool>>,
+    approvals: DashMap<String, ApprovalState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalState {
+    pub request_id: String,
+    pub approved: bool,
+    pub approver: Option<String>,
+    pub timestamp: DateTime<Utc>,
+}
+
+impl SafetyController {
+    pub fn new() -> Self {
+        Self { kill_switch: Arc::new(parking_lot::Mutex::new(false)), approvals: DashMap::new() }
+    }
+
+    pub fn check_kill_switch(&self) -> bool { *self.kill_switch.lock() }
+
+    pub fn activate_kill_switch(&self) { *self.kill_switch.lock() = true; }
+
+    pub fn request_approval(&self, request_id: String) { self.approvals.insert(request_id, ApprovalState { request_id, approved: false, approver: None, timestamp: Utc::now() }); }
+
+    pub fn grant_approval(&self, request_id: &str, approver: String) -> bool {
+        if let Some(mut approval) = self.approvals.get_mut(request_id) { approval.approved = true; approval.approver = Some(approver); approval.timestamp = Utc::now(); true } else { false }
+    }
+
+    pub fn check_approval(&self, request_id: &str) -> bool {
+        self.approvals.get(request_id).map(|a| a.approved).unwrap_or(false)
+    }
+}
+
+/// Atomic Red Team executor
+pub struct AtomicRedTeamExecutor;
+#[async_trait] impl StepExecutorTrait for AtomicRedTeamExecutor {
+    fn executor_type(&self) -> StepExecutor { StepExecutor::AtomicRedTeam }
+    async fn execute(&self, step: &EmulationStep, _context: &ExecutionContext) -> Result<StepResult> {
+        // Would invoke Invoke-AtomicRedTeam in reality
+        Ok(StepResult { step_id: step.step_id.clone(), success: true, output: Some("Atomic test executed".to_string()), error: None, started_at: Utc::now(), completed_at: Utc::now(), detections: Vec::new() })
+    }
+    async fn validate(&self, _step: &EmulationStep) -> Result<()> { Ok(()) }
+    async fn cleanup(&self, _step: &EmulationStep, _context: &ExecutionContext) -> Result<()> { Ok(()) }
+}
+
+/// Custom script executor
+pub struct CustomScriptExecutor;
+#[async_trait] impl StepExecutorTrait for CustomScriptExecutor {
+    fn executor_type(&self) -> StepExecutor { StepExecutor::CustomScript }
+    async fn execute(&self, step: &EmulationStep, _context: &ExecutionContext) -> Result<StepResult> {
+        Ok(StepResult { step_id: step.step_id.clone(), success: true, output: Some("Custom script executed".to_string()), error: None, started_at: Utc::now(), completed_at: Utc::now(), detections: Vec::new() })
+    }
+    async fn validate(&self, _step: &EmulationStep) -> Result<()> { Ok(()) }
+    async fn cleanup(&self, _step: &EmulationStep, _context: &ExecutionContext) -> Result<()> { Ok(()) }
+}
+
+/// Caldera executor
+pub struct CalderaExecutor;
+#[async_trait] impl StepExecutorTrait for CalderaExecutor {
+    fn executor_type(&self) -> StepExecutor { StepExecutor::Caldera }
+    async fn execute(&self, step: &EmulationStep, _context: &ExecutionContext) -> Result<StepResult> {
+        Ok(StepResult { step_id: step.step_id.clone(), success: true, output: Some("Caldera ability executed".to_string()), error: None, started_at: Utc::now(), completed_at: Utc::now(), detections: Vec::new() })
+    }
+    async fn validate(&self, _step: &EmulationStep) -> Result<()> { Ok(()) }
+    async fn cleanup(&self, _step: &EmulationStep, _context: &ExecutionContext) -> Result<()> { Ok(()) }
+}
+
+impl RedTeamRunner {
+    pub fn new() -> Self {
+        let mut executors: DashMap<StepExecutor, Box<dyn StepExecutorTrait>> = DashMap::new();
+        executors.insert(StepExecutor::AtomicRedTeam, Box::new(AtomicRedTeamExecutor));
+        executors.insert(StepExecutor::CustomScript, Box::new(CustomScriptExecutor));
+        executors.insert(StepExecutor::Caldera, Box::new(CalderaExecutor));
+
+        Self { plans: DashMap::new(), active_executions: DashMap::new(), executors, safety_controller: SafetyController::new() }
+    }
+
+    pub fn add_plan(&self, plan: EmulationPlan) { self.plans.insert(plan.plan_id, plan); }
+
+    pub fn get_plan(&self, plan_id: &Uuid) -> Option<EmulationPlan> { self.plans.get(plan_id).map(|p| p.clone()) }
+
+    pub async fn execute_plan(&self, plan_id: &Uuid, target_scope: TargetScope, safety_controls: SafetyControls) -> Result<EmulationExecution> {
+        let plan = self.get_plan(plan_id).ok_or_else(|| anyhow::anyhow!("Plan not found"))?;
+
+        if safety_controls.require_approval {
+            let request_id = Uuid::new_v4().to_string();
+            self.safety_controller.request_approval(request_id.clone());
+            // In reality, would wait for approval
+        }
+
+        let execution_id = Uuid::new_v4();
+        let execution = EmulationExecution {
+            execution_id, plan_id: *plan_id, status: ExecutionStatus::Running,
+            current_step: None, started_at: Utc::now(), completed_at: None,
+            step_results: HashMap::new(), detections_triggered: Vec::new(), artifacts: Vec::new(),
+        };
+
+        self.active_executions.insert(execution_id, execution.clone());
+
+        let context = ExecutionContext {
+            execution_id, plan_id: *plan_id, target_scope, variables: HashMap::new(), safety_controls,
+        };
+
+        for step in &plan.steps {
+            if self.safety_controller.check_kill_switch() {
+                break;
+            }
+
+            if let Some(mut exec) = self.active_executions.get_mut(&execution_id) {
+                exec.current_step = Some(step.step_id.clone());
+            }
+
+            let executor = self.executors.get(&step.executor);
+            if executor.is_none() { continue; }
+
+            let result = executor.unwrap().execute(step, &context).await?;
+
+            if let Some(mut exec) = self.active_executions.get_mut(&execution_id) {
+                exec.step_results.insert(step.step_id.clone(), result.clone());
+            }
+
+            if !result.success && !step.continue_on_failure {
+                break;
+            }
+        }
+
+        if let Some(mut exec) = self.active_executions.get_mut(&execution_id) {
+            exec.status = ExecutionStatus::Completed;
+            exec.completed_at = Some(Utc::now());
+        }
+
+        Ok(self.active_executions.get(&execution_id).unwrap().clone())
+    }
+
+    pub fn activate_kill_switch(&self) { self.safety_controller.activate_kill_switch(); }
+
+    pub fn grant_approval(&self, request_id: &str, approver: String) -> bool { self.safety_controller.grant_approval(request_id, approver) }
+}
+
+#[async_trait]
+impl ValidationRunner for RedTeamRunner {
+    fn validation_type(&self) -> ValidationType { ValidationType::RedTeam }
+
+    async fn run_test(&self, test: &ValidationTest, config: &ValidationConfig) -> Result<TestResult> {
+        // Extract red team test details from test metadata
+        let plan_id = test.metadata.get("plan_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+        if plan_id.is_none() { return Err(anyhow::anyhow!("No emulation plan specified")); }
+
+        let target_scope = serde_json::from_value(test.metadata.get("target_scope").cloned().unwrap_or_default())?;
+        let safety_controls = serde_json::from_value(test.metadata.get("safety_controls").cloned().unwrap_or_default())?;
+
+        let execution = self.execute_plan(&plan_id.unwrap(), target_scope, safety_controls).await?;
+
+        // Calculate detection coverage
+        let total_expected: usize = test.metadata.get("expected_detections").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let detected = execution.detections_triggered.iter().filter(|d| d.matched).count();
+        let coverage = if total_expected > 0 { detected as f64 / total_expected as f64 } else { 1.0 };
+
+        Ok(TestResult {
+            test_id: test.test_id, execution_id: execution.execution_id, status: if execution.status == ExecutionStatus::Completed { TestStatus::Passed } else { TestStatus::Failed },
+            started_at: execution.started_at, completed_at: execution.completed_at, duration: execution.completed_at.map(|c| c.signed_duration_since(execution.started_at).to_std().ok()).flatten(),
+            score: Some(coverage), details: serde_json::to_value(&execution)?, errors: Vec::new(), warnings: Vec::new(), artifacts: execution.artifacts,
+        })
+    }
+
+    async fn validate_setup(&self) -> Result<()> { Ok(()) }
+    async fn cleanup(&self) -> Result<()> { Ok(()) }
+}
+
+/// Coverage analyzer for MITRE ATT&CK
+pub struct CoverageAnalyzer {
+    detection_rules: DashMap<String, DetectionRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectionRule {
+    pub rule_id: String,
+    pub name: String,
+    pub mitre_techniques: Vec<String>,
+    pub severity: String,
+    pub enabled: bool,
+}
+
+impl CoverageAnalyzer {
+    pub fn new() -> Self { Self { detection_rules: DashMap::new() } }
+
+    pub fn add_rule(&self, rule: DetectionRule) { self.detection_rules.insert(rule.rule_id.clone(), rule); }
+
+    pub fn analyze_coverage(&self, techniques: &[MitreTechnique]) -> CoverageReport {
+        let mut covered = Vec::new();
+        let mut uncovered = Vec::new();
+
+        for tech in techniques {
+            let has_detection = self.detection_rules.iter().any(|r| r.mitre_techniques.contains(&tech.technique_id));
+            if has_detection { covered.push(tech.technique_id.clone()); } else { uncovered.push(tech.technique_id.clone()); }
+        }
+
+        CoverageReport {
+            total_techniques: techniques.len(),
+            covered_count: covered.len(),
+            uncovered_count: uncovered.len(),
+            coverage_percentage: if techniques.is_empty() { 100.0 } else { covered.len() as f64 / techniques.len() as f64 * 100.0 },
+            covered_techniques: covered, uncovered_techniques: uncovered,
+            by_tactic: Self::group_by_tactic(techniques, &covered, &uncovered),
+        }
+    }
+
+    fn group_by_tactic(techniques: &[MitreTechnique], covered: &[String], uncovered: &[String]) -> HashMap<MitreTactic, TacticCoverage> {
+        let mut result = HashMap::new();
+        for tech in techniques {
+            let is_covered = covered.contains(&tech.technique_id);
+            let entry = result.entry(tech.tactic).or_insert_with(|| TacticCoverage { tactic: tech.tactic, total: 0, covered: 0, uncovered: 0, techniques: Vec::new() });
+            entry.total += 1;
+            if is_covered { entry.covered += 1; } else { entry.uncovered += 1; }
+            entry.techniques.push((tech.technique_id.clone(), is_covered));
+        }
+        result
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoverageReport {
+    pub total_techniques: usize,
+    pub covered_count: usize,
+    pub uncovered_count: usize,
+    pub coverage_percentage: f64,
+    pub covered_techniques: Vec<String>,
+    pub uncovered_techniques: Vec<String>,
+    pub by_tactic: HashMap<MitreTactic, TacticCoverage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TacticCoverage {
+    pub tactic: MitreTactic,
+    pub total: usize,
+    pub covered: usize,
+    pub uncovered: usize,
+    pub techniques: Vec<(String, bool)>, // (technique_id, covered)
+}
+
+#[cfg(test)] mod tests { use super::*; #[test] fn test_redteam_runner_creation() { let runner = RedTeamRunner::new(); assert_eq!(runner.executors.len(), 3); } }

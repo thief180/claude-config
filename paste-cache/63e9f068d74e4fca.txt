@@ -1,0 +1,20 @@
+─$ nmap -i wlan0 --script http-vuln*,rtsp* -p 80,554,8000 192.168.1.232
+Failed to open input file wlan0 for reading: No such file or directory (2)
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ nmap --script http-vuln*,rtsp* -p 80,554,8000 192.168.1.232 
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 06:30 -0300
+Note: Host seems down. If it is really up, but blocking our ping probes, try -Pn
+Nmap done: 1 IP address (0 hosts up) scanned in 1.63 seconds
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ nmap --script http-slowloris,vuln -p 7000,8001,8002,8080,9080 192.168.1.172
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 06:31 -0300
+Note: Host seems down. If it is really up, but blocking our ping probes, try -Pn
+Nmap done: 1 IP address (0 hosts up) scanned in 11.76 seconds
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ nmap -sV --script vuln -p 5555,8008,8009,8443,9000 192.168.1.189
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 06:31 -0300
+Note: Host seems down. If it is really up, but blocking our ping probes, try -Pn
+Nmap done: 1 IP address (0 hosts up) scanned in 11.78 seconds

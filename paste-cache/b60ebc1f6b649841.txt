@@ -1,0 +1,42 @@
+┌──(thief180㉿kali)-[~]
+└─$ curl -fsSL "https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.sh" | sh
+curl: (28) Operation timed out after 10027 milliseconds with 101328 bytes received
+error: Could not resolve the latest completed FCC release.
+                                                                                                                                                                                                                                           
+┌──(thief180㉿kali)-[~]
+└─$ curl -fsSL "https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.sh" | sh
+curl: (28) Operation timed out after 10001 milliseconds with 117712 bytes received
+error: Could not resolve the latest completed FCC release.
+                                                                                                                                                                                                                                           
+┌──(thief180㉿kali)-[~]
+└─$ curl -4 --max-time 60 --retry 3 --retry-delay 5 -fsSL "https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.sh" | sh
+curl: (28) Operation timed out after 10002 milliseconds with 134087 bytes received
+error: Could not resolve the latest completed FCC release.
+                                                                                                                                                                                                                                           
+┌──(thief180㉿kali)-[~]
+└─$ curl -4 --max-time 60 -fsSL "https://ghproxy.com/https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.sh" | sh
+sh: 2: Syntax error: newline unexpected
+                                                                                                                                                                                                                                           
+┌──(thief180㉿kali)-[~]
+└─$ wget -4 --timeout=60 "https://ghproxy.com/https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.sh" -O /tmp/fcc.sh && bash /tmp/fcc.sh
+--2026-12-04 12:25:38--  https://ghproxy.com/https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.sh
+Resolviendo ghproxy.com (ghproxy.com)... 107.175.190.201
+Conectando con ghproxy.com (ghproxy.com)[107.175.190.201]:443... conectado.
+Petición HTTP enviada, esperando respuesta... 301 Moved Permanently
+Localización: https://ghfast.top [siguiendo]
+--2026-12-04 12:25:40--  https://ghfast.top/
+Resolviendo ghfast.top (ghfast.top)... 107.175.190.201
+Conectando con ghfast.top (ghfast.top)[107.175.190.201]:443... conectado.
+Petición HTTP enviada, esperando respuesta... 200 OK
+Longitud: 2164 (2,1K) [text/html]
+Grabando a: «/tmp/fcc.sh»
+
+/tmp/fcc.sh                                                100%[=======================================================================================================================================>]   2,11K  --.-KB/s    en 0s      
+
+2026-12-04 12:25:42 (52,4 MB/s) - «/tmp/fcc.sh» guardado [2164/2164]
+
+/tmp/fcc.sh: línea 1: error de sintaxis cerca del elemento inesperado `newline'
+/tmp/fcc.sh: línea 1: `<!DOCTYPE html>'
+                                                                                                                                                                                                                                           
+┌──(thief180㉿kali)-[~]
+└─$ 

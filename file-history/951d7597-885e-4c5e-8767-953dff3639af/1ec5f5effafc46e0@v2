@@ -1,0 +1,356 @@
+export interface ComplianceFramework {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  controls: ComplianceControl[];
+}
+
+export interface ComplianceControl {
+  id: string;
+  frameworkId: string;
+  domain: string;
+  title: string;
+  description: string;
+  evidenceRequired: EvidenceRequirement[];
+  implementationStatus: 'not_started' | 'in_progress' | 'implemented' | 'verified' | 'non_applicable';
+  evidenceCollected: CollectedEvidence[];
+  lastAssessed?: string;
+  assessedBy?: string;
+  notes?: string;
+  tags: string[];
+}
+
+export interface EvidenceRequirement {
+  id: string;
+  controlId: string;
+  description: string;
+  type: 'document' | 'screenshot' | 'config' | 'log' | 'policy' | 'procedure' | 'test_result' | 'attestation';
+  frequency: 'continuous' | 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'annually' | 'on_change';
+  automationLevel: 'manual' | 'semi_automated' | 'fully_automated';
+  source: string;
+  validationCriteria: string;
+}
+
+export interface CollectedEvidence {
+  id: string;
+  requirementId: string;
+  controlId: string;
+  type: 'document' | 'screenshot' | 'config' | 'log' | 'policy' | 'procedure' | 'test_result' | 'attestation';
+  title: string;
+  description: string;
+  collectedAt: string;
+  collectedBy: string;
+  source: string;
+  filePath?: string;
+  content?: string;
+  hash: string;
+  metadata: Record<string, unknown>;
+  verified: boolean;
+  verifiedAt?: string;
+  verifiedBy?: string;
+  expiresAt?: string;
+}
+
+export interface ComplianceReport {
+  id: string;
+  frameworkId: string;
+  name: string;
+  generatedAt: string;
+  generatedBy: string;
+  period: { start: string; end: string };
+  status: 'draft' | 'final' | 'archived';
+  summary: ComplianceSummary;
+  controls: ControlAssessment[];
+  gaps: ComplianceGap[];
+  recommendations: Recommendation[];
+  attachments: ReportAttachment[];
+}
+
+export interface ComplianceSummary {
+  totalControls: number;
+  implemented: number;
+  inProgress: number;
+  notStarted: number;
+  nonApplicable: number;
+  verified: number;
+  compliancePercentage: number;
+  criticalGaps: number;
+  highGaps: number;
+  mediumGaps: number;
+  lowGaps: number;
+}
+
+export interface ControlAssessment {
+  controlId: string;
+  controlTitle: string;
+  domain: string;
+  status: 'compliant' | 'non_compliant' | 'partially_compliant' | 'not_assessed' | 'non_applicable';
+  evidenceCount: number;
+  verifiedEvidenceCount: number;
+  gaps: string[];
+  riskLevel: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  lastAssessed: string;
+  assessor: string;
+}
+
+export interface ComplianceGap {
+  id: string;
+  controlId: string;
+  controlTitle: string;
+  domain: string;
+  description: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  status: 'open' | 'in_progress' | 'resolved' | 'accepted_risk' | 'deferred';
+  identifiedAt: string;
+  identifiedBy: string;
+  remediationPlan?: string;
+  remediationOwner?: string;
+  targetDate?: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  evidence?: CollectedEvidence[];
+}
+
+export interface Recommendation {
+  id: string;
+  title: string;
+  description: string;
+  priority: 'critical' | 'high' | 'medium' | 'low';
+  category: 'control_improvement' | 'process_enhancement' | 'tooling' | 'training' | 'documentation';
+  relatedControls: string[];
+  effort: 'low' | 'medium' | 'high';
+  impact: 'low' | 'medium' | 'high';
+}
+
+export interface ReportAttachment {
+  id: string;
+  name: string;
+  type: 'evidence' | 'policy' | 'procedure' | 'diagram' | 'log' | 'other';
+  filePath: string;
+  size: number;
+  hash: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
+export interface DPIATemplate {
+  id: string;
+  name: string;
+  description: string;
+  sections: DPIASection[];
+  version: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DPIASection {
+  id: string;
+  title: string;
+  description: string;
+  questions: DPIAQuestion[];
+  required: boolean;
+}
+
+export interface DPIAQuestion {
+  id: string;
+  text: string;
+  type: 'text' | 'select' | 'multiselect' | 'boolean' | 'date' | 'number';
+  required: boolean;
+  options?: string[];
+  helpText?: string;
+  validation?: string;
+}
+
+export interface DataFlowMapping {
+  id: string;
+  name: string;
+  description: string;
+  dataController: string;
+  dataProcessor?: string;
+  categories: DataCategory[];
+  flows: DataFlow[];
+  legalBasis: string[];
+  retentionPeriod: string;
+  transfers: DataTransfer[];
+  safeguards: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DataCategory {
+  id: string;
+  name: string;
+  description: string;
+  sensitivity: 'public' | 'internal' | 'confidential' | 'restricted';
+  personalData: boolean;
+  specialCategory: boolean;
+}
+
+export interface DataFlow {
+  id: string;
+  source: string;
+  destination: string;
+  categories: string[];
+  mechanism: string;
+  encryption: boolean;
+  purpose: string;
+  legalBasis: string;
+}
+
+export interface DataTransfer {
+  id: string;
+  fromCountry: string;
+  toCountry: string;
+  mechanism: 'adequacy' | 'scc' | 'bcr' | 'derogation' | 'other';
+  safeguards: string[];
+  processor?: string;
+}
+
+export interface DSRWorkflow {
+  id: string;
+  requestId: string;
+  type: 'access' | 'rectification' | 'erasure' | 'restriction' | 'portability' | 'objection';
+  status: 'received' | 'verified' | 'processing' | 'completed' | 'rejected' | 'extended';
+  dataSubject: string;
+  receivedAt: string;
+  verifiedAt?: string;
+  completedAt?: string;
+  assignedTo: string;
+  notes: string;
+  actions: DSRAction[];
+  extensionReason?: string;
+  extensionDays?: number;
+}
+
+export interface DSRAction {
+  id: string;
+  workflowId: string;
+  action: string;
+  system: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  performedAt?: string;
+  performedBy?: string;
+  details: string;
+  evidence?: CollectedEvidence[];
+}
+
+export interface PCIAssessment {
+  id: string;
+  name: string;
+  version: string; // PCI DSS version
+  scope: PCIScope;
+  requirements: PCIRequirement[];
+  compensatingControls: CompensatingControl[];
+  assessmentDate: string;
+  assessor: string;
+  status: 'in_progress' | 'completed' | 'submitted';
+}
+
+export interface PCIScope {
+  cardholderDataEnvironment: string[];
+  connectedSystems: string[];
+  segmentationEvidence: string[];
+  outOfScope: string[];
+  justification: string;
+}
+
+export interface PCIRequirement {
+  id: string; // e.g., "1.1", "6.5.6"
+  title: string;
+  description: string;
+  testingProcedures: string[];
+  status: 'compliant' | 'non_compliant' | 'not_tested' | 'compensating_control';
+  evidence: CollectedEvidence[];
+  compensatingControlId?: string;
+}
+
+export interface CompensatingControl {
+  id: string;
+  requirementId: string;
+  description: string;
+  justification: string;
+  evidence: CollectedEvidence[];
+  approved: boolean;
+  approvedBy?: string;
+  approvedAt?: string;
+}
+
+export interface AuditTrailEntry {
+  id: string;
+  timestamp: string;
+  eventType: 'evidence_collected' | 'evidence_verified' | 'control_assessed' | 'gap_identified' | 'gap_resolved' | 'report_generated' | 'policy_updated' | 'config_changed' | 'access_granted' | 'access_revoked' | 'dsr_requested' | 'dsr_completed';
+  actor: string;
+  actorType: 'user' | 'system' | 'automation';
+  resourceType: string;
+  resourceId: string;
+  action: string;
+  details: Record<string, unknown>;
+  ipAddress?: string;
+  userAgent?: string;
+  hash: string;
+  previousHash?: string;
+  signature?: string;
+}
+
+export interface ComplianceDashboard {
+  frameworks: FrameworkStatus[];
+  upcomingDeadlines: Deadline[];
+  recentActivity: AuditTrailEntry[];
+  gapSummary: GapSummary;
+  evidenceStatus: EvidenceStatus;
+}
+
+export interface FrameworkStatus {
+  frameworkId: string;
+  name: string;
+  compliancePercentage: number;
+  lastAssessed: string;
+  nextAssessment: string;
+  criticalGaps: number;
+  status: 'on_track' | 'at_risk' | 'behind';
+}
+
+export interface Deadline {
+  id: string;
+  frameworkId: string;
+  controlId?: string;
+  title: string;
+  dueDate: string;
+  type: 'assessment' | 'evidence_collection' | 'report_generation' | 'remediation' | 'renewal';
+  priority: 'critical' | 'high' | 'medium' | 'low';
+  assignee?: string;
+}
+
+export interface GapSummary {
+  total: number;
+  bySeverity: Record<string, number>;
+  byStatus: Record<string, number>;
+  byFramework: Record<string, number>;
+  oldestOpen: string;
+  avgTimeToResolve: number;
+}
+
+export interface EvidenceStatus {
+  totalRequirements: number;
+  collected: number;
+  verified: number;
+  expired: number;
+  expiringSoon: number;
+  byType: Record<string, number>;
+  byFramework: Record<string, number>;
+}
+
+export interface ComplianceExportOptions {
+  format: 'pdf' | 'csv' | 'json' | 'html' | 'stix';
+  frameworkIds?: string[];
+  includeEvidence: boolean;
+  includeGaps: boolean;
+  includeRecommendations: boolean;
+  period?: { start: string; end: string };
+  filters?: {
+    status?: string[];
+    severity?: string[];
+    domains?: string[];
+  };
+}

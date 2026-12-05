@@ -1,0 +1,158 @@
+//! PMKID/SAE analysis: WPA3, PMKID capture, SAE authentication analysis
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info};
+
+use crate::monitor::{WifiFrame, RadiotapParsed};
+
+/// PMKID/SAE analyzer
+pub struct PmkidSaeAnalyzer {
+    config: PmkidSaeConfig,
+    pmkid_cache: Arc<RwLock<HashMap<String, PmkidEntry>>>,
+    sae_sessions: Arc<RwLock<HashMap<String, SaeSession>>>,
+}
+
+/// PMKID cache entry
+#[derive(Debug, Clone)]
+struct PmkidEntry {
+    pmkid: [u8; 16],
+    bssid: String,
+    ssid: String,
+    captured_at: SystemTime,
+    source_mac: String,
+}
+
+/// SAE (Simultaneous Authentication of Equals) session tracking
+#[derive(Debug, Clone)]
+struct SaeSession {
+    initiator_mac: String,
+    responder_mac: String,
+    ssid: String,
+    commit_sent: bool,
+    confirm_sent: bool,
+    group: u16,
+    scalar: Vec<u8>,
+    element: Vec<u8>,
+    started_at: SystemTime,
+}
+
+/// PMKID/SAE configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PmkidSaeConfig {
+    pub enabled: bool,
+    pub capture_pmkid: bool,
+    pub analyze_sae: bool,
+    pub privacy_mode: bool,
+}
+
+impl Default for PmkidSaeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            capture_pmkid: true,
+            analyze_sae: true,
+            privacy_mode: true,
+        }
+    }
+}
+
+impl PmkidSaeAnalyzer {
+    /// Create a new PMKID/SAE analyzer
+    pub fn new(config: PmkidSaeConfig) -> Self {
+        info!("Initializing PMKID/SAE analyzer");
+        Self {
+            config,
+            pmkid_cache: Arc::new(RwLock::new(HashMap::new())),
+            sae_sessions: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Process a WiFi frame for PMKID/SAE analysis
+    pub async fn process_frame(&self, frame: &WifiFrame) -> Result<Vec<PmkidSaeAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled {
+            return Ok(alerts);
+        }
+
+        // Process EAPOL frames for PMKID capture
+        if frame.frame_type == Some(2) {
+            alerts.extend(self.process_eapol_for_pmkid(frame).await?);
+        }
+
+        // Process SAE authentication frames
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(11) {
+            alerts.extend(self.process_sae_auth(frame).await?);
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process EAPOL frames for PMKID capture
+    async fn process_eapol_for_pmkid(&self, frame: &WifiFrame) -> Result<Vec<PmkidSaeAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.capture_pmkid {
+            return Ok(alerts);
+        }
+
+        // In real implementation, parse EAPOL key frames for PMKID
+        // PMKID is in the EAPOL-Key frame Key Data field
+
+        Ok(alerts)
+    }
+
+    /// Process SAE authentication frames
+    async fn process_sae_auth(&self, frame: &WifiFrame) -> Result<Vec<PmkidSaeAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.analyze_sae {
+            return Ok(alerts);
+        }
+
+        // Parse SAE authentication frame
+        // SAE uses Authentication frames with algorithm = 3 (SAE)
+        // Sequence 1 = Commit, Sequence 2 = Confirm
+
+        Ok(alerts)
+    }
+}
+
+/// PMKID/SAE alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PmkidSaeAlertType {
+    PmkidCaptured,
+    SaeDowngradeAttack,
+    SaeSideChannel,
+    SaeReplayAttack,
+}
+
+/// PMKID/SAE alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PmkidSaeAlert {
+    pub alert_type: PmkidSaeAlertType,
+    pub bssid: String,
+    pub ssid: String,
+    pub client_mac: String,
+    pub channel: u32,
+    pub timestamp: SystemTime,
+    pub details: String,
+    pub pmkid: Option<[u8; 16]>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_pmkid_sae_analyzer_creation() {
+        let config = PmkidSaeConfig::default();
+        let analyzer = PmkidSaeAnalyzer::new(config);
+        assert!(analyzer.config.enabled);
+    }
+}

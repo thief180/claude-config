@@ -1,0 +1,107 @@
+export const meta = {
+  name: 'egregore-rate-limit-probe',
+  description: 'Empirically discover egregore API rate limits by binary search',
+  phases: [
+    { title: 'Setup', detail: 'Verify egregore and fcc availability' },
+    { title: 'Probe', detail: 'Run controlled load tests at increasing concurrency' },
+    { title: 'Analyze', detail: 'Determine safe operating parameters' }
+  ],
+};
+
+const { agent, pipeline, phase, log } = require('workflow-api');
+
+// Phase 1: Verify environment
+phase('Setup');
+const envCheck = await agent(`
+Check if egregore is installed and fcc (free claude code) works:
+1. Run: egregore --version
+2. Run: fcc --version or check how you invoke nemotron
+3. Check current .egregore/manifest.json for concurrency settings
+4. Report what command launches egregore in your project
+`, { label: 'env-check' });
+
+log(`Environment: ${envCheck}`);
+
+// Phase 2: Binary search for rate limit
+phase('Probe');
+
+// Test function: run egregore with N parallel agents for 30s, count 429s
+const testConcurrency = async (concurrency, durationSec = 30) => {
+  const result = await agent(`
+Run a controlled egregore load test:
+- Set EGREGORE_MAX_PARALLEL_AGENTS=${concurrency}
+- Set EGREGORE_API_CONCURRENCY=${concurrency}
+- Launch egregore with a dummy workload that makes API calls continuously for ${durationSec} seconds
+- Count: total API calls, successful calls, 429 errors, other errors
+- Return JSON: {concurrency, totalCalls, success, rateLimited, errors, durationSec, callsPerMin}
+  
+Use this test workload: create a simple skill that loops calling the nemotron API (or whatever fcc uses) with minimal payload.
+If you can't modify egregore, run: timeout ${durationSec} egregore:summon --concurrency ${concurrency} 2>&1 | tail -50
+`, { label: `probe-${concurrency}`, schema: {
+  type: 'object',
+  properties: {
+    concurrency: { type: 'number' },
+    totalCalls: { type: 'number' },
+    success: { type: 'number' },
+    rateLimited: { type: 'number' },
+    errors: { type: 'number' },
+    durationSec: { type: 'number' },
+    callsPerMin: { type: 'number' },
+    notes: { type: 'string' }
+  },
+  required: ['concurrency', 'totalCalls', 'success', 'rateLimited', 'errors', 'durationSec', 'callsPerMin']
+}});
+  return result;
+};
+
+// Binary search: start conservative, double until 429s appear
+const searchPoints = [1, 2, 4, 6, 8, 10, 12];
+const results = [];
+
+for (const concurrency of searchPoints) {
+  log(`Testing concurrency=${concurrency}...`);
+  const r = await testConcurrency(concurrency, 30);
+  results.push(r);
+  log(`Result: ${JSON.stringify(r)}`);
+  
+  // Stop if we hit significant rate limiting (>10% 429s)
+  if (r.rateLimited / Math.max(1, r.totalCalls) > 0.1) {
+    log(`Rate limit detected at concurrency ${concurrency}, stopping search`);
+    break;
+  }
+  
+  // Small delay between tests
+  await new Promise(r => setTimeout(r, 5000));
+}
+
+// Phase 3: Analyze
+phase('Analyze');
+const analysis = await agent(`
+Analyze these rate limit probe results and recommend optimal settings:
+
+${JSON.stringify(results, null, 2)}
+
+Provide JSON with:
+{
+  "safeConcurrency": number,           // Max concurrent agents without >5% 429s
+  "safeRPM": number,                   // Safe requests per minute
+  "burstAllowance": number,            // Burst tokens
+  "recommendedManifest": object,       // JSON for .egregore/manifest.json
+  "envVars": object,                   // Shell exports
+  "explanation": string                // Why these values
+}
+`, { label: 'analyze', schema: {
+  type: 'object',
+  properties: {
+    safeConcurrency: { type: 'number' },
+    safeRPM: { type: 'number' },
+    burstAllowance: { type: 'number' },
+    recommendedManifest: { type: 'object' },
+    envVars: { type: 'object' },
+    explanation: { type: 'string' }
+  },
+  required: ['safeConcurrency', 'safeRPM', 'burstAllowance', 'recommendedManifest', 'envVars', 'explanation']
+}});
+
+log(`Analysis complete: ${JSON.stringify(analysis, null, 2)}`);
+return analysis;

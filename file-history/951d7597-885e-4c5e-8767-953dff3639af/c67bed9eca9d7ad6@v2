@@ -1,0 +1,697 @@
+//! Configuration management for netsword engine
+
+use anyhow::Result;
+use figment::{Figment, providers::{Toml, Env, Format}};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Top-level configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Config {
+    pub engine: EngineConfig,
+    pub capture: CaptureConfig,
+    pub parsers: ParsersConfig,
+    pub detection: DetectionConfig,
+    pub response: ResponseConfig,
+    pub telemetry: TelemetryConfig,
+    pub logging: LoggingConfig,
+}
+
+/// Engine core configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EngineConfig {
+    pub worker_threads: usize,
+    pub packet_buffer_size: usize,
+    pub batch_size: usize,
+    pub batch_timeout_ms: u64,
+    pub enable_xdp: bool,
+    pub enable_ebpf: bool,
+    pub xdp_interface: Option<String>,
+    pub ebpf_programs_path: PathBuf,
+}
+
+/// AF_XDP / eBPF capture configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CaptureConfig {
+    pub mode: CaptureMode,
+    pub interface: String,
+    pub queue_id: u32,
+    pub frame_size: usize,
+    pub num_frames: usize,
+    pub num_descriptors: usize,
+    pub busy_poll: bool,
+    pub zero_copy: bool,
+    pub xsk_map_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    Xdp,
+    Ebpf,
+    AfPacket,
+    Auto,
+}
+
+/// Protocol parsers configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ParsersConfig {
+    pub enabled: Vec<ParserType>,
+    pub dns: DnsParserConfig,
+    pub http: HttpParserConfig,
+    pub tls: TlsParserConfig,
+    pub dhcp: DhcpParserConfig,
+    pub max_payload_size: usize,
+    pub reassembly: ReassemblyConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParserType {
+    Ethernet,
+    Ipv4,
+    Ipv6,
+    Tcp,
+    Udp,
+    Icmp,
+    Arp,
+    Ndp,
+    Dns,
+    Http,
+    Tls,
+    Dhcp,
+    Mdns,
+    Smb,
+    Netbios,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DnsParserConfig {
+    pub enabled: bool,
+    pub track_transactions: bool,
+    pub max_name_length: usize,
+    pub detect_tunneling: bool,
+    pub tunneling_entropy_threshold: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct HttpParserConfig {
+    pub enabled: bool,
+    pub parse_bodies: bool,
+    pub max_header_size: usize,
+    pub max_body_size: usize,
+    pub detect_anomalies: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TlsParserConfig {
+    pub enabled: bool,
+    pub extract_sni: bool,
+    pub extract_ja3: bool,
+    pub extract_certificates: bool,
+    pub validate_cert_chain: bool,
+    pub max_cert_chain_depth: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DhcpParserConfig {
+    pub enabled: bool,
+    pub track_leases: bool,
+    pub detect_rogue_servers: bool,
+    pub lease_database_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ReassemblyConfig {
+    pub enabled: bool,
+    pub max_fragments: usize,
+    pub timeout_ms: u64,
+    pub max_concurrent_streams: usize,
+}
+
+/// Detection engine configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DetectionConfig {
+    pub sigma: SigmaConfig,
+    pub dsl: DslConfig,
+    pub thresholds: ThresholdsConfig,
+    pub hot_reload: bool,
+    pub rules_dir: PathBuf,
+    pub custom_rules_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SigmaConfig {
+    pub enabled: bool,
+    pub rules_dir: PathBuf,
+    pub compiler: SigmaCompilerConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SigmaCompilerConfig {
+    pub target: String,
+    pub strict: bool,
+    pub optimize: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DslConfig {
+    pub enabled: bool,
+    pub scripts_dir: PathBuf,
+    pub max_execution_time_ms: u64,
+    pub max_memory_mb: usize,
+    pub wasm: WasmConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WasmConfig {
+    pub enabled: bool,
+    pub plugins_dir: PathBuf,
+    pub fuel_limit: u64,
+    pub memory_limit_mb: usize,
+    pub allow_network: bool,
+    pub allow_filesystem: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ThresholdsConfig {
+    pub arp_spoof_gratuitous_per_sec: u32,
+    pub dhcp_starvation_requests_per_sec: u32,
+    pub dns_tunneling_entropy: f64,
+    pub port_scan_threshold: u32,
+    pub beaconing_interval_variance: f64,
+    pub wifi_deauth_per_sec: u32,
+    pub wifi_beacon_flood_per_sec: u32,
+}
+
+/// Response actions configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ResponseConfig {
+    pub default_mode: ResponseMode,
+    pub disruptive: DisruptiveConfig,
+    pub approval: ApprovalConfig,
+    pub quarantine: QuarantineConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResponseMode {
+    Observe,
+    Block,
+    Quarantine,
+    Reset,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DisruptiveConfig {
+    pub enabled: bool,
+    pub require_approval: bool,
+    pub auto_approve_low_risk: bool,
+    pub max_concurrent_actions: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ApprovalConfig {
+    pub required_for: Vec<ResponseMode>,
+    pub approvers: Vec<String>,
+    pub timeout_seconds: u64,
+    pub escalation: EscalationConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EscalationConfig {
+    pub enabled: bool,
+    pub levels: Vec<EscalationLevel>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EscalationLevel {
+    pub after_seconds: u64,
+    pub notify: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct QuarantineConfig {
+    pub enabled: bool,
+    pub vlan_id: Option<u16>,
+    pub duration_seconds: u64,
+    pub notify_on_release: bool,
+}
+
+/// Telemetry configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TelemetryConfig {
+    pub otel: OtelConfig,
+    pub metrics: MetricsConfig,
+    pub logs: LogsConfig,
+    pub traces: TracesConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct OtelConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub service_name: String,
+    pub environment: String,
+    pub headers: std::collections::HashMap<String, String>,
+    pub compression: bool,
+    pub timeout_seconds: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MetricsConfig {
+    pub enabled: bool,
+    pub interval_seconds: u64,
+    pub histogram_buckets: Vec<f64>,
+    pub export_prometheus: bool,
+    pub prometheus_port: u16,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LogsConfig {
+    pub enabled: bool,
+    pub level: String,
+    pub json: bool,
+    pub redact_fields: Vec<String>,
+    pub sample_rate: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TracesConfig {
+    pub enabled: bool,
+    pub sample_rate: f64,
+    pub max_attributes_per_span: usize,
+    pub max_events_per_span: usize,
+}
+
+/// Logging configuration
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct LoggingConfig {
+    pub level: String,
+    pub json: bool,
+    pub file: Option<PathBuf>,
+    pub rotation: RotationConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct RotationConfig {
+    pub enabled: bool,
+    pub max_size_mb: usize,
+    pub max_files: usize,
+    pub compress: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            engine: EngineConfig::default(),
+            capture: CaptureConfig::default(),
+            parsers: ParsersConfig::default(),
+            detection: DetectionConfig::default(),
+            response: ResponseConfig::default(),
+            telemetry: TelemetryConfig::default(),
+            logging: LoggingConfig::default(),
+        }
+    }
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            worker_threads: num_cpus::get(),
+            packet_buffer_size: 1024 * 1024,
+            batch_size: 64,
+            batch_timeout_ms: 1,
+            enable_xdp: true,
+            enable_ebpf: true,
+            xdp_interface: None,
+            ebpf_programs_path: PathBuf::from("/etc/netsword/ebpf"),
+        }
+    }
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            mode: CaptureMode::Auto,
+            interface: "eth0".to_string(),
+            queue_id: 0,
+            frame_size: 2048,
+            num_frames: 4096,
+            num_descriptors: 2048,
+            busy_poll: true,
+            zero_copy: true,
+            xsk_map_path: None,
+        }
+    }
+}
+
+impl Default for ParsersConfig {
+    fn default() -> Self {
+        Self {
+            enabled: vec![
+                ParserType::Ethernet,
+                ParserType::Ipv4,
+                ParserType::Ipv6,
+                ParserType::Tcp,
+                ParserType::Udp,
+                ParserType::Arp,
+                ParserType::Ndp,
+                ParserType::Dns,
+                ParserType::Http,
+                ParserType::Tls,
+                ParserType::Dhcp,
+                ParserType::Mdns,
+            ],
+            dns: DnsParserConfig::default(),
+            http: HttpParserConfig::default(),
+            tls: TlsParserConfig::default(),
+            dhcp: DhcpParserConfig::default(),
+            max_payload_size: 65535,
+            reassembly: ReassemblyConfig::default(),
+        }
+    }
+}
+
+impl Default for DnsParserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            track_transactions: true,
+            max_name_length: 255,
+            detect_tunneling: true,
+            tunneling_entropy_threshold: 3.5,
+        }
+    }
+}
+
+impl Default for HttpParserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            parse_bodies: false,
+            max_header_size: 8192,
+            max_body_size: 1024 * 1024,
+            detect_anomalies: true,
+        }
+    }
+}
+
+impl Default for TlsParserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            extract_sni: true,
+            extract_ja3: true,
+            extract_certificates: true,
+            validate_cert_chain: false,
+            max_cert_chain_depth: 5,
+        }
+    }
+}
+
+impl Default for DhcpParserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            track_leases: true,
+            detect_rogue_servers: true,
+            lease_database_path: None,
+        }
+    }
+}
+
+impl Default for ReassemblyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_fragments: 1000,
+            timeout_ms: 30000,
+            max_concurrent_streams: 10000,
+        }
+    }
+}
+
+impl Default for DetectionConfig {
+    fn default() -> Self {
+        Self {
+            sigma: SigmaConfig::default(),
+            dsl: DslConfig::default(),
+            thresholds: ThresholdsConfig::default(),
+            hot_reload: true,
+            rules_dir: PathBuf::from("/etc/netsword/rules"),
+            custom_rules_dir: PathBuf::from("/etc/netsword/custom-rules"),
+        }
+    }
+}
+
+impl Default for SigmaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rules_dir: PathBuf::from("/etc/netsword/rules/sigma"),
+            compiler: SigmaCompilerConfig::default(),
+        }
+    }
+}
+
+impl Default for SigmaCompilerConfig {
+    fn default() -> Self {
+        Self {
+            target: "netsword".to_string(),
+            strict: true,
+            optimize: true,
+        }
+    }
+}
+
+impl Default for DslConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            scripts_dir: PathBuf::from("/etc/netsword/dsl"),
+            max_execution_time_ms: 100,
+            max_memory_mb: 64,
+            wasm: WasmConfig::default(),
+        }
+    }
+}
+
+impl Default for WasmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            plugins_dir: PathBuf::from("/etc/netsword/plugins"),
+            fuel_limit: 1_000_000,
+            memory_limit_mb: 32,
+            allow_network: false,
+            allow_filesystem: false,
+        }
+    }
+}
+
+impl Default for ThresholdsConfig {
+    fn default() -> Self {
+        Self {
+            arp_spoof_gratuitous_per_sec: 10,
+            dhcp_starvation_requests_per_sec: 50,
+            dns_tunneling_entropy: 3.5,
+            port_scan_threshold: 20,
+            beaconing_interval_variance: 0.1,
+            wifi_deauth_per_sec: 5,
+            wifi_beacon_flood_per_sec: 100,
+        }
+    }
+}
+
+impl Default for ResponseConfig {
+    fn default() -> Self {
+        Self {
+            default_mode: ResponseMode::Observe,
+            disruptive: DisruptiveConfig::default(),
+            approval: ApprovalConfig::default(),
+            quarantine: QuarantineConfig::default(),
+        }
+    }
+}
+
+impl Default for DisruptiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            require_approval: true,
+            auto_approve_low_risk: false,
+            max_concurrent_actions: 10,
+        }
+    }
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            required_for: vec![ResponseMode::Block, ResponseMode::Quarantine, ResponseMode::Reset],
+            approvers: vec!["admin@localhost".to_string()],
+            timeout_seconds: 300,
+            escalation: EscalationConfig::default(),
+        }
+    }
+}
+
+impl Default for EscalationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            levels: vec![
+                EscalationLevel { after_seconds: 60, notify: vec!["admin@localhost".to_string()] },
+                EscalationLevel { after_seconds: 300, notify: vec!["security@localhost".to_string()] },
+            ],
+        }
+    }
+}
+
+impl Default for QuarantineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            vlan_id: Some(999),
+            duration_seconds: 3600,
+            notify_on_release: true,
+        }
+    }
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            otel: OtelConfig::default(),
+            metrics: MetricsConfig::default(),
+            logs: LogsConfig::default(),
+            traces: TracesConfig::default(),
+        }
+    }
+}
+
+impl Default for OtelConfig {
+    fn default() -> Self {
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("Authorization".to_string(), "Bearer ${OTEL_TOKEN}".to_string());
+        Self {
+            enabled: true,
+            endpoint: "http://localhost:4317".to_string(),
+            service_name: "netsword-engine".to_string(),
+            environment: "production".to_string(),
+            headers,
+            compression: true,
+            timeout_seconds: 10,
+        }
+    }
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_seconds: 10,
+            histogram_buckets: vec![
+                0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0
+            ],
+            export_prometheus: true,
+            prometheus_port: 9090,
+        }
+    }
+}
+
+impl Default for LogsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            level: "info".to_string(),
+            json: true,
+            redact_fields: vec![
+                "password".to_string(),
+                "token".to_string(),
+                "authorization".to_string(),
+                "cookie".to_string(),
+                "mac".to_string(),
+            ],
+            sample_rate: 1.0,
+        }
+    }
+}
+
+impl Default for TracesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sample_rate: 0.1,
+            max_attributes_per_span: 128,
+            max_events_per_span: 64,
+        }
+    }
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+            json: true,
+            file: Some(PathBuf::from("/var/log/netsword/engine.log")),
+            rotation: RotationConfig::default(),
+        }
+    }
+}
+
+impl Default for RotationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_size_mb: 100,
+            max_files: 10,
+            compress: true,
+        }
+    }
+}
+
+/// Load configuration from file and environment
+pub fn load_config(config_path: Option<PathBuf>) -> Result<Config> {
+    let mut figment = Figment::new()
+        .merge(figment::providers::Serialized::defaults(Config::default()));
+
+    if let Some(path) = config_path {
+        figment = figment.merge(Toml::file(path));
+    } else {
+        // Try default locations
+        for path in [
+            "/etc/netsword/engine.toml",
+            "/etc/netsword/config.toml",
+            "config.toml",
+            "engine.toml",
+        ] {
+            if std::path::Path::new(path).exists() {
+                figment = figment.merge(Toml::file(path));
+                break;
+            }
+        }
+    }
+
+    figment = figment.merge(Env::prefixed("NETSWORD_").split("_"));
+
+    Ok(figment.extract()?)
+}
+
+/// Validate configuration
+pub fn validate_config(config: &Config) -> Result<()> {
+    if config.engine.worker_threads == 0 {
+        anyhow::bail!("engine.worker_threads must be > 0");
+    }
+    if config.capture.num_frames < 1024 {
+        anyhow::bail!("capture.num_frames must be >= 1024");
+    }
+    if config.detection.sigma.enabled && !config.detection.rules_dir.exists() {
+        anyhow::bail!("detection.rules_dir does not exist: {:?}", config.detection.rules_dir);
+    }
+    if config.response.disruptive.enabled && config.response.approval.approvers.is_empty() {
+        anyhow::bail!("response.approval.approvers must not be empty when disruptive actions enabled");
+    }
+    Ok(())
+}

@@ -1,0 +1,568 @@
+//! Local hardening: ARP/NDP inspection, DHCP snooping, canaries, lateral movement detection, OS-specific hardening
+
+pub mod arp_ndp;
+pub mod canaries;
+pub mod dhcp;
+pub mod ebpf;
+pub mod lateral;
+pub mod linux;
+pub mod macos;
+pub mod windows;
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tracing::{info, warn};
+
+use self::arp_ndp::{ArpNdpConfig, ArpNdpInspector};
+use self::canaries::{CanaryConfig, CanaryManager};
+use self::dhcp::{DhcpConfig, DhcpInspector};
+use self::lateral::{LateralConfig, LateralMovementDetector};
+use self::linux::{LinuxConfig, LinuxHardeningManager};
+use self::macos::{MacosConfig, MacosHardeningManager};
+use self::windows::{WindowsConfig, WindowsHardeningManager};
+
+/// Local hardening configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalHardeningConfig {
+    pub enabled: bool,
+    pub arp_ndp: ArpNdpConfig,
+    pub dhcp: DhcpConfig,
+    pub canaries: CanaryConfig,
+    pub lateral: LateralConfig,
+    pub linux: LinuxConfig,
+    pub windows: WindowsConfig,
+    pub macos: MacosConfig,
+}
+
+impl Default for LocalHardeningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            arp_ndp: ArpNdpConfig::default(),
+            dhcp: DhcpConfig::default(),
+            canaries: CanaryConfig::default(),
+            lateral: LateralConfig::default(),
+            linux: LinuxConfig::default(),
+            windows: WindowsConfig::default(),
+            macos: MacosConfig::default(),
+        }
+    }
+}
+
+/// Local hardening manager - unified interface for all hardening components
+pub struct LocalHardeningManager {
+    config: LocalHardeningConfig,
+    arp_ndp: Option<Arc<RwLock<ArpNdpInspector>>>,
+    dhcp: Option<Arc<RwLock<DhcpInspector>>>,
+    canaries: Option<Arc<RwLock<CanaryManager>>>,
+    lateral: Option<Arc<RwLock<LateralMovementDetector>>>,
+    linux: Option<Arc<RwLock<LinuxHardeningManager>>>,
+    windows: Option<Arc<RwLock<WindowsHardeningManager>>>,
+    macos: Option<Arc<RwLock<MacosHardeningManager>>>,
+    initialized: Arc<RwLock<bool>>,
+}
+
+impl LocalHardeningManager {
+    /// Create a new local hardening manager
+    pub fn new(config: LocalHardeningConfig) -> Self {
+        info!("Initializing Local Hardening manager");
+        Self {
+            config,
+            arp_ndp: None,
+            dhcp: None,
+            canaries: None,
+            lateral: None,
+            linux: None,
+            windows: None,
+            macos: None,
+            initialized: Arc::new(RwLock::new(false)),
+        }
+    }
+
+    /// Initialize all components
+    pub async fn init(&mut self) -> Result<()> {
+        if !self.config.enabled {
+            info!("Local hardening disabled");
+            return Ok(());
+        }
+
+        // Initialize ARP/NDP inspector
+        if self.config.arp_ndp.enabled {
+            let mut inspector = ArpNdpInspector::new(self.config.arp_ndp.clone());
+            inspector.init_ebpf().await?;
+            self.arp_ndp = Some(Arc::new(RwLock::new(inspector)));
+        }
+
+        // Initialize DHCP inspector
+        if self.config.dhcp.enabled {
+            let mut inspector = DhcpInspector::new(self.config.dhcp.clone());
+            inspector.init_ebpf().await?;
+            self.dhcp = Some(Arc::new(RwLock::new(inspector)));
+        }
+
+        // Initialize Canary manager
+        if self.config.canaries.enabled {
+            let manager = CanaryManager::new(self.config.canaries.clone());
+            manager.start_honey_services().await?;
+            self.canaries = Some(Arc::new(RwLock::new(manager)));
+        }
+
+        // Initialize Lateral Movement detector
+        if self.config.lateral.enabled {
+            let detector = LateralMovementDetector::new(self.config.lateral.clone());
+            self.lateral = Some(Arc::new(RwLock::new(detector)));
+        }
+
+        // Initialize OS-specific hardening
+        #[cfg(target_os = "linux")]
+        if self.config.linux.enabled {
+            let mut manager = LinuxHardeningManager::new(self.config.linux.clone());
+            manager.init_ebpf().await?;
+            manager.init_auditd().await?;
+            manager.init_container_awareness().await?;
+            self.linux = Some(Arc::new(RwLock::new(manager)));
+        }
+
+        #[cfg(target_os = "windows")]
+        if self.config.windows.enabled {
+            let mut manager = WindowsHardeningManager::new(self.config.windows.clone());
+            manager.init_etw().await?;
+            manager.init_wfp().await?;
+            manager.init_kernel_callbacks().await?;
+            manager.configure_agent_security().await?;
+            self.windows = Some(Arc::new(RwLock::new(manager)));
+        }
+
+        #[cfg(target_os = "macos")]
+        if self.config.macos.enabled {
+            let mut manager = MacosHardeningManager::new(self.config.macos.clone());
+            manager.init_network_extension().await?;
+            manager.init_endpoint_security().await?;
+            manager.init_audit().await?;
+            manager.configure_agent_security().await?;
+            self.macos = Some(Arc::new(RwLock::new(manager)));
+        }
+
+        *self.initialized.write().await = true;
+        info!("Local Hardening manager initialized");
+        Ok(())
+    }
+
+    /// Check if initialized
+    pub async fn is_initialized(&self) -> bool {
+        *self.initialized.read().await
+    }
+
+    /// Get ARP/NDP inspector
+    pub fn arp_ndp(&self) -> Option<Arc<RwLock<ArpNdpInspector>>> {
+        self.arp_ndp.clone()
+    }
+
+    /// Get DHCP inspector
+    pub fn dhcp(&self) -> Option<Arc<RwLock<DhcpInspector>>> {
+        self.dhcp.clone()
+    }
+
+    /// Get Canary manager
+    pub fn canaries(&self) -> Option<Arc<RwLock<CanaryManager>>> {
+        self.canaries.clone()
+    }
+
+    /// Get Lateral Movement detector
+    pub fn lateral(&self) -> Option<Arc<RwLock<LateralMovementDetector>>> {
+        self.lateral.clone()
+    }
+
+    /// Get Linux hardening manager
+    #[cfg(target_os = "linux")]
+    pub fn linux(&self) -> Option<Arc<RwLock<LinuxHardeningManager>>> {
+        self.linux.clone()
+    }
+
+    /// Get Windows hardening manager
+    #[cfg(target_os = "windows")]
+    pub fn windows(&self) -> Option<Arc<RwLock<WindowsHardeningManager>>> {
+        self.windows.clone()
+    }
+
+    /// Get macOS hardening manager
+    #[cfg(target_os = "macos")]
+    pub fn macos(&self) -> Option<Arc<RwLock<MacosHardeningManager>>> {
+        self.macos.clone()
+    }
+
+    /// Process ARP packet
+    pub async fn process_arp(
+        &self,
+        interface: &str,
+        src_ip: std::net::Ipv4Addr,
+        src_mac: macaddr::MacAddr6,
+        dst_ip: std::net::Ipv4Addr,
+        dst_mac: macaddr::MacAddr6,
+        operation: arp_ndp::ArpOperation,
+        is_gratuitous: bool,
+    ) -> Result<Vec<arp_ndp::ArpNdpAlert>> {
+        if let Some(inspector) = &self.arp_ndp {
+            inspector.read().await.process_arp(interface, src_ip, src_mac, dst_ip, dst_mac, operation, is_gratuitous).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Process NDP packet
+    pub async fn process_ndp(
+        &self,
+        interface: &str,
+        src_ip: std::net::Ipv6Addr,
+        src_mac: macaddr::MacAddr6,
+        dst_ip: std::net::Ipv6Addr,
+        icmpv6_type: arp_ndp::Icmpv6Type,
+        options: &[arp_ndp::NdpOption],
+    ) -> Result<Vec<arp_ndp::ArpNdpAlert>> {
+        if let Some(inspector) = &self.arp_ndp {
+            inspector.read().await.process_ndp(interface, src_ip, src_mac, dst_ip, icmpv6_type, options).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Process DHCP packet
+    pub async fn process_dhcp(
+        &self,
+        interface: &str,
+        port: &str,
+        src_mac: macaddr::MacAddr6,
+        src_ip: std::net::Ipv4Addr,
+        server_ip: std::net::Ipv4Addr,
+        message_type: dhcp::DhcpMessageType,
+        options: &[dhcp::DhcpOption],
+    ) -> Result<Vec<dhcp::DhcpAlert>> {
+        if let Some(inspector) = &self.dhcp {
+            inspector.read().await.process_dhcp(interface, port, src_mac, src_ip, server_ip, message_type, options).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Process NTLM authentication
+    pub async fn process_ntlm(
+        &self,
+        source_ip: std::net::IpAddr,
+        source_port: u16,
+        dest_ip: std::net::IpAddr,
+        dest_port: u16,
+        username: &str,
+        domain: &str,
+        ntlm_hash: Option<String>,
+        challenge: Option<Vec<u8>>,
+        response: Option<Vec<u8>>,
+    ) -> Result<Vec<lateral::LateralAlert>> {
+        if let Some(detector) = &self.lateral {
+            detector.read().await.process_ntlm(source_ip, source_port, dest_ip, dest_port, username, domain, ntlm_hash, challenge, response).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Process SMB session
+    pub async fn process_smb(
+        &self,
+        source_ip: std::net::IpAddr,
+        dest_ip: std::net::IpAddr,
+        username: &str,
+        share: &str,
+        tree_id: u32,
+        session_id: u64,
+    ) -> Result<Vec<lateral::LateralAlert>> {
+        if let Some(detector) = &self.lateral {
+            detector.read().await.process_smb(source_ip, dest_ip, username, share, tree_id, session_id).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Process DCOM activation
+    pub async fn process_dcom(
+        &self,
+        source_ip: std::net::IpAddr,
+        dest_ip: std::net::IpAddr,
+        clsid: &str,
+        prog_id: Option<String>,
+        activation_type: lateral::DcomActivationType,
+    ) -> Result<Vec<lateral::LateralAlert>> {
+        if let Some(detector) = &self.lateral {
+            detector.read().await.process_dcom(source_ip, dest_ip, clsid, prog_id, activation_type).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Process WMI query
+    pub async fn process_wmi(
+        &self,
+        source_ip: std::net::IpAddr,
+        dest_ip: std::net::IpAddr,
+        namespace: &str,
+        query: &str,
+        query_type: lateral::WmiQueryType,
+    ) -> Result<Vec<lateral::LateralAlert>> {
+        if let Some(detector) = &self.lateral {
+            detector.read().await.process_wmi(source_ip, dest_ip, namespace, query, query_type).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Process Kerberos ticket
+    pub async fn process_kerberos(
+        &self,
+        ticket_type: lateral::KerberosTicketType,
+        client_name: &str,
+        client_realm: &str,
+        service_name: &str,
+        service_realm: &str,
+        start_time: std::time::SystemTime,
+        end_time: std::time::SystemTime,
+        renew_till: Option<std::time::SystemTime>,
+        forwarded: bool,
+        delegation: bool,
+        encryption_type: u32,
+    ) -> Result<Vec<lateral::LateralAlert>> {
+        if let Some(detector) = &self.lateral {
+            detector.read().await.process_kerberos(ticket_type, client_name, client_realm, service_name, service_realm, start_time, end_time, renew_till, forwarded, delegation, encryption_type).await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Get all alerts from all components
+    pub async fn get_all_alerts(&self) -> LocalHardeningAlerts {
+        let mut alerts = LocalHardeningAlerts::default();
+
+        if let Some(inspector) = &self.arp_ndp {
+            alerts.arp_ndp = inspector.read().await.get_alerts().await;
+        }
+
+        if let Some(inspector) = &self.dhcp {
+            alerts.dhcp = inspector.read().await.get_alerts().await;
+        }
+
+        if let Some(manager) = &self.canaries {
+            alerts.canaries = manager.read().await.get_alerts().await;
+        }
+
+        if let Some(detector) = &self.lateral {
+            alerts.lateral = detector.read().await.get_alerts().await;
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(manager) = &self.linux {
+            alerts.linux = manager.read().await.get_alerts().await;
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(manager) = &self.windows {
+            alerts.windows = manager.read().await.get_alerts().await;
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Some(manager) = &self.macos {
+            alerts.macos = manager.read().await.get_alerts().await;
+        }
+
+        alerts
+    }
+
+    /// Create canary token
+    pub async fn create_canary_token(
+        &self,
+        token_type: canaries::CanaryTokenType,
+        location: &str,
+        metadata: std::collections::HashMap<String, String>,
+    ) -> Result<String> {
+        if let Some(manager) = &self.canaries {
+            manager.read().await.create_token(token_type, location, metadata).await
+        } else {
+            Err(anyhow::anyhow!("Canary manager not initialized"))
+        }
+    }
+
+    /// Check canary token access
+    pub async fn check_canary_token(
+        &self,
+        token_value: &str,
+        source_ip: std::net::IpAddr,
+    ) -> Result<Option<canaries::CanaryAlert>> {
+        if let Some(manager) = &self.canaries {
+            manager.read().await.check_token_access(token_value, source_ip).await
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Add deployment target
+    pub async fn add_deployment_target(&self, target: canaries::DeploymentTarget) {
+        if let Some(manager) = &self.canaries {
+            manager.read().await.add_deployment_target(target).await;
+        }
+    }
+
+    /// Deploy canaries
+    pub async fn deploy_canaries(&self) -> Result<Vec<canaries::CanaryAlert>> {
+        if let Some(manager) = &self.canaries {
+            manager.read().await.deploy_canaries().await
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Aggregated alerts from all hardening components
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct LocalHardeningAlerts {
+    pub arp_ndp: Vec<arp_ndp::ArpNdpAlert>,
+    pub dhcp: Vec<dhcp::DhcpAlert>,
+    pub canaries: Vec<canaries::CanaryAlert>,
+    pub lateral: Vec<lateral::LateralAlert>,
+    #[cfg(target_os = "linux")]
+    pub linux: Vec<linux::LinuxAlert>,
+    #[cfg(target_os = "windows")]
+    pub windows: Vec<windows::WindowsAlert>,
+    #[cfg(target_os = "macos")]
+    pub macos: Vec<macos::MacosAlert>,
+}
+
+/// Feature parity matrix for OS-specific hardening
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OsParityMatrix {
+    pub feature: String,
+    pub linux: FeatureStatus,
+    pub windows: FeatureStatus,
+    pub macos: FeatureStatus,
+}
+
+/// Feature status
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum FeatureStatus {
+    Implemented,
+    Partial,
+    Planned,
+    NotApplicable,
+}
+
+/// Get OS parity matrix
+pub fn get_os_parity_matrix() -> Vec<OsParityMatrix> {
+    vec![
+        OsParityMatrix {
+            feature: "ARP/NDP Inspection".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::Implemented,
+        },
+        OsParityMatrix {
+            feature: "DHCP Snooping".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::Partial,
+        },
+        OsParityMatrix {
+            feature: "Canaries/Honey-services".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::Implemented,
+        },
+        OsParityMatrix {
+            feature: "Lateral Movement Detection".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::Implemented,
+        },
+        OsParityMatrix {
+            feature: "eBPF Kernel Monitoring".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::NotApplicable,
+            macos: FeatureStatus::NotApplicable,
+        },
+        OsParityMatrix {
+            feature: "WFP Callout Drivers".to_string(),
+            linux: FeatureStatus::NotApplicable,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::NotApplicable,
+        },
+        OsParityMatrix {
+            feature: "Network Extension".to_string(),
+            linux: FeatureStatus::NotApplicable,
+            windows: FeatureStatus::NotApplicable,
+            macos: FeatureStatus::Implemented,
+        },
+        OsParityMatrix {
+            feature: "Endpoint Security".to_string(),
+            linux: FeatureStatus::NotApplicable,
+            windows: FeatureStatus::NotApplicable,
+            macos: FeatureStatus::Implemented,
+        },
+        OsParityMatrix {
+            feature: "ETW Providers".to_string(),
+            linux: FeatureStatus::NotApplicable,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::NotApplicable,
+        },
+        OsParityMatrix {
+            feature: "Auditd/OpenBSM".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::NotApplicable,
+            macos: FeatureStatus::Implemented,
+        },
+        OsParityMatrix {
+            feature: "Container Awareness".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::Partial,
+            macos: FeatureStatus::NotApplicable,
+        },
+        OsParityMatrix {
+            feature: "Kernel Callbacks".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::NotApplicable,
+        },
+        OsParityMatrix {
+            feature: "LSM Hooks".to_string(),
+            linux: FeatureStatus::Implemented,
+            windows: FeatureStatus::NotApplicable,
+            macos: FeatureStatus::NotApplicable,
+        },
+        OsParityMatrix {
+            feature: "Anti-Tampering (PPL/ELAM)".to_string(),
+            linux: FeatureStatus::NotApplicable,
+            windows: FeatureStatus::Implemented,
+            macos: FeatureStatus::Partial,
+        },
+        OsParityMatrix {
+            feature: "Codesigning/Hardened Runtime".to_string(),
+            linux: FeatureStatus::NotApplicable,
+            windows: FeatureStatus::Partial,
+            macos: FeatureStatus::Implemented,
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_local_hardening_config_default() {
+        let config = LocalHardeningConfig::default();
+        assert!(config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_os_parity_matrix() {
+        let matrix = get_os_parity_matrix();
+        assert!(!matrix.is_empty());
+        assert!(matrix.iter().any(|m| m.feature == "ARP/NDP Inspection"));
+        assert!(matrix.iter().any(|m| m.linux == FeatureStatus::Implemented));
+    }
+}

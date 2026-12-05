@@ -1,0 +1,184 @@
+//! IPv6 parser
+
+use anyhow::Result;
+use bitflags::bitflags;
+use bytes::BytesMut;
+use serde::{Deserialize, Serialize};
+use std::net::Ipv6Addr;
+
+/// IPv6 header
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ipv6Header {
+    pub version: u8,
+    pub traffic_class: u8,
+    pub flow_label: u32,
+    pub payload_length: u16,
+    pub next_header: u8,
+    pub hop_limit: u8,
+    pub src_addr: Ipv6Addr,
+    pub dst_addr: Ipv6Addr,
+    pub extension_headers: Vec<Ipv6ExtHeader>,
+    pub payload: Vec<u8>,
+}
+
+/// IPv6 extension header
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Ipv6ExtHeader {
+    HopByHop { next_header: u8, data: Vec<u8> },
+    Routing { next_header: u8, data: Vec<u8> },
+    Fragment { next_header: u8, id: u32, offset: u16, more_fragments: bool, data: Vec<u8> },
+    Auth { next_header: u8, data: Vec<u8> },
+    DestOptions { next_header: u8, data: Vec<u8> },
+    Mobility { next_header: u8, data: Vec<u8> },
+    Unknown { next_header: u8, data: Vec<u8> },
+}
+
+/// Parse IPv6 header
+pub fn parse(data: &[u8], offset: usize) -> Result<(Ipv6Header, usize)> {
+    if data.len() < offset + 40 {
+        anyhow::bail!("IPv6 header too short");
+    }
+
+    let ver_tc_fl = u32::from_be_bytes([
+        data[offset], data[offset + 1], data[offset + 2], data[offset + 3],
+    ]);
+    let version = (ver_tc_fl >> 28) as u8;
+    let traffic_class = ((ver_tc_fl >> 20) & 0xFF) as u8;
+    let flow_label = ver_tc_fl & 0x000FFFFF;
+
+    if version != 6 {
+        anyhow::bail!("Not an IPv6 packet (version={})", version);
+    }
+
+    let payload_length = u16::from_be_bytes([data[offset + 4], data[offset + 5]]);
+    let next_header = data[offset + 6];
+    let hop_limit = data[offset + 7];
+
+    let src_addr = Ipv6Addr::from([
+        data[offset + 8], data[offset + 9], data[offset + 10], data[offset + 11],
+        data[offset + 12], data[offset + 13], data[offset + 14], data[offset + 15],
+        data[offset + 16], data[offset + 17], data[offset + 18], data[offset + 19],
+        data[offset + 20], data[offset + 21], data[offset + 22], data[offset + 23],
+    ]);
+    let dst_addr = Ipv6Addr::from([
+        data[offset + 24], data[offset + 25], data[offset + 26], data[offset + 27],
+        data[offset + 28], data[offset + 29], data[offset + 30], data[offset + 31],
+        data[offset + 32], data[offset + 33], data[offset + 34], data[offset + 35],
+        data[offset + 36], data[offset + 37], data[offset + 38], data[offset + 39],
+    ]);
+
+    // Parse extension headers
+    let mut ext_headers = Vec::new();
+    let mut current_offset = offset + 40;
+    let mut current_next_header = next_header;
+
+    // Known extension header types
+    const HOP_BY_HOP: u8 = 0;
+    const ROUTING: u8 = 43;
+    const FRAGMENT: u8 = 44;
+    const AUTH: u8 = 51;
+    const DEST_OPTIONS: u8 = 60;
+    const MOBILITY: u8 = 135;
+
+    while matches!(current_next_header,
+        HOP_BY_HOP | ROUTING | FRAGMENT | AUTH | DEST_OPTIONS | MOBILITY
+    ) {
+        if data.len() < current_offset + 8 {
+            anyhow::bail!("IPv6 extension header truncated");
+        }
+
+        let ext_next_header = data[current_offset];
+        let ext_len = data[current_offset + 1];
+        let ext_header_len = ((ext_len as usize) + 1) * 8;
+
+        if data.len() < current_offset + ext_header_len {
+            anyhow::bail!("IPv6 extension header truncated");
+        }
+
+        let ext_data = data[current_offset..current_offset + ext_header_len].to_vec();
+
+        let ext_header = match current_next_header {
+            HOP_BY_HOP => Ipv6ExtHeader::HopByHop { next_header: ext_next_header, data: ext_data },
+            ROUTING => Ipv6ExtHeader::Routing { next_header: ext_next_header, data: ext_data },
+            FRAGMENT => {
+                let frag_offset = u16::from_be_bytes([ext_data[2], ext_data[3]]) & 0x1FFF;
+                let more_fragments = (ext_data[3] & 0x01) != 0;
+                let id = u32::from_be_bytes([ext_data[4], ext_data[5], ext_data[6], ext_data[7]]);
+                Ipv6ExtHeader::Fragment { next_header: ext_next_header, id, offset: frag_offset, more_fragments, data: ext_data }
+            }
+            AUTH => Ipv6ExtHeader::Auth { next_header: ext_next_header, data: ext_data },
+            DEST_OPTIONS => Ipv6ExtHeader::DestOptions { next_header: ext_next_header, data: ext_data },
+            MOBILITY => Ipv6ExtHeader::Mobility { next_header: ext_next_header, data: ext_data },
+            _ => Ipv6ExtHeader::Unknown { next_header: ext_next_header, data: ext_data },
+        };
+
+        ext_headers.push(ext_header);
+        current_offset += ext_header_len;
+        current_next_header = ext_next_header;
+    }
+
+    let payload_start = current_offset;
+    let payload_len = payload_length as usize;
+    let payload = if data.len() >= payload_start + payload_len {
+        data[payload_start..payload_start + payload_len].to_vec()
+    } else {
+        data[payload_start..].to_vec()
+    };
+
+    let new_offset = current_offset;
+
+    Ok((Ipv6Header {
+        version,
+        traffic_class,
+        flow_label,
+        payload_length,
+        next_header,
+        hop_limit,
+        src_addr,
+        dst_addr,
+        extension_headers: ext_headers,
+        payload,
+    }, new_offset))
+}
+
+/// Check if packet is fragmented
+pub fn is_fragmented(header: &Ipv6Header) -> bool {
+    header.extension_headers.iter().any(|h| matches!(h, Ipv6ExtHeader::Fragment { .. }))
+}
+
+/// Get fragment key for reassembly
+pub fn fragment_key(header: &Ipv6Header) -> Option<(Ipv6Addr, Ipv6Addr, u32)> {
+    for h in &header.extension_headers {
+        if let Ipv6ExtHeader::Fragment { id, .. } = h {
+            return Some((header.src_addr, header.dst_addr, *id));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_ipv6() {
+        let packet = [
+            0x60, 0x00, 0x00, 0x00, // version=6, tc=0, flow=0
+            0x00, 0x14,             // payload_length=20
+            0x06,                   // next_header=TCP
+            0x40,                   // hop_limit=64
+            // src: 2001:db8::1
+            0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+            // dst: 2001:db8::2
+            0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+        ];
+        let (ip, offset) = parse(&packet, 0).unwrap();
+        assert_eq!(ip.version, 6);
+        assert_eq!(ip.next_header, 6); // TCP
+        assert_eq!(ip.src_addr, "2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap());
+        assert_eq!(ip.dst_addr, "2001:db8::2".parse::<std::net::Ipv6Addr>().unwrap());
+        assert_eq!(offset, 40);
+    }
+}

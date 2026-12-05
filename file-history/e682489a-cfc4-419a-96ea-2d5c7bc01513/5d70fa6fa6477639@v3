@@ -1,0 +1,35 @@
+#!/bin/bash
+# Auto-run script for netshield orchestrator - fully non-interactive
+# Usage: ./auto-run.sh
+
+set -euo pipefail
+
+# Get script directory (works from any location)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+# Export non-interactive flags for all skills
+export AUTO_APPROVE=1
+export NON_INTERACTIVE=1
+export CLAUDE_CODE_NON_INTERACTIVE=1
+export CLAUDE_CODE_AUTO_APPROVE=1
+
+# Create tmux session if not exists
+if ! tmux has-session -t netshield-auto 2>/dev/null; then
+    tmux new -d -s netshield-auto \
+      "cd \"$SCRIPT_DIR\" && export AUTO_APPROVE=1 NON_INTERACTIVE=1 CLAUDE_CODE_NON_INTERACTIVE=1 CLAUDE_CODE_AUTO_APPROVE=1 && /egregore:orchestrator 2>&1 | tee orchestrator.log"
+    echo "✅ Orchestrator iniciado en tmux session 'netshield-auto'"
+else
+    echo "⚠️  Session 'netshield-auto' ya existe. Reanudando..."
+    tmux send-keys -t netshield-auto "cd \"$SCRIPT_DIR\" && export AUTO_APPROVE=1 NON_INTERACTIVE=1 CLAUDE_CODE_NON_INTERACTIVE=1 CLAUDE_CODE_AUTO_APPROVE=1 && /egregore:orchestrator 2>&1 | tee -a orchestrator.log" Enter
+fi
+
+echo ""
+echo "📋 Comandos útiles:"
+echo "   Ver en vivo:     tmux attach -t netshield-auto"
+echo "   Desconectar:     Ctrl+B, luego D"
+echo "   Ver log:         tail -f \"$SCRIPT_DIR/orchestrator.log\""
+echo "   Ver log completo: cat \"$SCRIPT_DIR/orchestrator.log\""
+echo "   Matar session:   tmux kill-session -t netshield-auto"
+echo ""
+echo "🌙 ¡A dormir! El orchestrator correrá sin preguntar."

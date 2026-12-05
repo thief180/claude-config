@@ -1,0 +1,498 @@
+﻿//! Baseliner for Agent Framework
+//!
+//! This module provides baseline learning and anomaly detection capabilities:
+//! - Network traffic baselining (volume, protocols, connections)
+//! - User/entity behavior analytics (UEBA)
+//! - Seasonal trend detection
+//! - Automated baseline updates with drift detection
+//! - Anomaly scoring and alerting
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc, Timelike, Datelike, NaiveDate};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::{AgentMessage, Capability};
+
+/// Baseline types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BaselineType {
+    NetworkVolume, ProtocolDistribution, ConnectionPatterns, UserActivity,
+    ProcessBehavior, FileAccess, RegistryActivity, DnsQueries,
+    HttpTraffic, SslCertificates, Custom(String),
+}
+
+/// Baseline scope
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BaselineScope {
+    Global, Network(String), Host(String), User(String), Process(String), Service(String),
+}
+
+/// Time granularity for baselines
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TimeGranularity {
+    Minute, Hour, Day, Week, Month,
+}
+
+impl TimeGranularity {
+    pub fn duration(&self) -> Duration {
+        match self {
+            Self::Minute => Duration::from_secs(60),
+            Self::Hour => Duration::from_secs(3600),
+            Self::Day => Duration::from_secs(86400),
+            Self::Week => Duration::from_secs(604800),
+            Self::Month => Duration::from_secs(2592000),
+        }
+    }
+
+    pub fn bucket_key(&self, dt: DateTime<Utc>) -> String {
+        match self {
+            Self::Minute => dt.format("%Y-%m-%d %H:%M").to_string(),
+            Self::Hour => dt.format("%Y-%m-%d %H:00").to_string(),
+            Self::Day => dt.format("%Y-%m-%d").to_string(),
+            Self::Week => {
+                let week = dt.iso_week().week();
+                format!("{}-W{:02}", dt.year(), week)
+            }
+            Self::Month => dt.format("%Y-%m").to_string(),
+        }
+    }
+}
+
+/// Baseline data point
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselinePoint {
+    pub timestamp: DateTime<Utc>,
+    pub value: f64,
+    pub count: u64,
+    pub min: f64,
+    pub max: f64,
+    pub sum: f64,
+    pub sum_sq: f64,
+}
+
+impl BaselinePoint {
+    pub fn new(timestamp: DateTime<Utc>, value: f64) -> Self {
+        Self { timestamp, value, count: 1, min: value, max: value, sum: value, sum_sq: value * value }
+    }
+
+    pub fn merge(&mut self, other: &BaselinePoint) {
+        self.count += other.count;
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+        self.sum += other.sum;
+        self.sum_sq += other.sum_sq;
+        self.value = self.sum / self.count as f64;
+    }
+
+    pub fn mean(&self) -> f64 { self.value }
+    pub fn variance(&self) -> f64 {
+        if self.count < 2 { return 0.0; }
+        (self.sum_sq / self.count as f64) - (self.mean() * self.mean())
+    }
+    pub fn std_dev(&self) -> f64 { self.variance().sqrt() }
+    pub fn z_score(&self, value: f64) -> f64 {
+        let std = self.std_dev();
+        if std == 0.0 { 0.0 } else { (value - self.mean()) / std }
+    }
+}
+
+/// Baseline model for a specific metric
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineModel {
+    pub model_id: Uuid,
+    pub baseline_type: BaselineType,
+    pub scope: BaselineScope,
+    pub granularity: TimeGranularity,
+    pub dimensions: HashMap<String, String>, // e.g., protocol=tcp, port=443
+    pub buckets: HashMap<String, BaselinePoint>, // keyed by bucket_key
+    pub global_stats: GlobalStats,
+    pub seasonality: Option<SeasonalityModel>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub training_window: Duration,
+    pub min_samples: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalStats {
+    pub count: u64, pub mean: f64, pub std_dev: f64,
+    pub min: f64, pub max: f64, pub median: f64,
+    pub p25: f64, pub p75: f64, pub p95: f64, pub p99: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeasonalityModel {
+    pub period: SeasonalityPeriod,
+    pub coefficients: Vec<f64>,
+    pub strength: f64,
+    pub last_updated: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeasonalityPeriod { Daily, Weekly, Monthly, Yearly, Custom(Duration) }
+
+/// Anomaly detection result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnomalyResult {
+    pub anomaly_id: Uuid,
+    pub model_id: Uuid,
+    pub timestamp: DateTime<Utc>,
+    pub observed_value: f64,
+    pub expected_value: f64,
+    pub deviation: f64,
+    pub z_score: f64,
+    pub severity: AnomalySeverity,
+    pub anomaly_type: AnomalyType,
+    pub context: HashMap<String, serde_json::Value>,
+    pub baseline_point: Option<BaselinePoint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnomalySeverity { Info, Low, Medium, High, Critical }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnomalyType { Spike, Drop, TrendChange, SeasonalDeviation, NewPattern, VolumeAnomaly }
+
+/// Baseline update event
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum BaselineEvent {
+    ModelCreated(BaselineModel),
+    ModelUpdated { model_id: Uuid, samples_added: usize },
+    AnomalyDetected(AnomalyResult),
+    DriftDetected { model_id: Uuid, drift_score: f64, details: String },
+    SeasonalityUpdated { model_id: Uuid, period: SeasonalityPeriod },
+    ModelRetired { model_id: Uuid, reason: String },
+}
+
+/// Baseliner engine
+pub struct Baseliner {
+    models: DashMap<Uuid, BaselineModel>,
+    models_by_type_scope: DashMap<(BaselineType, BaselineScope), Vec<Uuid>>,
+    data_buffer: DashMap<Uuid, Vec<BaselinePoint>>,
+    config: BaselinerConfig,
+    event_sender: mpsc::UnboundedSender<BaselineEvent>,
+    anomaly_sender: mpsc::UnboundedSender<AnomalyResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselinerConfig {
+    pub default_training_window: Duration,
+    pub default_granularity: TimeGranularity,
+    pub min_samples_for_baseline: usize,
+    pub anomaly_z_threshold: f64,
+    pub drift_detection_window: Duration,
+    pub drift_threshold: f64,
+    pub seasonality_detection_enabled: bool,
+    pub max_models: usize,
+    pub buffer_flush_interval: Duration,
+    pub buffer_max_size: usize,
+}
+
+impl Default for BaselinerConfig {
+    fn default() -> Self {
+        Self {
+            default_training_window: Duration::from_secs(86400 * 30), // 30 days
+            default_granularity: TimeGranularity::Hour,
+            min_samples_for_baseline: 100,
+            anomaly_z_threshold: 3.0,
+            drift_detection_window: Duration::from_secs(86400 * 7), // 7 days
+            drift_threshold: 0.3,
+            seasonality_detection_enabled: true,
+            max_models: 10000,
+            buffer_flush_interval: Duration::from_secs(60),
+            buffer_max_size: 10000,
+        }
+    }
+}
+
+impl Baseliner {
+    pub fn new(config: BaselinerConfig, event_sender: mpsc::UnboundedSender<BaselineEvent>, anomaly_sender: mpsc::UnboundedSender<AnomalyResult>) -> Self {
+        Self { models: DashMap::new(), models_by_type_scope: DashMap::new(), data_buffer: DashMap::new(), config, event_sender, anomaly_sender }
+    }
+
+    pub fn create_model(&self, baseline_type: BaselineType, scope: BaselineScope, dimensions: HashMap<String, String>, granularity: Option<TimeGranularity>) -> Result<Uuid> {
+        if self.models.len() >= self.config.max_models { return Err(anyhow::anyhow!("Max models reached")); }
+
+        let model_id = Uuid::new_v4();
+        let now = Utc::now();
+        let model = BaselineModel {
+            model_id, baseline_type, scope, granularity: granularity.unwrap_or(self.config.default_granularity),
+            dimensions, buckets: HashMap::new(),
+            global_stats: GlobalStats { count: 0, mean: 0.0, std_dev: 0.0, min: f64::MAX, max: f64::MIN, median: 0.0, p25: 0.0, p75: 0.0, p95: 0.0, p99: 0.0 },
+            seasonality: None, created_at: now, updated_at: now,
+            training_window: self.config.default_training_window, min_samples: self.config.min_samples_for_baseline,
+        };
+
+        self.models.insert(model_id, model);
+        self.models_by_type_scope.entry((baseline_type, scope)).or_default().push(model_id);
+        let _ = self.event_sender.send(BaselineEvent::ModelCreated(self.models.get(&model_id).unwrap().clone()));
+        info!("Created baseline model: {} for {:?}/{:?}", model_id, baseline_type, scope);
+        Ok(model_id)
+    }
+
+    pub fn get_model(&self, model_id: &Uuid) -> Option<BaselineModel> {
+        self.models.get(model_id).map(|m| m.clone())
+    }
+
+    pub fn find_models(&self, baseline_type: BaselineType, scope: BaselineScope) -> Vec<BaselineModel> {
+        self.models_by_type_scope.get(&(baseline_type, scope))
+            .map(|ids| ids.iter().filter_map(|id| self.models.get(id).map(|m| m.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    pub async fn add_sample(&self, model_id: &Uuid, value: f64, timestamp: Option<DateTime<Utc>>, dimensions: Option<HashMap<String, String>>) -> Result<()> {
+        let ts = timestamp.unwrap_or_else(Utc::now);
+        let model = self.models.get_mut(model_id).ok_or_else(|| anyhow::anyhow!("Model not found"))?;
+
+        // Verify dimensions match
+        if let Some(dims) = dimensions {
+            for (k, v) in dims { if model.dimensions.get(k) != Some(&v) { return Err(anyhow::anyhow!("Dimension mismatch")); } }
+        }
+
+        let bucket_key = model.granularity.bucket_key(ts);
+        let point = BaselinePoint::new(ts, value);
+
+        model.buckets.entry(bucket_key.clone())
+            .and_modify(|existing| existing.merge(&point))
+            .or_insert(point);
+
+        model.updated_at = Utc::now();
+        self.update_global_stats(model_id).await?;
+        self.check_anomaly(model_id, value, ts).await?;
+        self.check_drift(model_id).await?;
+
+        Ok(())
+    }
+
+    pub async fn add_samples_batch(&self, model_id: &Uuid, samples: Vec<(DateTime<Utc>, f64)>) -> Result<usize> {
+        let mut added = 0;
+        for (ts, value) in samples {
+            if self.add_sample(model_id, value, Some(ts), None).await.is_ok() { added += 1; }
+        }
+        Ok(added)
+    }
+
+    async fn update_global_stats(&self, model_id: &Uuid) -> Result<()> {
+        let mut model = self.models.get_mut(model_id).ok_or_else(|| anyhow::anyhow!("Model not found"))?;
+        let values: Vec<f64> = model.buckets.values().map(|b| b.value).collect();
+        if values.is_empty() { return Ok(()); }
+
+        let mut sorted = values.clone(); sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let count = sorted.len() as u64;
+        let sum: f64 = sorted.iter().sum();
+        let mean = sum / count as f64;
+        let variance = sorted.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count as f64;
+        let std_dev = variance.sqrt();
+
+        model.global_stats = GlobalStats {
+            count, mean, std_dev,
+            min: sorted[0], max: sorted[count as usize - 1],
+            median: percentile(&sorted, 0.5), p25: percentile(&sorted, 0.25),
+            p75: percentile(&sorted, 0.75), p95: percentile(&sorted, 0.95), p99: percentile(&sorted, 0.99),
+        };
+        Ok(())
+    }
+
+    async fn check_anomaly(&self, model_id: &Uuid, value: f64, timestamp: DateTime<Utc>) -> Result<()> {
+        let model = self.models.get(model_id).ok_or_else(|| anyhow::anyhow!("Model not found"))?;
+        if model.buckets.len() < model.min_samples { return Ok(()); }
+
+        let bucket_key = model.granularity.bucket_key(timestamp);
+        let baseline_point = model.buckets.get(&bucket_key);
+
+        let expected = baseline_point.map(|b| b.mean()).unwrap_or(model.global_stats.mean);
+        let deviation = value - expected;
+        let z_score = baseline_point.map(|b| b.z_score(value)).unwrap_or(if model.global_stats.std_dev > 0.0 { deviation / model.global_stats.std_dev } else { 0.0 });
+
+        if z_score.abs() > self.config.anomaly_z_threshold {
+            let severity = match z_score.abs() {
+                z if z > 5.0 => AnomalySeverity::Critical,
+                z if z > 4.0 => AnomalySeverity::High,
+                z if z > 3.0 => AnomalySeverity::Medium,
+                _ => AnomalySeverity::Low,
+            };
+
+            let anomaly_type = if deviation > 0.0 { AnomalyType::Spike } else { AnomalyType::Drop };
+            if z_score.abs() > 4.0 && model.buckets.len() > 100 { /* could be trend change */ }
+
+            let anomaly = AnomalyResult {
+                anomaly_id: Uuid::new_v4(), model_id: *model_id, timestamp, observed_value: value,
+                expected_value: expected, deviation, z_score, severity, anomaly_type,
+                context: model.dimensions.clone(), baseline_point: baseline_point.cloned(),
+            };
+
+            let _ = self.anomaly_sender.send(anomaly.clone());
+            let _ = self.event_sender.send(BaselineEvent::AnomalyDetected(anomaly));
+        }
+        Ok(())
+    }
+
+    async fn check_drift(&self, model_id: &Uuid) -> Result<()> {
+        let model = self.models.get(model_id).ok_or_else(|| anyhow::anyhow!("Model not found"))?;
+        if model.buckets.len() < 2 { return Ok(()); }
+
+        let now = Utc::now();
+        let window_start = now - self.config.drift_detection_window;
+        let recent_buckets: Vec<_> = model.buckets.iter()
+            .filter(|(k, _)| model.granularity.bucket_key(Utc::now()) >= *k) // simplified
+            .collect();
+
+        if recent_buckets.len() < 10 { return Ok(()); }
+
+        let recent_mean = recent_buckets.iter().map(|(_, v)| v.value).sum::<f64>() / recent_buckets.len() as f64;
+        let overall_mean = model.global_stats.mean;
+
+        if overall_mean != 0.0 {
+            let drift_score = (recent_mean - overall_mean).abs() / overall_mean;
+            if drift_score > self.config.drift_threshold {
+                let _ = self.event_sender.send(BaselineEvent::DriftDetected {
+                    model_id: *model_id, drift_score,
+                    details: format!("Recent mean {} vs overall mean {}", recent_mean, overall_mean),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn detect_seasonality(&self, model_id: &Uuid) -> Result<Option<SeasonalityModel>> {
+        if !self.config.seasonality_detection_enabled { return Ok(None); }
+        let model = self.models.get(model_id).ok_or_else(|| anyhow::anyhow!("Model not found"))?;
+        if model.buckets.len() < 168 { return Ok(None); } // Need at least a week of hourly data
+
+        // Simplified seasonality detection - would use FFT or STL decomposition in production
+        let values: Vec<f64> = model.buckets.values().map(|b| b.value).collect();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+
+        // Check for daily pattern (24-hour cycle)
+        let mut daily_correlation = 0.0;
+        let mut count = 0;
+        for i in 24..values.len() {
+            daily_correlation += (values[i] - mean) * (values[i - 24] - mean);
+            count += 1;
+        }
+        daily_correlation = if count > 0 && variance > 0.0 { daily_correlation / (count as f64 * variance) } else { 0.0 };
+
+        if daily_correlation > 0.5 {
+            let seasonality = SeasonalityModel {
+                period: SeasonalityPeriod::Daily, coefficients: vec![daily_correlation],
+                strength: daily_correlation, last_updated: Utc::now(),
+            };
+            if let Some(mut m) = self.models.get_mut(model_id) {
+                m.seasonality = Some(seasonality.clone());
+                let _ = self.event_sender.send(BaselineEvent::SeasonalityUpdated { model_id: *model_id, period: SeasonalityPeriod::Daily });
+            }
+            return Ok(Some(seasonality));
+        }
+        Ok(None)
+    }
+
+    pub fn get_anomalies(&self, model_id: &Uuid, since: DateTime<Utc>) -> Vec<AnomalyResult> {
+        // Would query anomaly store in real implementation
+        Vec::new()
+    }
+
+    pub fn list_models(&self) -> Vec<BaselineModel> {
+        self.models.iter().map(|m| m.clone()).collect()
+    }
+
+    pub fn delete_model(&self, model_id: &Uuid) -> Result<()> {
+        if let Some((_, model)) = self.models.remove(model_id) {
+            if let Some(mut vec) = self.models_by_type_scope.get_mut(&(model.baseline_type, model.scope)) {
+                vec.retain(|id| id != model_id);
+            }
+            let _ = self.event_sender.send(BaselineEvent::ModelRetired { model_id: *model_id, reason: "Deleted by user".to_string() });
+            Ok(())
+        } else { Err(anyhow::anyhow!("Model not found")) }
+    }
+
+    pub fn stats(&self) -> BaselinerStats {
+        BaselinerStats {
+            total_models: self.models.len(),
+            models_by_type: self.models_by_type_scope.iter().map(|e| (format!("{:?}/{:?}", e.key().0, e.key().1), e.len())).collect(),
+            total_samples: self.models.iter().map(|m| m.buckets.len()).sum(),
+            buffer_size: self.data_buffer.iter().map(|b| b.len()).sum(),
+        }
+    }
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() { return 0.0; }
+    let idx = (p * (sorted.len() - 1) as f64).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselinerStats {
+    pub total_models: usize,
+    pub models_by_type: HashMap<String, usize>,
+    pub total_samples: usize,
+    pub buffer_size: usize,
+}
+
+/// Network traffic baseliner specialization
+pub struct NetworkBaseliner {
+    baseliner: Baseliner,
+}
+
+impl NetworkBaseliner {
+    pub fn new(config: BaselinerConfig, event_sender: mpsc::UnboundedSender<BaselineEvent>, anomaly_sender: mpsc::UnboundedSender<AnomalyResult>) -> Self {
+        Self { baseliner: Baseliner::new(config, event_sender, anomaly_sender) }
+    }
+
+    pub async fn baseline_network_volume(&self, network: &str, granularity: TimeGranularity) -> Result<Uuid> {
+        let scope = BaselineScope::Network(network.to_string());
+        let dims = HashMap::from([("direction".to_string(), "both".to_string())]);
+        self.baseliner.create_model(BaselineType::NetworkVolume, scope, dims, Some(granularity))
+    }
+
+    pub async fn baseline_protocol_distribution(&self, network: &str) -> Result<Uuid> {
+        let scope = BaselineScope::Network(network.to_string());
+        let dims = HashMap::from([("protocol".to_string(), "all".to_string())]);
+        self.baseliner.create_model(BaselineType::ProtocolDistribution, scope, dims, Some(TimeGranularity::Hour))
+    }
+
+    pub async fn record_flow(&self, model_id: &Uuid, bytes: u64, packets: u64, timestamp: DateTime<Utc>) -> Result<()> {
+        self.baseliner.add_sample(model_id, bytes as f64, Some(timestamp), None).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)] mod tests {
+    use super::*;
+    #[tokio::test] async fn test_baseliner_creation() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (atx, _arx) = mpsc::unbounded_channel();
+        let baseliner = Baseliner::new(BaselinerConfig::default(), tx, atx);
+        assert_eq!(baseliner.config.anomaly_z_threshold, 3.0);
+    }
+    #[tokio::test] async fn test_model_creation() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (atx, _arx) = mpsc::unbounded_channel();
+        let baseliner = Baseliner::new(BaselinerConfig::default(), tx, atx);
+        let id = baseliner.create_model(BaselineType::NetworkVolume, BaselineScope::Global, HashMap::new(), None).unwrap();
+        let model = baseliner.get_model(&id).unwrap();
+        assert_eq!(model.baseline_type, BaselineType::NetworkVolume);
+    }
+    #[tokio::test] async fn test_baseline_point() {
+        let mut p1 = BaselinePoint::new(Utc::now(), 10.0);
+        let p2 = BaselinePoint::new(Utc::now(), 20.0);
+        p1.merge(&p2);
+        assert_eq!(p1.count, 2); assert_eq!(p1.mean(), 15.0);
+        assert!((p1.std_dev() - 5.0).abs() < 0.01);
+    }
+    #[tokio::test] async fn test_time_granularity() {
+        let dt = DateTime::parse_from_rfc3339("2024-01-15T14:30:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(TimeGranularity::Hour.bucket_key(dt), "2024-01-15 14:00");
+        assert_eq!(TimeGranularity::Day.bucket_key(dt), "2024-01-15");
+    }
+}

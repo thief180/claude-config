@@ -1,0 +1,45 @@
+[package]
+name = "netsword-detection"
+version = "0.1.0"
+edition = "2021"
+description = "Detection engine with Sigma rules, custom DSL, and WASM plugins"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/netsword/netsword"
+categories = ["security", "network", "detection"]
+keywords = ["ids", "ips", "sigma", "dsl", "wasm"]
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+regex = { workspace = true }
+glob = { workspace = true }
+notify = { workspace = true }
+tokio = { workspace = true, features = ["fs", "sync", "time", "macros"] }
+dashmap = { workspace = true }
+parking_lot = { workspace = true }
+tracing = { workspace = true }
+yaml-rust2 = { workspace = true }
+serde_yaml = { workspace = true }
+uuid = { workspace = true }
+pest = { workspace = true, features = ["pretty-print"] }
+pest_derive = { workspace = true }
+wasmtime = { workspace = true }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["metrics", "trace"] }
+
+# Telemetry
+netsword-telemetry = { path = "../telemetry" }
+prometheus = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+proptest = { workspace = true }
+criterion = { workspace = true }
+
+[features]
+default = ["sigma", "dsl", "wasm"]
+sigma = []
+dsl = []
+wasm = []

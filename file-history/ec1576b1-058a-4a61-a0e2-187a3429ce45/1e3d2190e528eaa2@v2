@@ -1,0 +1,13 @@
+"""
+Analytics Package for Perfume Marketing Automation.
+"""
+
+from analytics.ab_testing import ABTestManager
+from analytics.attribution import AttributionEngine
+from analytics.performance_tracker import PerformanceTracker
+
+__all__ = [
+    "PerformanceTracker",
+    "ABTestManager",
+    "AttributionEngine",
+]

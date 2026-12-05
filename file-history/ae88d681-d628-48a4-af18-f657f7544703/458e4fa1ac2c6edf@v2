@@ -1,0 +1,706 @@
+"""
+Job Analyzer - Phase 2: Analyze job descriptions, extract structured requirements.
+"""
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass, field, asdict
+from enum import Enum
+
+from core.models import Job, JobSource
+
+
+class RequirementType(Enum):
+    HARD_SKILL = "hard_skill"
+    SOFT_SKILL = "soft_skill"
+    EDUCATION = "education"
+    EXPERIENCE = "experience"
+    CERTIFICATION = "certification"
+    LANGUAGE = "language"
+    TOOL = "tool"
+    METHODOLOGY = "methodology"
+
+
+class SeniorityLevel(Enum):
+    INTERN = "intern"
+    JUNIOR = "junior"
+    MID = "mid"
+    SENIOR = "senior"
+    LEAD = "lead"
+    PRINCIPAL = "principal"
+    STAFF = "staff"
+    EXECUTIVE = "executive"
+
+
+class WorkMode(Enum):
+    REMOTE = "remote"
+    HYBRID = "hybrid"
+    ONSITE = "onsite"
+    FLEXIBLE = "flexible"
+
+
+class ContractType(Enum):
+    FULL_TIME = "full_time"
+    PART_TIME = "part_time"
+    CONTRACT = "contract"
+    FREELANCE = "freelance"
+    INTERNSHIP = "internship"
+    TEMPORARY = "temporary"
+
+
+@dataclass
+class ExtractedRequirement:
+    """A single extracted requirement from JD."""
+    type: RequirementType
+    text: str
+    normalized: str
+    confidence: float = 1.0
+    is_mandatory: bool = True
+    category: str = ""  # e.g., "programming", "cloud", "database"
+    context: str = ""  # Surrounding text for evidence
+
+
+@dataclass
+class CompanyInfo:
+    """Enriched company information."""
+    name: str
+    domain: str = ""
+    size: str = ""  # startup, smb, enterprise
+    industry: str = ""
+    glassdoor_rating: float = 0.0
+    glassdoor_reviews: int = 0
+    crunchbase_funding: str = ""
+    tech_stack: list[str] = field(default_factory=list)
+    culture_signals: list[str] = field(default_factory=list)
+    benefits: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SalaryEstimate:
+    """Salary estimation from multiple sources."""
+    min_annual: int = 0
+    max_annual: int = 0
+    currency: str = "USD"
+    period: str = "yearly"
+    source: str = "estimated"
+    confidence: float = 0.5
+    breakdown: dict = field(default_factory=dict)
+
+
+@dataclass
+class AnalyzedJob:
+    """Fully analyzed job with structured data."""
+    # Original job data
+    job: Job
+
+    # Extracted requirements
+    requirements: list[ExtractedRequirement] = field(default_factory=list)
+    hard_skills: list[str] = field(default_factory=list)
+    soft_skills: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    methodologies: list[str] = field(default_factory=list)
+    certifications: list[str] = field(default_factory=list)
+    languages: list[str] = field(default_factory=list)
+    education_requirements: list[str] = field(default_factory=list)
+
+    # Experience & seniority
+    experience_years_min: int = 0
+    experience_years_max: int = 10
+    seniority: SeniorityLevel = SeniorityLevel.MID
+    seniority_confidence: float = 0.5
+
+    # Work details
+    work_mode: WorkMode = WorkMode.FLEXIBLE
+    contract_type: ContractType = ContractType.FULL_TIME
+    location_details: str = ""
+    remote_policy: str = ""
+
+    # Compensation
+    salary: SalaryEstimate = field(default_factory=SalaryEstimate)
+
+    # Company enrichment
+    company_info: CompanyInfo = None
+
+    # Culture & red flags
+    culture_signals: list[str] = field(default_factory=list)
+    red_flags: list[str] = field(default_factory=list)
+    green_flags: list[str] = field(default_factory=list)
+
+    # Metadata
+    analyzed_at: datetime = field(default_factory=datetime.now)
+    analyzer_version: str = "1.0"
+    analysis_confidence: float = 0.0
+
+    def to_dict(self) -> dict:
+        data = asdict(self)
+        data['job'] = self.job.to_dict()
+        data['requirements'] = [asdict(r) for r in self.requirements]
+        data['company_info'] = asdict(self.company_info) if self.company_info else None
+        data['salary'] = asdict(self.salary)
+        data['analyzed_at'] = self.analyzed_at.isoformat()
+        return data
+
+
+class JobAnalyzer:
+    """Analyze job descriptions and extract structured requirements."""
+
+    # Skill taxonomies for normalization
+    SKILL_CATEGORIES = {
+        'programming': {
+            'python', 'javascript', 'typescript', 'java', 'c++', 'c#', 'go', 'rust',
+            'ruby', 'php', 'swift', 'kotlin', 'scala', 'r', 'matlab', 'sql',
+            'html', 'css', 'scss', 'sass', 'bash', 'powershell', 'perl', 'lua'
+        },
+        'frontend': {
+            'react', 'vue', 'angular', 'next.js', 'nuxt', 'svelte', 'remix',
+            'webpack', 'vite', 'rollup', 'esbuild', 'tailwind', 'bootstrap',
+            'styled-components', 'emotion', 'redux', 'mobx', 'recoil', 'zustand',
+            'jest', 'vitest', 'cypress', 'playwright', 'storybook', 'webpack'
+        },
+        'backend': {
+            'django', 'flask', 'fastapi', 'spring', 'express', 'nest.js', 'rails',
+            'laravel', '.net', 'node.js', 'gin', 'echo', 'fiber', 'actix',
+            'graphql', 'rest', 'grpc', 'api', 'microservices', 'serverless'
+        },
+        'database': {
+            'postgresql', 'mysql', 'mongodb', 'redis', 'elasticsearch', 'sqlite',
+            'dynamodb', 'cassandra', 'oracle', 'sql server', 'mariadb', 'cockroachdb',
+            'prisma', 'sqlalchemy', 'orm', 'migrations', 'replication'
+        },
+        'cloud': {
+            'aws', 'azure', 'gcp', 'docker', 'kubernetes', 'terraform', 'ansible',
+            'jenkins', 'gitlab ci', 'github actions', 'circleci', 'helm', 'prometheus',
+            'grafana', 'linux', 'bash', 'ci/cd', 'argo', 'flux', 'istio', 'linkerd'
+        },
+        'data': {
+            'pandas', 'numpy', 'scikit-learn', 'tensorflow', 'pytorch', 'keras',
+            'spark', 'hadoop', 'kafka', 'airflow', 'dbt', 'tableau', 'power bi',
+            'ml', 'ai', 'machine learning', 'deep learning', 'nlp', 'computer vision'
+        },
+        'tools': {
+            'git', 'jira', 'confluence', 'figma', 'sketch', 'adobe', 'photoshop',
+            'vs code', 'intellij', 'vim', 'postman', 'swagger', 'openapi'
+        }
+    }
+
+    SOFT_SKILLS = {
+        'communication', 'teamwork', 'leadership', 'problem solving', 'adaptability',
+        'time management', 'collaboration', 'mentoring', 'critical thinking',
+        'creativity', 'organization', 'proactive', 'ownership', 'accountability',
+        'empathy', 'conflict resolution', 'decision making', 'strategic thinking'
+    }
+
+    CERTIFICATIONS = {
+        'aws certified', 'azure certified', 'gcp certified', 'ckad', 'cka', 'ckad',
+        'pmp', 'scrum master', 'safe', 'istqb', 'comptia', 'cissp', 'cisa',
+        'google cloud', 'microsoft certified', 'oracle certified'
+    }
+
+    RED_FLAGS = [
+        'rockstar', 'ninja', 'guru', 'wizard', 'unicorn', '10x',
+        'work hard play hard', 'fast-paced', 'wear many hats',
+        'unpaid overtime', 'crunch time', '24/7', 'on call',
+        'equity only', 'deferred salary', 'commission only',
+        'immediate start', 'urgent', 'asap', 'flexible hours (means overtime)',
+        'startup mentality', 'hustle culture', 'move fast break things'
+    ]
+
+    GREEN_FLAGS = [
+        'work-life balance', 'remote first', 'async communication',
+        'learning budget', 'conference budget', 'mentorship program',
+        'career progression', 'transparent salary', 'profit sharing',
+        '4-day week', 'flexible schedule', 'parental leave',
+        'mental health', 'wellness budget', 'ergonomic budget'
+    ]
+
+    def __init__(self):
+        self.skill_lookup = self._build_skill_lookup()
+        self.compiled_patterns = self._compile_patterns()
+
+    def _build_skill_lookup(self) -> dict[str, str]:
+        """Build lookup from skill to category."""
+        lookup = {}
+        for category, skills in self.SKILL_CATEGORIES.items():
+            for skill in skills:
+                lookup[skill.lower()] = category
+        return lookup
+
+    def _compile_patterns(self) -> dict:
+        """Compile regex patterns for extraction."""
+        return {
+            'years_experience': re.compile(
+                r'(\d+)\+?\s*(?:years?|años?)\s*(?:of\s*)?(?:experience|experiencia|exp)',
+                re.IGNORECASE
+            ),
+            'years_range': re.compile(
+                r'(\d+)\s*[-–]\s*(\d+)\s*(?:years?|años?)',
+                re.IGNORECASE
+            ),
+            'salary': re.compile(
+                r'(?:salary|salario|compensation|compensación)\s*[:$€£]?\s*(\d{1,3}(?:[,.\s]\d{3})*(?:[.,]\d{2})?)\s*[-–]\s*(\d{1,3}(?:[,.\s]\d{3})*(?:[.,]\d{2})?)',
+                re.IGNORECASE
+            ),
+            'salary_single': re.compile(
+                r'(?:salary|salario|compensation|compensación)\s*[:$€£]?\s*(\d{1,3}(?:[,.\s]\d{3})*(?:[.,]\d{2})?)',
+                re.IGNORECASE
+            ),
+            'degree': re.compile(
+                r'\b(?:bachelor|master|phd|doctorado|licenciatura|grado|mba|msc|bsc|b\.?s\.?|m\.?s\.?|ph\.?d\.?)\b',
+                re.IGNORECASE
+            ),
+            'seniority': re.compile(
+                r'\b(?:junior|jr|senior|sr|lead|principal|staff|intern|trainee|entry.level|mid.level)\b',
+                re.IGNORECASE
+            ),
+            'work_mode': re.compile(
+                r'\b(?:remote|remoto|hybrid|hibrido|híbrido|onsite|presencial|flexible)\b',
+                re.IGNORECASE
+            ),
+            'contract': re.compile(
+                r'\b(?:full.time|part.time|contract|freelance|internship|temporary|permanent)\b',
+                re.IGNORECASE
+            ),
+            'requirements_section': re.compile(
+                r'(?:requirements?|requisitos?|qualifications?|calificaciones?|what you.ll need|what we.re looking for|buscamos|necesitamos)[:\s]*\n(.*?)(?:\n\n|\n[A-Z][a-z]+:|$)',
+                re.IGNORECASE | re.DOTALL
+            ),
+            'bullet_points': re.compile(
+                r'[\n\r][\s]*[-•*▪▫·]\s*(.+?)(?=[\n\r][\s]*[-•*▪▫·]|\n\n|$)',
+                re.DOTALL
+            )
+        }
+
+    def analyze(self, job: Job) -> AnalyzedJob:
+        """Analyze a job and extract structured requirements."""
+        analyzed = AnalyzedJob(job=job)
+
+        # Combine all text for analysis
+        full_text = f"{job.title} {job.description} {' '.join(job.requirements)}"
+        full_text_lower = full_text.lower()
+
+        # Extract requirements from requirements section
+        analyzed.requirements = self._extract_requirements(job)
+
+        # Categorize requirements
+        self._categorize_requirements(analyzed)
+
+        # Extract experience
+        self._extract_experience(analyzed, full_text_lower)
+
+        # Extract seniority
+        self._extract_seniority(analyzed, full_text_lower, job.title)
+
+        # Extract work mode
+        self._extract_work_mode(analyzed, full_text_lower)
+
+        # Extract contract type
+        self._extract_contract_type(analyzed, full_text_lower)
+
+        # Extract salary
+        self._extract_salary(analyzed, full_text_lower)
+
+        # Extract education
+        self._extract_education(analyzed, full_text_lower)
+
+        # Company enrichment
+        analyzed.company_info = self._enrich_company(job)
+
+        # Culture signals
+        self._analyze_culture(analyzed, full_text_lower)
+
+        # Calculate confidence
+        analyzed.analysis_confidence = self._calculate_confidence(analyzed)
+
+        return analyzed
+
+    def _extract_requirements(self, job: Job) -> list[ExtractedRequirement]:
+        """Extract individual requirements from job."""
+        requirements = []
+        full_text = f"{job.description} {' '.join(job.requirements)}"
+
+        # Try to find requirements section
+        req_match = self.compiled_patterns['requirements_section'].search(full_text)
+        req_text = req_match.group(1) if req_match else full_text
+
+        # Extract bullet points
+        bullets = self.compiled_patterns['bullet_points'].findall(req_text)
+
+        for bullet in bullets:
+            bullet = bullet.strip()
+            if len(bullet) < 10:
+                continue
+
+            # Determine requirement type
+            req_type = self._classify_requirement(bullet)
+
+            # Normalize
+            normalized = self._normalize_requirement(bullet, req_type)
+
+            # Check if mandatory
+            is_mandatory = not any(w in bullet.lower() for w in ['nice to have', 'preferred', 'bonus', 'plus', 'opcional', 'deseable'])
+
+            requirements.append(ExtractedRequirement(
+                type=req_type,
+                text=bullet,
+                normalized=normalized,
+                confidence=0.9 if is_mandatory else 0.6,
+                is_mandatory=is_mandatory,
+                category=self.skill_lookup.get(normalized.lower(), ''),
+                context=bullet[:200]
+            ))
+
+        # Also extract from inline text
+        inline_reqs = self._extract_inline_requirements(full_text)
+        requirements.extend(inline_reqs)
+
+        # Deduplicate
+        seen = set()
+        unique = []
+        for r in requirements:
+            key = (r.type.value, r.normalized.lower())
+            if key not in seen:
+                seen.add(key)
+                unique.append(r)
+
+        return unique
+
+    def _classify_requirement(self, text: str) -> RequirementType:
+        """Classify a requirement by type."""
+        text_lower = text.lower()
+
+        # Check for certifications
+        for cert in self.CERTIFICATIONS:
+            if cert in text_lower:
+                return RequirementType.CERTIFICATION
+
+        # Check for soft skills
+        for skill in self.SOFT_SKILLS:
+            if skill in text_lower:
+                return RequirementType.SOFT_SKILL
+
+        # Check for education
+        if self.compiled_patterns['degree'].search(text):
+            return RequirementType.EDUCATION
+
+        # Check for experience
+        if 'year' in text_lower or 'año' in text_lower:
+            if 'experience' in text_lower or 'experiencia' in text_lower:
+                return RequirementType.EXPERIENCE
+
+        # Check for languages
+        lang_keywords = ['english', 'spanish', 'español', 'portuguese', 'português', 'french', 'français', 'german', 'deutsch']
+        for lang in lang_keywords:
+            if lang in text_lower:
+                return RequirementType.LANGUAGE
+
+        # Check for tools/methodologies
+        tool_keywords = ['agile', 'scrum', 'kanban', 'jira', 'git', 'docker', 'kubernetes', 'ci/cd', 'tdd', 'bdd']
+        for tool in tool_keywords:
+            if tool in text_lower:
+                return RequirementType.TOOL
+
+        # Default to hard skill
+        return RequirementType.HARD_SKILL
+
+    def _normalize_requirement(self, text: str, req_type: RequirementType) -> str:
+        """Normalize requirement text to standard form."""
+        text_lower = text.lower()
+
+        # For skills, find canonical name
+        if req_type in [RequirementType.HARD_SKILL, RequirementType.TOOL]:
+            for canonical, category in self.skill_lookup.items():
+                if canonical in text_lower:
+                    return canonical
+
+        # For soft skills, return the matched skill
+        if req_type == RequirementType.SOFT_SKILL:
+            for skill in self.SOFT_SKILLS:
+                if skill in text_lower:
+                    return skill
+
+        # For certifications
+        if req_type == RequirementType.CERTIFICATION:
+            for cert in self.CERTIFICATIONS:
+                if cert in text_lower:
+                    return cert
+
+        # Return cleaned text
+        return text.strip()[:100]
+
+    def _extract_inline_requirements(self, text: str) -> list[ExtractedRequirement]:
+        """Extract requirements mentioned inline in text."""
+        requirements = []
+
+        # Find skill mentions
+        for skill, category in self.skill_lookup.items():
+            if f' {skill} ' in f' {text.lower()} ' or f'{skill}.' in text.lower() or f'{skill},' in text.lower():
+                requirements.append(ExtractedRequirement(
+                    type=RequirementType.HARD_SKILL,
+                    text=f"Experience with {skill}",
+                    normalized=skill,
+                    confidence=0.7,
+                    is_mandatory=True,
+                    category=category
+                ))
+
+        return requirements
+
+    def _categorize_requirements(self, analyzed: AnalyzedJob):
+        """Categorize extracted requirements into lists."""
+        for req in analyzed.requirements:
+            normalized = req.normalized.lower()
+
+            if req.type == RequirementType.HARD_SKILL:
+                if normalized not in analyzed.hard_skills:
+                    analyzed.hard_skills.append(normalized)
+            elif req.type == RequirementType.SOFT_SKILL:
+                if normalized not in analyzed.soft_skills:
+                    analyzed.soft_skills.append(normalized)
+            elif req.type == RequirementType.TOOL:
+                if normalized not in analyzed.tools:
+                    analyzed.tools.append(normalized)
+            elif req.type == RequirementType.METHODOLOGY:
+                if normalized not in analyzed.methodologies:
+                    analyzed.methodologies.append(normalized)
+            elif req.type == RequirementType.CERTIFICATION:
+                if normalized not in analyzed.certifications:
+                    analyzed.certifications.append(normalized)
+            elif req.type == RequirementType.LANGUAGE:
+                if normalized not in analyzed.languages:
+                    analyzed.languages.append(normalized)
+            elif req.type == RequirementType.EDUCATION:
+                if normalized not in analyzed.education_requirements:
+                    analyzed.education_requirements.append(normalized)
+
+    def _extract_experience(self, analyzed: AnalyzedJob, text: str):
+        """Extract years of experience requirements."""
+        # Check range pattern
+        range_match = self.compiled_patterns['years_range'].search(text)
+        if range_match:
+            analyzed.experience_years_min = int(range_match.group(1))
+            analyzed.experience_years_max = int(range_match.group(2))
+            return
+
+        # Check single number
+        matches = self.compiled_patterns['years_experience'].findall(text)
+        if matches:
+            years = [int(m) for m in matches]
+            analyzed.experience_years_min = min(years)
+            analyzed.experience_years_max = max(years)
+
+    def _extract_seniority(self, analyzed: AnalyzedJob, text: str, title: str):
+        """Extract seniority level."""
+        # Check title first
+        title_lower = title.lower()
+        seniority_keywords = {
+            SeniorityLevel.INTERN: ['intern', 'trainee', 'becario', 'practicante'],
+            SeniorityLevel.JUNIOR: ['junior', 'jr', 'entry', 'entry.level', 'inicial'],
+            SeniorityLevel.MID: ['mid', 'mid.level', 'intermediate', 'regular'],
+            SeniorityLevel.SENIOR: ['senior', 'sr', 'experienced', 'experimentado'],
+            SeniorityLevel.LEAD: ['lead', 'team lead', 'tech lead', 'technical lead'],
+            SeniorityLevel.PRINCIPAL: ['principal', 'distinguished'],
+            SeniorityLevel.STAFF: ['staff'],
+            SeniorityLevel.EXECUTIVE: ['director', 'vp', 'vice president', 'head of', 'chief', 'cto', 'cpo']
+        }
+
+        for level, keywords in seniority_keywords.items():
+            for kw in keywords:
+                if kw in title_lower:
+                    analyzed.seniority = level
+                    analyzed.seniority_confidence = 0.9
+                    return
+
+        # Check in description
+        for level, keywords in seniority_keywords.items():
+            for kw in keywords:
+                if kw in text:
+                    analyzed.seniority = level
+                    analyzed.seniority_confidence = 0.7
+                    return
+
+        # Infer from experience years
+        if analyzed.experience_years_min >= 8:
+            analyzed.seniority = SeniorityLevel.SENIOR
+        elif analyzed.experience_years_min >= 5:
+            analyzed.seniority = SeniorityLevel.MID
+        elif analyzed.experience_years_min >= 2:
+            analyzed.seniority = SeniorityLevel.JUNIOR
+
+    def _extract_work_mode(self, analyzed: AnalyzedJob, text: str):
+        """Extract work mode preference."""
+        work_mode_keywords = {
+            WorkMode.REMOTE: ['remote', 'remoto', 'work from home', 'wfh', 'fully remote', '100% remote'],
+            WorkMode.HYBRID: ['hybrid', 'híbrido', 'hibrido', 'partial remote', 'partially remote'],
+            WorkMode.ONSITE: ['onsite', 'presencial', 'on-site', 'office', 'in office', 'in-office'],
+            WorkMode.FLEXIBLE: ['flexible', 'flexible work', 'choose your setup']
+        }
+
+        for mode, keywords in work_mode_keywords.items():
+            for kw in keywords:
+                if kw in text:
+                    analyzed.work_mode = mode
+                    analyzed.remote_policy = kw
+                    return
+
+    def _extract_contract_type(self, analyzed: AnalyzedJob, text: str):
+        """Extract contract type."""
+        contract_keywords = {
+            ContractType.FULL_TIME: ['full.time', 'fulltime', 'permanent', 'indefinido', 'tiempo completo'],
+            ContractType.PART_TIME: ['part.time', 'parttime', 'medio tiempo', 'part-time'],
+            ContractType.CONTRACT: ['contract', 'contractor', 'freelance', 'freelancer', 'por proyecto'],
+            ContractType.INTERNSHIP: ['internship', 'intern', 'practicas', 'prácticas', 'becario'],
+            ContractType.TEMPORARY: ['temporary', 'temp', 'temporal', 'fixed term', 'plazo fijo']
+        }
+
+        for ctype, keywords in contract_keywords.items():
+            for kw in keywords:
+                if kw in text:
+                    analyzed.contract_type = ctype
+                    return
+
+    def _extract_salary(self, analyzed: AnalyzedJob, text: str):
+        """Extract salary information."""
+        # Range
+        range_match = self.compiled_patterns['salary'].search(text)
+        if range_match:
+            min_sal = int(range_match.group(1).replace(',', '').replace('.', '').replace(' ', ''))
+            max_sal = int(range_match.group(2).replace(',', '').replace('.', '').replace(' ', ''))
+            analyzed.salary = SalaryEstimate(
+                min_annual=min_sal,
+                max_annual=max_sal,
+                currency='USD',  # Would detect from context
+                period='yearly',
+                source='job_posting',
+                confidence=0.8
+            )
+            return
+
+        # Single value
+        single_match = self.compiled_patterns['salary_single'].search(text)
+        if single_match:
+            sal = int(single_match.group(1).replace(',', '').replace('.', '').replace(' ', ''))
+            analyzed.salary = SalaryEstimate(
+                min_annual=sal,
+                max_annual=sal,
+                currency='USD',
+                period='yearly',
+                source='job_posting',
+                confidence=0.6
+            )
+
+    def _extract_education(self, analyzed: AnalyzedJob, text: str):
+        """Extract education requirements."""
+        degree_matches = self.compiled_patterns['degree'].findall(text)
+        for match in degree_matches:
+            normalized = match.lower().strip()
+            if normalized not in analyzed.education_requirements:
+                analyzed.education_requirements.append(normalized)
+
+    def _enrich_company(self, job: Job) -> CompanyInfo:
+        """Enrich company information (placeholder for external API calls)."""
+        return CompanyInfo(
+            name=job.company,
+            domain=self._guess_domain(job.company),
+            size="unknown",
+            industry="technology",
+            tech_stack=[],
+            culture_signals=[],
+            benefits=[]
+        )
+
+    def _guess_domain(self, company: str) -> str:
+        """Guess company domain from name."""
+        # Simple heuristic
+        clean = re.sub(r'[^a-zA-Z0-9]', '', company.lower())
+        return f"{clean}.com"
+
+    def _analyze_culture(self, analyzed: AnalyzedJob, text: str):
+        """Analyze culture signals and red/green flags."""
+        # Red flags
+        for flag in self.RED_FLAGS:
+            if flag in text:
+                analyzed.red_flags.append(flag)
+
+        # Green flags
+        for flag in self.GREEN_FLAGS:
+            if flag in text:
+                analyzed.green_flags.append(flag)
+
+        # Culture signals
+        culture_keywords = [
+            'autonomy', 'ownership', 'transparency', 'feedback', 'growth',
+            'learning', 'innovation', 'collaboration', 'diversity', 'inclusion',
+            'psychological safety', 'blameless', 'retrospective', 'experimentation'
+        ]
+
+        for signal in culture_keywords:
+            if signal in text:
+                analyzed.culture_signals.append(signal)
+
+    def _calculate_confidence(self, analyzed: AnalyzedJob) -> float:
+        """Calculate overall analysis confidence."""
+        factors = []
+
+        # Requirements extracted
+        if analyzed.requirements:
+            factors.append(min(len(analyzed.requirements) / 10, 1.0))
+
+        # Experience specified
+        if analyzed.experience_years_min > 0:
+            factors.append(1.0)
+
+        # Seniority detected
+        if analyzed.seniority_confidence > 0.5:
+            factors.append(analyzed.seniority_confidence)
+
+        # Salary found
+        if analyzed.salary.min_annual > 0:
+            factors.append(analyzed.salary.confidence)
+
+        # Company enriched
+        if analyzed.company_info and analyzed.company_info.domain:
+            factors.append(0.5)
+
+        return sum(factors) / len(factors) if factors else 0.0
+
+
+def analyze_jobs_batch(jobs: list[Job], output_path: str = None) -> list[AnalyzedJob]:
+    """Analyze a batch of jobs."""
+    analyzer = JobAnalyzer()
+    analyzed = []
+
+    for job in jobs:
+        try:
+            result = analyzer.analyze(job)
+            analyzed.append(result)
+        except Exception as e:
+            print(f"Error analyzing {job.job_id}: {e}")
+            # Create minimal analyzed job
+            analyzed.append(AnalyzedJob(job=job))
+
+    if output_path:
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, 'w', encoding='utf-8') as f:
+            for a in analyzed:
+                f.write(json.dumps(a.to_dict(), ensure_ascii=False) + '\n')
+
+    return analyzed
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1:
+        job_path = sys.argv[1]
+
+        with open(job_path) as f:
+            job_data = json.load(f)
+
+        from core.models import Job
+        job = Job.from_dict(job_data)
+
+        analyzer = JobAnalyzer()
+        result = analyzer.analyze(job)
+
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))

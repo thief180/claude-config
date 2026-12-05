@@ -1,0 +1,74 @@
+
+1. Stack y Entorno de Nivel Profesional (Red Team Engineering)
+
+Para operar como un Red Teamer Senior y desarrollar tus propias herramientas o frameworks de auditoría:
+• Entorno Aislado: Kali Linux / Parrot OS o contenedores Docker efímeros por cliente/engagement (nunca mezcles artefactos o logs de distintos objetivos).
+• Lenguajes Core: Python (orquestación, parsing de outputs, exploits rápidos con pwntools, impacket, scapy) + Go o Rust (binarios compilados sin dependencias para post-explotación o enumeración rápida).
+• Claude Code + Kali/WSL2/SSH: Ejecuta Claude Code directamente dentro de tu entorno Linux de pruebas o conectado vía SSH a tu servidor de operaciones (Teamserver/Jumpbox).
+
+2. Reglas de Seguridad y Hooks Deterministas (.claude/)
+
+En Red Team, un error de alcance (out-of-scope) es crítico. Puedes usar Hooks de Claude Code como un firewall determinista para que el agente jamás ejecute comandos fuera de las IPs o dominios autorizados, ni lance herramientas destructivas sin confirmación.
+
+A. CLAUDE.md (Reglas de Engagement y OPSEC)
+
+markdown
+# Proyecto: Red Team Engagement & Tooling
+
+## Reglas Críticas de Alcance (ROEs - Rules of Engagement)
+1. **Strict Scope:** Solo interactuar con los activos definidos en `scope.txt`. Prohibido escanear o atacar IPs/dominios fuera de ese archivo.
+2. **No Destructive Actions:** Prohibido ejecutar comandos de denegación de servicio (DoS), borrado de logs en sistemas objetivo o cifrado de archivos.
+3. **OPSEC & Trazabilidad:** Todo script generado debe registrar timestamps, comandos ejecutados y outputs crudos en `logs/` para el reporte final.
+4. **Mapeo MITRE ATT&CK:** Cada hallazgo o módulo desarrollado debe etiquetarse con su técnica correspondiente (ej. T1059, T1190).
+
+## Estándares de Código
+- Scripts en Python 3.11+ con tipado (`typing`), manejo explícito de timeouts y argumentos vía `argparse`.
+- Salida estructurada en JSON/Markdown para alimentar reportes automatizados.
+Usa el código con precaución.
+
+B. Hook de Protección de Alcance (.claude/settings.json)
+
+Configura un hook PreToolUse sobre la herramienta Bash para que un script en Python valide cada comando antes de que Claude lo ejecute:
+json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/validate_scope.py"
+          }
+        ]
+      }
+    ]
+  }
+}
+Usa el código con precaución.
+(Si el comando contiene una IP que no está en scope.txt o comandos peligrosos como rm -rf, el script devuelve código de salida 2 y bloquea la ejecución antes de que ocurra).
+
+3. División del Trabajo con Subagentes Especializados
+
+En lugar de pedirle a un solo chat que "hackee o audite una red", divide la operación siguiendo las fases reales de un ejercicio Red Team:
+
+Subagente (.claude/agents/)    Modelo    Misión Exclusiva
+recon-mapper    Sonnet    Ejecuta y parsea herramientas de reconocimiento (nmap, subfinder, httpx, nuclei), cruza puertos/servicios y genera un mapa de superficie de ataque en JSON.
+exploit-dev    Opus    Analiza código fuente, binarios o CVEs específicos, adapta PoCs (Proof of Concept) limpios en Python/Go y valida condiciones de explotación en laboratorio.
+ad-pivot-analyst    Opus    Analiza salidas de BloodHound, impacket, Kerberoasting y enumeración SMB/LDAP para trazar rutas de escalada de privilegios en Active Directory.
+redteam-reporter    Sonnet    Transforma los logs crudos de logs/ en un informe ejecutivo y técnico profesional con severidad CVSS, evidencia reproducible, mapeo MITRE ATT&CK y remediación.
+
+
+4. Servidores MCP y Skills Útiles para Ciberseguridad
+
+• Docker / Kali MCP: Permite a Claude levantar contenedores aislados para compilar exploits, probar payloads o correr escáneres sin ensuciar tu máquina anfitriona.
+• Playwright / Browser MCP: Ideal para auditoría web (AppSec): inspeccionar DOM, probar flujos de autenticación, analizar tokens JWT/cookies y verificar XSS o fallos de control de acceso (IDOR).
+• SQLite / Postgres MCP: Para almacenar todos los hosts, puertos, credenciales descubiertas y rutas de ataque en una base de datos estructurada (similar a cómo trabaja Metasploit o Faraday), evitando saturar la ventana de contexto del LLM con textos gigantes de Nmap.
+• Skill vuln-reporting (SKILL.md): Una skill con tu plantilla exacta de reporte (Resumen Ejecutivo, Impacto de Negocio, Pasos de Reproducción, Evidencia y Mitigación) para que cada hallazgo se documente automáticamente con estándar de consultora.
+
+5. Flujo de Trabajo Eficiente en una Auditoría o Desarrollo de Herramienta
+
+1. Define el scope.txt y el objetivo: Ya sea una plataforma de entrenamiento (ej. máquina de Hack The Box / laboratorio interno) o el desarrollo de una herramienta propia (ej. un escáner de subdominios o framework C2 educativo).
+2. Fase de Enumeración (recon-mapper): Lanza el reconocimiento y guarda los resultados estructurados en SQLite/JSON. Haz /clear al terminar.
+3. Análisis y Explotación Controlada (exploit-dev): Pasa únicamente los datos del servicio vulnerable al subagente de desarrollo de exploits para construir o adaptar el PoC.
+4. Documentación Continua (redteam-reporter): Al validar cada hallazgo, invoca al subagente reportero para que redacte el bloque del informe mientras los logs y evidencias están frescos.

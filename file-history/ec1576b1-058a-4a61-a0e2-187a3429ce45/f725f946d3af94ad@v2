@@ -1,0 +1,60 @@
+#!/usr/bin/env pwsh
+<#
+.SYNOPSIS
+    Link Instagram to Facebook Page "Estela Dupe" via Meta Business Suite
+
+.DESCRIPTION
+    Automates the process of connecting an Instagram Business/Creator account
+    to a Facebook Page using Playwright.
+
+.REQUIREMENTS
+    - META_EMAIL and META_PASSWORD environment variables set
+    - Playwright installed (pip install playwright && playwright install)
+
+.EXAMPLE
+    $env:META_EMAIL = "tu_email@domain.com"
+    $env:META_PASSWORD = "tu_password"
+    .\scripts\link_instagram.ps1
+#>
+
+Write-Host "============================================================" -ForegroundColor Cyan
+Write-Host "Linking Instagram to Facebook Page `Estela Dupe`" -ForegroundColor Cyan
+Write-Host "============================================================" -ForegroundColor Cyan
+Write-Host ""
+
+# Check for credentials
+$email = $env:META_EMAIL
+$password = $env:META_PASSWORD
+
+if (-not $email -or -not $password) {
+    Write-Host "[ERROR] Credentials not set!" -ForegroundColor Red
+    Write-Host ""
+    Write-Host "Set them first:"
+    Write-Host '  $env:META_EMAIL = "tu_email@domain.com"'
+    Write-Host '  $env:META_PASSWORD = "tu_password"'
+    Write-Host ""
+    Write-Host "Then run this script again."
+    Read-Host "Press Enter to exit"
+    exit 1
+}
+
+Write-Host "Using email: $email" -ForegroundColor Green
+Write-Host ""
+
+# Run the Python script
+python scripts\link_instagram_page.py
+
+$exitCode = $LASTEXITCODE
+
+Write-Host ""
+Write-Host "============================================================" -ForegroundColor Cyan
+if ($exitCode -eq 0) {
+    Write-Host "[SUCCESS] Instagram linking completed!" -ForegroundColor Green
+    Write-Host "Now verify with: python scripts\verify_instagram_linked.py" -ForegroundColor Green
+} else {
+    Write-Host "[FAIL] Instagram linking failed or incomplete" -ForegroundColor Red
+}
+Write-Host "============================================================" -ForegroundColor Cyan
+
+Read-Host "Press Enter to exit"
+exit $exitCode

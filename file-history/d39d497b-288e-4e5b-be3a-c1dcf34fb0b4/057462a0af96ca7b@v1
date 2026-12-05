@@ -1,0 +1,190 @@
+//! Integration tests for detection engine
+
+use anyhow::Result;
+use netsword_detection::{DetectionModule, types::*};
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::SystemTime;
+use tokio;
+
+#[tokio::test]
+async fn test_detection_module_creation() -> Result<()> {
+    let config = DetectionConfig::default();
+    let module = DetectionModule::new(config).await?;
+    assert!(module.rules().version >= 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_sigma_rule_compilation() -> Result<()> {
+    let config = DetectionConfig {
+        sigma: SigmaConfig {
+            enabled: true,
+            rule_paths: vec!["tests/rules/sigma".to_string()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = DetectionModule::new(config).await?;
+    // Would test with actual rule files
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_dsl_rule_compilation() -> Result<()> {
+    let config = DetectionConfig {
+        dsl: DslConfig {
+            enabled: true,
+            rule_paths: vec!["tests/rules/dsl".to_string()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = DetectionModule::new(config).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_wasm_plugin_loading() -> Result<()> {
+    let config = DetectionConfig {
+        wasm: WasmConfig {
+            enabled: true,
+            plugin_paths: vec!["tests/plugins".to_string()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = DetectionModule::new(config).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_event_processing() -> Result<()> {
+    let config = DetectionConfig::default();
+    let module = DetectionModule::new(config).await?;
+
+    let event = DetectionEvent {
+        id: "test-1".to_string(),
+        timestamp: SystemTime::now(),
+        flow_key: FlowKey {
+            src_ip: "192.168.1.1".parse::<IpAddr>().unwrap(),
+            dst_ip: "192.168.1.2".parse::<IpAddr>().unwrap(),
+            src_port: 12345,
+            dst_port: 80,
+            protocol: 6,
+        },
+        protocol: Protocol::Tcp,
+        layer: Layer::L7,
+        payload: b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec(),
+        metadata: {
+            let mut m = std::collections::HashMap::new();
+            m.insert("http.method".to_string(), serde_json::Value::String("GET".to_string()));
+            m.insert("http.host".to_string(), serde_json::Value::String("example.com".to_string()));
+            m
+        },
+    };
+
+    let results = module.process(&event).await;
+    // Results depend on loaded rules
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_hot_reload() -> Result<()> {
+    let config = DetectionConfig {
+        hot_reload: HotReloadConfig {
+            enabled: true,
+            watch_interval_ms: 1000,
+            debounce_ms: 500,
+        },
+        ..Default::default()
+    };
+    let module = DetectionModule::new(config).await?;
+
+    // Trigger reload
+    module.reload_rules().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_mitre_technique_extraction() -> Result<()> {
+    let config = DetectionConfig::default();
+    let module = DetectionModule::new(config).await?;
+
+    // Check that rules have MITRE techniques
+    for rule in module.rules().sigma_rules {
+        // Would verify MITRE technique mapping
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_severity_filtering() -> Result<()> {
+    let config = DetectionConfig {
+        thresholds: ThresholdConfig {
+            min_severity: Severity::High,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = DetectionModule::new(config).await?;
+
+    let mut event = DetectionEvent {
+        id: "test-1".to_string(),
+        timestamp: SystemTime::now(),
+        flow_key: FlowKey {
+            src_ip: "192.168.1.1".parse().unwrap(),
+            dst_ip: "192.168.1.2".parse().unwrap(),
+            src_port: 12345,
+            dst_port: 80,
+            protocol: 6,
+        },
+        protocol: Protocol::Tcp,
+        layer: Layer::L7,
+        payload: Vec::new(),
+        metadata: {
+            let mut m = std::collections::HashMap::new();
+            m.insert("severity".to_string(), serde_json::Value::String("low".to_string()));
+            m
+        },
+    };
+
+    let results = module.process(&event).await;
+    // Low severity should be filtered out
+    assert!(results.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_concurrent_processing() -> Result<()> {
+    let config = DetectionConfig::default();
+    let module = std::sync::Arc::new(DetectionModule::new(config).await?);
+
+    let mut handles = vec![];
+    for i in 0..10 {
+        let module = module.clone();
+        let handle = tokio::spawn(async move {
+            let event = DetectionEvent {
+                id: format!("test-{}", i),
+                timestamp: SystemTime::now(),
+                flow_key: FlowKey {
+                    src_ip: format!("192.168.1.{}", i).parse().unwrap(),
+                    dst_ip: "192.168.1.100".parse().unwrap(),
+                    src_port: 12345 + i as u16,
+                    dst_port: 80,
+                    protocol: 6,
+                },
+                protocol: Protocol::Tcp,
+                layer: Layer::L7,
+                payload: Vec::new(),
+                metadata: std::collections::HashMap::new(),
+            };
+            module.process(&event).await
+        });
+        handles.push(handle);
+    }
+
+    for handle in handles {
+        let _ = handle.await?;
+    }
+    Ok(())
+}

@@ -1,0 +1,304 @@
+'use client';
+
+export const dynamic = 'force-dynamic';
+
+import { useState, useCallback } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Filter, Download, RefreshCw } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kbeauty/ui-components/components/select';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+import { toast } from 'sonner';
+import { CustomerTable } from '@/components/customers/customer-table';
+import { useCustomersApi } from '@/lib/api/customers';
+import type { Customer } from '@/lib/api/client';
+
+const segmentOptions = [
+  { value: 'VIP', label: 'VIP' },
+  { value: 'HIGH_VALUE', label: 'High Value' },
+  { value: 'AT_RISK', label: 'At Risk' },
+  { value: 'NEW', label: 'New' },
+  { value: 'CHURNED', label: 'Churned' },
+  { value: 'REGULAR', label: 'Regular' },
+];
+
+export default function CustomersPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const customersApi = useCustomersApi();
+
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const [isActive, setIsActive] = useState<string | null>(
+    searchParams.get('isActive') === 'true' ? 'true' : searchParams.get('isActive') === 'false' ? 'false' : null
+  );
+  const [segment, setSegment] = useState(searchParams.get('segment') || '');
+  const [hasOrders, setHasOrders] = useState<string | null>(
+    searchParams.get('hasOrders') === 'true' ? 'true' : searchParams.get('hasOrders') === 'false' ? 'false' : null
+  );
+  const [tag, setTag] = useState(searchParams.get('tag') || '');
+  const [sortBy, setSortBy] = useState(searchParams.get('sortBy') || 'createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(
+    (searchParams.get('sortOrder') as 'asc' | 'desc') || 'desc'
+  );
+  const [selectedRows, setSelectedRows] = useState<Record<string, boolean>>({});
+  const [isExporting, setIsExporting] = useState(false);
+
+  const { data: customersData, isLoading: customersLoading, error: customersError, refetch: refetchCustomers } = customersApi.list({
+    page,
+    limit,
+    search: search || undefined,
+    isActive: isActive !== null ? isActive === 'true' : undefined,
+    segment: segment || undefined,
+    hasOrders: hasOrders !== null ? hasOrders === 'true' : undefined,
+    tag: tag || undefined,
+    sortBy,
+    sortOrder,
+  });
+
+  const handlePageChange = useCallback((newPage: number) => {
+    setPage(newPage);
+  }, []);
+
+  const handlePageSizeChange = useCallback((newLimit: number) => {
+    setLimit(newLimit);
+    setPage(1);
+  }, []);
+
+  const handleSortingChange = useCallback((sorting: any[]) => {
+    if (sorting.length > 0) {
+      setSortBy(sorting[0].id);
+      setSortOrder(sorting[0].desc ? 'desc' : 'asc');
+    }
+  }, []);
+
+  const handleFilterChange = useCallback((filters: any[]) => {
+    // Handle column filters if needed
+  }, []);
+
+  const handleGlobalFilterChange = useCallback((filter: string) => {
+    setSearch(filter);
+    setPage(1);
+  }, []);
+
+  const handleRowSelectionChange = useCallback((rows: Record<string, boolean>) => {
+    setSelectedRows(rows);
+  }, []);
+
+  const handleSelectAllChange = useCallback((selected: boolean) => {
+    if (customersData?.data) {
+      const newSelection: Record<string, boolean> = {};
+      customersData.data.forEach(customer => {
+        newSelection[customer.id] = selected;
+      });
+      setSelectedRows(newSelection);
+    }
+  }, [customersData?.data]);
+
+  const handleRowClick = useCallback((customer: Customer) => {
+    router.push(`/customers/${customer.id}`);
+  }, [router]);
+
+  const handleEdit = useCallback((customer: Customer) => {
+    // Navigate to edit or show edit modal
+  }, []);
+
+  const handleDelete = async (customer: Customer) => {
+    if (confirm(`Are you sure you want to deactivate "${customer.firstName} ${customer.lastName}"?`)) {
+      try {
+        // Note: DELETE endpoint deactivates
+        toast.info('Use Deactivate action from customer details');
+      } catch (err) {
+        toast.error('Failed to deactivate customer');
+      }
+    }
+  };
+
+  const handleView = (customer: Customer) => {
+    router.push(`/customers/${customer.id}`);
+  };
+
+  const handleExport = async () => {
+    setIsExporting(true);
+    try {
+      const blob = await customersApi.export({ format: 'csv' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `customers-${new Date().toISOString().split('T')[0]}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success('Export completed');
+    } catch (err) {
+      toast.error('Export failed');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const hasActiveFilters = search || isActive !== null || segment || hasOrders !== null || tag;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Customers</h1>
+          <p className="text-muted-foreground">Manage your customer base</p>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-lg">Filters</CardTitle>
+          <div className="flex items-center gap-2">
+            {hasActiveFilters && (
+              <Button variant="ghost" size="sm" onClick={() => {
+                setSearch('');
+                setIsActive(null);
+                setSegment('');
+                setHasOrders(null);
+                setTag('');
+                setPage(1);
+              }}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-col sm:flex-row gap-4">
+            <div className="relative flex-1 max-w-md">
+              <Input
+                placeholder="Search customers..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && setPage(1)}
+              />
+            </div>
+            <Select value={isActive || ''} onValueChange={(v) => setIsActive(v || null)}>
+              <SelectTrigger>
+                <SelectValue placeholder="Status" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All</SelectItem>
+                <SelectItem value="true">Active</SelectItem>
+                <SelectItem value="false">Inactive</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={segment} onValueChange={setSegment}>
+              <SelectTrigger>
+                <SelectValue placeholder="Segment" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Segments</SelectItem>
+                {segmentOptions.map(opt => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={hasOrders || ''} onValueChange={(v) => setHasOrders(v || null)}>
+              <SelectTrigger>
+                <SelectValue placeholder="Has Orders" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All</SelectItem>
+                <SelectItem value="true">Yes</SelectItem>
+                <SelectItem value="false">No</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              placeholder="Tag filter"
+              value={tag}
+              onChange={(e) => setTag(e.target.value)}
+              className="w-[160px]"
+            />
+            <Select value={sortBy} onValueChange={setSortBy}>
+              <SelectTrigger className="w-[180px]">
+                <SelectValue placeholder="Sort by" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="createdAt">Created Date</SelectItem>
+                <SelectItem value="firstName">First Name</SelectItem>
+                <SelectItem value="lastName">Last Name</SelectItem>
+                <SelectItem value="email">Email</SelectItem>
+                <SelectItem value="customerProfile.lifetimeValue">Lifetime Value</SelectItem>
+                <SelectItem value="customerProfile.lastOrderDate">Last Order</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={sortOrder} onValueChange={setSortOrder}>
+              <SelectTrigger className="w-[160px]">
+                <SelectValue placeholder="Order" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="desc">Descending</SelectItem>
+                <SelectItem value="asc">Ascending</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Customers ({customersData?.pagination.total || 0})</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {customersError ? (
+            <div className="text-center py-8 text-destructive">
+              <p>Failed to load customers</p>
+              <Button variant="outline" size="sm" onClick={() => refetchCustomers()} className="mt-2">
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <CustomerTable
+              data={customersData?.data || []}
+              isLoading={customersLoading}
+              error={customersError}
+              pagination={{
+                pageIndex: page - 1,
+                pageSize: limit,
+                total: customersData?.pagination.total || 0,
+                onPageChange: handlePageChange,
+                onPageSizeChange: handlePageSizeChange,
+              }}
+              sorting={{
+                sorting: [{ id: sortBy, desc: sortOrder === 'desc' }],
+                onSortingChange: handleSortingChange,
+              }}
+              filtering={{
+                columnFilters: [],
+                onColumnFiltersChange: handleFilterChange,
+                globalFilter: search,
+                onGlobalFilterChange: handleGlobalFilterChange,
+              }}
+              selection={{
+                selectedRows,
+                onRowSelectionChange: handleRowSelectionChange,
+                onSelectAllChange: handleSelectAllChange,
+              }}
+              onRowClick={handleRowClick}
+              onEdit={handleEdit}
+              onDelete={handleDelete}
+              onView={handleView}
+              toolbar={{
+                title: 'Customers',
+                showSearch: false,
+                showExport: true,
+                showColumnVisibility: true,
+                onExport: handleExport,
+              }}
+            />
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

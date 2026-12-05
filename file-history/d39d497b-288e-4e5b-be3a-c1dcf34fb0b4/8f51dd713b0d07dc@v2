@@ -1,0 +1,319 @@
+﻿//! Threat Intelligence Enricher for Agent Framework
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use parking_lot::RwLock as ParkingLotRwLock;
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
+
+use crate::{Capability, AgentMessage};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EnrichmentType {
+    IpReputation, DomainReputation, UrlReputation, FileHashReputation,
+    CveVulnerability, MitreTechnique, ThreatActor, Campaign,
+    MalwareFamily, SslCertificate, Whois, DnsRecord, AsnInfo, GeoLocation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EnrichmentSource {
+    VirusTotal, AlienVaultOTX, AbuseIPDB, GreyNoise, Shodan, Censys,
+    Farsight, RiskIQ, RecordedFuture, Mandiant, IBMXForce, HybridAnalysis,
+    JoeSandbox, AnyRun, Misp, OpenCTI, ThreatFox, Urlhaus, FeodoTracker,
+    SSLBlacklist, Spamhaus, EmergingThreats, InternalThreatIntel, Custom(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichmentRequest {
+    pub request_id: Uuid,
+    pub enrichment_type: EnrichmentType,
+    pub indicator: String,
+    pub indicator_type: IndicatorType,
+    pub sources: Option<Vec<EnrichmentSource>>,
+    pub priority: EnrichmentPriority,
+    pub context: HashMap<String, serde_json::Value>,
+    pub requested_at: DateTime<Utc>,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IndicatorType {
+    Ipv4, Ipv6, Domain, Url, FileHashMd5, FileHashSha1, FileHashSha256,
+    FileHashSha512, CveId, MitreTechniqueId, Email, RegistryKey, Mutex,
+    UserAgent, Certificate, Asn, Custom(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum EnrichmentPriority { Low = 0, Normal = 1, High = 2, Critical = 3 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrichmentResult {
+    pub request_id: Uuid,
+    pub enrichment_type: EnrichmentType,
+    pub indicator: String,
+    pub indicator_type: IndicatorType,
+    pub source: EnrichmentSource,
+    pub success: bool,
+    pub data: Option<serde_json::Value>,
+    pub error: Option<String>,
+    pub confidence: f32,
+    pub severity: Option<EnrichmentSeverity>,
+    pub tags: Vec<String>,
+    pub references: Vec<String>,
+    pub enriched_at: DateTime<Utc>,
+    pub ttl: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EnrichmentSeverity { Benign, Low, Medium, High, Critical, Unknown }
+
+#[async_trait]
+pub trait EnrichmentProvider: Send + Sync {
+    fn name(&self) -> EnrichmentSource;
+    fn supported_types(&self) -> Vec<EnrichmentType>;
+    fn supported_indicators(&self) -> Vec<IndicatorType>;
+    fn rate_limit(&self) -> Option<u32>;
+    fn requires_api_key(&self) -> bool;
+    async fn enrich(&self, request: &EnrichmentRequest) -> Result<EnrichmentResult>;
+    async fn health_check(&self) -> Result<ProviderHealth>;
+    async fn get_api_usage(&self) -> Result<ApiUsage>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderHealth {
+    pub source: EnrichmentSource, pub healthy: bool, pub latency_ms: u64,
+    pub last_check: DateTime<Utc>, pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiUsage {
+    pub source: EnrichmentSource, pub requests_used: u64, pub requests_limit: u64,
+    pub reset_at: DateTime<Utc>, pub tier: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheEntry {
+    pub result: EnrichmentResult, pub expires_at: DateTime<Utc>,
+    pub access_count: u64, pub last_accessed: DateTime<Utc>,
+}
+
+pub struct ThreatIntelEnricher {
+    providers: DashMap<EnrichmentSource, Box<dyn EnrichmentProvider>>,
+    cache: DashMap<String, CacheEntry>,
+    cache_ttl: Duration, max_cache_size: usize,
+    request_queue: mpsc::UnboundedSender<EnrichmentRequest>,
+    result_sender: mpsc::UnboundedSender<EnrichmentResult>,
+    default_sources: Vec<EnrichmentSource>, stats: ParkingLotRwLock<EnricherStats>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct EnricherStats {
+    pub total_requests: u64, pub cache_hits: u64, pub cache_misses: u64,
+    pub successful_enrichments: u64, pub failed_enrichments: u64,
+    pub by_source: HashMap<EnrichmentSource, SourceStats>,
+    pub by_type: HashMap<EnrichmentType, TypeStats>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct SourceStats { pub requests: u64, pub successes: u64, pub failures: u64, pub avg_latency_ms: f64 }
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct TypeStats { pub requests: u64, pub successes: u64, pub failures: u64 }
+
+impl ThreatIntelEnricher {
+    pub fn new(cache_ttl: Duration, max_cache_size: usize) -> (Self, mpsc::UnboundedReceiver<EnrichmentRequest>, mpsc::UnboundedReceiver<EnrichmentResult>) {
+        let (request_tx, request_rx) = mpsc::unbounded_channel();
+        let (result_tx, result_rx) = mpsc::unbounded_channel();
+        let enricher = Self {
+            providers: DashMap::new(), cache: DashMap::new(),
+            cache_ttl, max_cache_size, request_queue: request_tx, result_sender: result_tx,
+            default_sources: vec![EnrichmentSource::VirusTotal, EnrichmentSource::AlienVaultOTX, EnrichmentSource::AbuseIPDB, EnrichmentSource::GreyNoise],
+            stats: ParkingLotRwLock::new(EnricherStats::default()),
+        };
+        (enricher, request_rx, result_rx)
+    }
+
+    pub fn register_provider(&mut self, provider: Box<dyn EnrichmentProvider>) {
+        let source = provider.name().clone(); self.providers.insert(source.clone(), provider);
+        info!("Registered enrichment provider: {:?}", source);
+    }
+
+    pub fn unregister_provider(&mut self, source: EnrichmentSource) -> Option<Box<dyn EnrichmentProvider>> {
+        self.providers.remove(&source).map(|(_, v)| v)
+    }
+
+    pub async fn enrich(&self, request: EnrichmentRequest) -> Result<Vec<EnrichmentResult>> {
+        let cache_key = self.cache_key(&request);
+        if let Some(mut entry) = self.cache.get_mut(&cache_key) {
+            if entry.expires_at > Utc::now() {
+                entry.access_count += 1; entry.last_accessed = Utc::now();
+                self.stats.write().cache_hits += 1; return Ok(vec![entry.result.clone()]);
+            }
+        }
+        self.stats.write().cache_misses += 1; self.stats.write().total_requests += 1;
+        let sources = request.sources.clone().unwrap_or_else(|| self.default_sources.clone());
+        let mut results = Vec::new();
+        let indicator_type = request.indicator_type.clone();
+        let enrichment_type = request.enrichment_type;
+        let request_id = request.request_id;
+        let indicator = request.indicator.clone();
+        for source in sources {
+            if let Some(provider) = self.providers.get(&source) {
+                if provider.supported_types().contains(&enrichment_type) && provider.supported_indicators().contains(&indicator_type) {
+                    match provider.enrich(&request).await {
+                        Ok(result) => {
+                            self.stats.write().successful_enrichments += 1;
+                            let src = source.clone();
+                            self.stats.write().by_source.entry(src.clone()).or_default().requests += 1;
+                            self.stats.write().by_source.entry(src).or_default().successes += 1;
+                            self.stats.write().by_type.entry(enrichment_type).or_default().requests += 1;
+                            self.stats.write().by_type.entry(enrichment_type).or_default().successes += 1;
+                            if result.success { self.cache_result(&cache_key, &result).await; }
+                            results.push(result);
+                        }
+                        Err(e) => {
+                            self.stats.write().failed_enrichments += 1;
+                            let src = source.clone();
+                            self.stats.write().by_source.entry(src.clone()).or_default().requests += 1;
+                            self.stats.write().by_source.entry(src).or_default().failures += 1;
+                            self.stats.write().by_type.entry(enrichment_type).or_default().requests += 1;
+                            self.stats.write().by_type.entry(enrichment_type).or_default().failures += 1;
+                            let error_result = EnrichmentResult { request_id, enrichment_type, indicator: indicator.clone(), indicator_type: indicator_type.clone(), source: source.clone(), success: false, data: None, error: Some(e.to_string()), confidence: 0.0, severity: None, tags: Vec::new(), references: Vec::new(), enriched_at: Utc::now(), ttl: self.cache_ttl };
+                            results.push(error_result);
+                        }
+                    }
+                }
+            }
+        }
+        for result in &results { let _ = self.result_sender.send(result.clone()); }
+        Ok(results)
+    }
+
+    async fn cache_result(&self, key: &str, result: &EnrichmentResult) {
+        if self.cache.len() >= self.max_cache_size { self.evict_lru().await; }
+        let entry = CacheEntry { result: result.clone(), expires_at: Utc::now() + self.cache_ttl, access_count: 1, last_accessed: Utc::now() };
+        self.cache.insert(key.to_string(), entry);
+    }
+
+    async fn evict_lru(&self) {
+        let mut oldest_key: Option<String> = None; let mut oldest_time = Utc::now();
+        for entry in self.cache.iter() { if entry.last_accessed < oldest_time { oldest_time = entry.last_accessed; oldest_key = Some(entry.key().clone()); } }
+        if let Some(key) = oldest_key { self.cache.remove(&key); }
+    }
+
+    fn cache_key(&self, request: &EnrichmentRequest) -> String {
+        format!("{:?}:{:?}:{}", request.enrichment_type, request.indicator_type, request.indicator)
+    }
+
+    pub async fn enrich_batch(&self, requests: Vec<EnrichmentRequest>) -> Result<Vec<Vec<EnrichmentResult>>> {
+        let mut results = Vec::new(); for request in requests { results.push(self.enrich(request).await?); } Ok(results)
+    }
+
+    pub fn get_cached(&self, enrichment_type: EnrichmentType, indicator_type: IndicatorType, indicator: &str) -> Option<EnrichmentResult> {
+        let key = format!("{:?}:{:?}:{}", enrichment_type, indicator_type, indicator);
+        self.cache.get(&key).filter(|e| e.expires_at > Utc::now()).map(|e| e.result.clone())
+    }
+
+    pub fn clear_cache(&self) { self.cache.clear(); }
+
+    pub fn cache_stats(&self) -> CacheStats {
+        let now = Utc::now(); let valid = self.cache.iter().filter(|e| e.expires_at > now).count();
+        let expired = self.cache.len() - valid;
+        CacheStats { total_entries: self.cache.len(), valid_entries: valid, expired_entries: expired, max_size: self.max_cache_size, ttl: self.cache_ttl }
+    }
+
+    pub fn stats(&self) -> EnricherStats { self.stats.read().clone() }
+
+    pub async fn health_check_all(&self) -> Vec<ProviderHealth> {
+        let mut results = Vec::new();
+        for entry in self.providers.iter() {
+            match entry.value().health_check().await {
+                Ok(health) => results.push(health),
+                Err(e) => results.push(ProviderHealth { source: entry.key().clone(), healthy: false, latency_ms: 0, last_check: Utc::now(), error: Some(e.to_string()) }),
+            }
+        }
+        results
+    }
+
+    pub async fn get_api_usage(&self) -> Vec<ApiUsage> {
+        let mut results = Vec::new();
+        for entry in self.providers.iter() { if let Ok(usage) = entry.value().get_api_usage().await { results.push(usage); } }
+        results
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheStats { pub total_entries: usize, pub valid_entries: usize, pub expired_entries: usize, pub max_size: usize, pub ttl: Duration }
+
+// Provider stubs
+macro_rules! provider_stub {
+    ($name:ident, $source:expr, $types:expr, $indicators:expr, $rate_limit:expr) => {
+        pub struct $name { pub api_key: String }
+        impl $name { pub fn new(api_key: String) -> Self { Self { api_key } } }
+        #[async_trait] impl EnrichmentProvider for $name {
+            fn name(&self) -> EnrichmentSource { $source }
+            fn supported_types(&self) -> Vec<EnrichmentType> { $types }
+            fn supported_indicators(&self) -> Vec<IndicatorType> { $indicators }
+            fn rate_limit(&self) -> Option<u32> { $rate_limit }
+            fn requires_api_key(&self) -> bool { true }
+            async fn enrich(&self, _req: &EnrichmentRequest) -> Result<EnrichmentResult> { Err(anyhow::anyhow!("Not implemented")) }
+            async fn health_check(&self) -> Result<ProviderHealth> { Ok(ProviderHealth { source: $source, healthy: false, latency_ms: 0, last_check: Utc::now(), error: Some("Not implemented".to_string()) }) }
+            async fn get_api_usage(&self) -> Result<ApiUsage> { Ok(ApiUsage { source: $source, requests_used: 0, requests_limit: 1000, reset_at: Utc::now(), tier: "free".to_string() }) }
+        }
+    };
+}
+
+provider_stub!(VirusTotalProvider, EnrichmentSource::VirusTotal, vec![EnrichmentType::IpReputation, EnrichmentType::DomainReputation, EnrichmentType::FileHashReputation], vec![IndicatorType::Ipv4, IndicatorType::Domain, IndicatorType::FileHashSha256], Some(4));
+provider_stub!(AlienVaultOTXProvider, EnrichmentSource::AlienVaultOTX, vec![EnrichmentType::IpReputation, EnrichmentType::DomainReputation], vec![IndicatorType::Ipv4, IndicatorType::Domain], Some(1000));
+provider_stub!(AbuseIPDBProvider, EnrichmentSource::AbuseIPDB, vec![EnrichmentType::IpReputation], vec![IndicatorType::Ipv4], Some(1000));
+provider_stub!(GreyNoiseProvider, EnrichmentSource::GreyNoise, vec![EnrichmentType::IpReputation], vec![IndicatorType::Ipv4], Some(3600));
+
+pub struct MispProvider { pub base_url: String, pub api_key: String }
+impl MispProvider { pub fn new(base_url: String, api_key: String) -> Self { Self { base_url, api_key } } }
+#[async_trait] impl EnrichmentProvider for MispProvider {
+    fn name(&self) -> EnrichmentSource { EnrichmentSource::Misp }
+    fn supported_types(&self) -> Vec<EnrichmentType> { vec![EnrichmentType::IpReputation, EnrichmentType::DomainReputation, EnrichmentType::FileHashReputation, EnrichmentType::ThreatActor] }
+    fn supported_indicators(&self) -> Vec<IndicatorType> { vec![IndicatorType::Ipv4, IndicatorType::Domain, IndicatorType::FileHashSha256] }
+    fn rate_limit(&self) -> Option<u32> { None } fn requires_api_key(&self) -> bool { true }
+    async fn enrich(&self, _req: &EnrichmentRequest) -> Result<EnrichmentResult> { Err(anyhow::anyhow!("Not implemented")) }
+    async fn health_check(&self) -> Result<ProviderHealth> { Ok(ProviderHealth { source: EnrichmentSource::Misp, healthy: false, latency_ms: 0, last_check: Utc::now(), error: Some("Not implemented".to_string()) }) }
+    async fn get_api_usage(&self) -> Result<ApiUsage> { Ok(ApiUsage { source: EnrichmentSource::Misp, requests_used: 0, requests_limit: u64::MAX, reset_at: Utc::now(), tier: "internal".to_string() }) }
+}
+
+pub struct EnrichmentPipeline {
+    enricher: Arc<ThreatIntelEnricher>, workers: usize,
+    request_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<EnrichmentRequest>>>,
+    result_tx: mpsc::UnboundedSender<EnrichmentResult>, shutdown: Arc<tokio::sync::Notify>,
+}
+
+impl EnrichmentPipeline {
+    pub fn new(enricher: Arc<ThreatIntelEnricher>, workers: usize, request_rx: mpsc::UnboundedReceiver<EnrichmentRequest>, result_tx: mpsc::UnboundedSender<EnrichmentResult>) -> Self {
+        Self { enricher, workers, request_rx: Arc::new(tokio::sync::Mutex::new(request_rx)), result_tx, shutdown: Arc::new(tokio::sync::Notify::new()) }
+    }
+    pub async fn run(&self) {
+        let mut handles = Vec::new();
+        for i in 0..self.workers {
+            let enricher = self.enricher.clone(); let request_rx = self.request_rx.clone(); let result_tx = self.result_tx.clone(); let shutdown = self.shutdown.clone();
+            handles.push(tokio::spawn(async move {
+                let mut request_rx = request_rx.lock().await;
+                loop { tokio::select! { request = request_rx.recv() => { if let Some(request) = request { if let Ok(results) = enricher.enrich(request).await { for r in results { let _ = result_tx.send(r); } } } else { break; } } _ = shutdown.notified() => { debug!("Worker {} shutdown", i); break; } } } }));
+        }
+        for h in handles { let _ = h.await; }
+    }
+    pub fn shutdown(&self) { self.shutdown.notify_waiters(); }
+}
+
+#[cfg(test)] mod tests {
+    use super::*;
+    #[tokio::test] async fn test_enricher_creation() { let (e, _, _) = ThreatIntelEnricher::new(Duration::from_secs(3600), 10000); assert_eq!(e.default_sources.len(), 4); }
+    #[tokio::test] async fn test_cache_key() { let (e, _, _) = ThreatIntelEnricher::new(Duration::from_secs(3600), 10000); let req = EnrichmentRequest { request_id: Uuid::new_v4(), enrichment_type: EnrichmentType::IpReputation, indicator: "8.8.8.8".to_string(), indicator_type: IndicatorType::Ipv4, sources: None, priority: EnrichmentPriority::Normal, context: HashMap::new(), requested_at: Utc::now(), timeout: Duration::from_secs(30) }; let k = e.cache_key(&req); assert!(k.contains("IpReputation") && k.contains("Ipv4") && k.contains("8.8.8.8")); }
+    #[test] fn test_priority() { assert!(EnrichmentPriority::Critical > EnrichmentPriority::High); assert!(EnrichmentPriority::High > EnrichmentPriority::Normal); }
+}

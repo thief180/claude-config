@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""
+Content Evidence Logger (PostToolUse)
+Immutable audit trail for all content decisions — writes to evidence/ chain of custody.
+Exit 0 = success, Exit 1 = warning (non-fatal), Exit 2 = critical failure.
+"""
+import json
+import sys
+import hashlib
+import subprocess
+from pathlib import Path
+from typing import Dict, Any, Optional
+from datetime import datetime
+from dataclasses import dataclass, asdict
+
+# Evidence directory structure
+EVIDENCE_ROOT = Path("evidence")
+RAW_DIR = EVIDENCE_ROOT / "raw"
+PROCESSED_DIR = EVIDENCE_ROOT / "processed"
+SCREENSHOTS_DIR = EVIDENCE_ROOT / "screenshots"
+CHAIN_LOG = EVIDENCE_ROOT / "chain_of_custody.log"
+OPERATIONS_LOG = Path("logs/content_operations.log")
+
+# Content metadata schema
+REQUIRED_FIELDS = ["campaign", "pillar", "format", "kpi_objective", "fragrance_id"]
+
+@dataclass
+class EvidenceRecord:
+    """Immutable evidence record"""
+    timestamp: str
+    tool_id: str
+    tool_name: str
+    action: str
+    content_hash: str
+    metadata: Dict[str, Any]
+    git_commit: Optional[str] = None
+    git_branch: Optional[str] = None
+    author: Optional[str] = None
+    prev_hash: Optional[str] = None  # Chain linkage
+    record_hash: str = ""  # Self-hash
+
+    def compute_hash(self) -> str:
+        """Compute SHA-256 of record (excluding record_hash field)"""
+        data = {k: v for k, v in asdict(self).items() if k != "record_hash"}
+        serialized = json.dumps(data, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(serialized.encode()).hexdigest()
+
+def get_git_info() -> Dict[str, Optional[str]]:
+    """Extract git commit, branch, author"""
+    info = {"commit": None, "branch": None, "author": None}
+    try:
+        info["commit"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+        info["branch"] = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+        info["author"] = subprocess.check_output(
+            ["git", "log", "-1", "--pretty=format:%an <%ae>"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+    except Exception:
+        pass
+    return info
+
+def get_last_chain_hash() -> Optional[str]:
+    """Get the hash of the last record in chain_of_custody.log"""
+    if not CHAIN_LOG.exists():
+        return None
+    try:
+        lines = CHAIN_LOG.read_text().strip().split("\n")
+        if lines:
+            last = json.loads(lines[-1])
+            return last.get("record_hash")
+    except Exception:
+        pass
+    return None
+
+def redact_sensitive(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove sensitive data before logging"""
+    redacted = {}
+    sensitive_keys = {"token", "secret", "password", "key", "credential", "auth", "access_token"}
+    for k, v in data.items():
+        if any(sk in k.lower() for sk in sensitive_keys):
+            redacted[k] = "REDACTED"
+        elif isinstance(v, dict):
+            redacted[k] = redact_sensitive(v)
+        elif isinstance(v, str) and len(v) > 100 and any(c in v for c in [".", "_", "-"]):
+            # Potential token-like string
+            if v.count(".") >= 2 or v.startswith(("EAA", "IGAA", "EA")):
+                redacted[k] = "REDACTED"
+            else:
+                redacted[k] = v
+        else:
+            redacted[k] = v
+    return redacted
+
+def extract_content_metadata(tool_input: Dict[str, Any], tool_output: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract structured metadata from tool input/output"""
+    metadata = {}
+
+    # From tool input (command args, file paths, etc.)
+    if "command" in tool_input:
+        cmd = tool_input["command"]
+        # Look for campaign/pillar/format patterns in command
+        import re
+        for pattern, key in [
+            (r"campaign[_\-]?([a-z0-9_\-]+)", "campaign"),
+            (r"pillar[_\-]?([a-z0-9_\-]+)", "pillar"),
+            (r"format[_\-]?([a-z0-9_\-]+)", "format"),
+            (r"fragrance[_\-]?([a-z0-9_\-]+)", "fragrance_id"),
+            (r"kpi[_\-]?([a-z0-9_\-]+)", "kpi_objective"),
+        ]:
+            match = re.search(pattern, cmd, re.IGNORECASE)
+            if match:
+                metadata[key] = match.group(1)
+
+    # From file content if Write/Edit
+    if "content" in tool_input:
+        content = tool_input["content"]
+        # Try to parse frontmatter or JSON for metadata
+        try:
+            if content.strip().startswith("---"):
+                import yaml
+                parts = content.split("---", 2)
+                if len(parts) >= 3:
+                    fm = yaml.safe_load(parts[1])
+                    if isinstance(fm, dict):
+                        metadata.update(fm)
+            elif content.strip().startswith("{"):
+                parsed = json.loads(content)
+                if isinstance(parsed, dict):
+                    metadata.update(parsed)
+        except Exception:
+            pass
+
+    # From tool output
+    if tool_output:
+        metadata["tool_output_summary"] = str(tool_output)[:500]
+
+    return metadata
+
+def write_raw_evidence(content: str, metadata: Dict[str, Any]) -> Path:
+    """Write raw evidence to evidence/raw/"""
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
+    campaign = metadata.get("campaign", "unknown")
+    fragrance = metadata.get("fragrance_id", "unknown")
+    ext = ".json" if content.strip().startswith("{") else ".md"
+    filename = f"{timestamp}_{campaign}_{fragrance}{ext}"
+    filepath = RAW_DIR / filename
+    filepath.write_text(content)
+    return filepath
+
+def write_processed_evidence(record: EvidenceRecord) -> Path:
+    """Write processed/validated evidence to evidence/processed/"""
+    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    filename = f"{timestamp}_{record.metadata.get('campaign', 'unknown')}_{record.metadata.get('fragrance_id', 'unknown')}.json"
+    filepath = PROCESSED_DIR / filename
+    filepath.write_text(json.dumps(asdict(record), indent=2, ensure_ascii=False))
+    return filepath
+
+def append_chain_of_custody(record: EvidenceRecord) -> None:
+    """Append to immutable chain_of_custody.log"""
+    EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
+    with CHAIN_LOG.open("a") as f:
+        f.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+
+def log_operation(event: Dict[str, Any]) -> None:
+    """Log to content_operations.log (structured JSONL)"""
+    OPERATIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    event["timestamp"] = datetime.utcnow().isoformat() + "Z"
+    with OPERATIONS_LOG.open("a") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+def main():
+    try:
+        input_data = json.load(sys.stdin)
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+        tool_output = input_data.get("tool_output", {})
+        tool_id = input_data.get("tool_id", "unknown")
+    except Exception as e:
+        log_operation({"event": "log_evidence_error", "error": str(e), "tool_id": "unknown"})
+        sys.exit(1)  # Warning, not blocking
+
+    # Build content representation for hashing
+    content_parts = []
+    if tool_name == "Bash":
+        content_parts.append(f"cmd:{tool_input.get('command', '')}")
+    elif tool_name in ("Write", "Edit"):
+        content_parts.append(f"content:{tool_input.get('content', '')}")
+    if tool_output:
+        content_parts.append(f"output:{str(tool_output)[:1000]}")
+
+    content_str = "\n".join(content_parts)
+    content_hash = hashlib.sha256(content_str.encode()).hexdigest()[:16]
+
+    # Extract metadata
+    metadata = extract_content_metadata(tool_input, tool_output)
+
+    # Validate required fields (warn if missing)
+    missing_fields = [f for f in REQUIRED_FIELDS if f not in metadata]
+    if missing_fields:
+        log_operation({
+            "event": "missing_metadata",
+            "tool_id": tool_id,
+            "missing_fields": missing_fields,
+            "content_hash": content_hash
+        })
+        print(f"[WARN] Missing metadata fields: {missing_fields}", file=sys.stderr)
+
+    # Get git info
+    git_info = get_git_info()
+
+    # Get previous chain hash
+    prev_hash = get_last_chain_hash()
+
+    # Create evidence record
+    record = EvidenceRecord(
+        timestamp=datetime.utcnow().isoformat() + "Z",
+        tool_id=tool_id,
+        tool_name=tool_name,
+        action=tool_input.get("command", tool_name)[:200],
+        content_hash=content_hash,
+        metadata=metadata,
+        git_commit=git_info["commit"],
+        git_branch=git_info["branch"],
+        author=git_info["author"],
+        prev_hash=prev_hash
+    )
+    record.record_hash = record.compute_hash()
+
+    # Write evidence
+    try:
+        # Write raw evidence
+        raw_path = write_raw_evidence(content_str, metadata)
+
+        # Write processed evidence
+        processed_path = write_processed_evidence(record)
+
+        # Append to chain of custody
+        append_chain_of_custody(record)
+
+        # Log operation
+        log_operation({
+            "event": "evidence_recorded",
+            "tool_id": tool_id,
+            "tool_name": tool_name,
+            "content_hash": content_hash,
+            "record_hash": record.record_hash,
+            "raw_path": str(raw_path),
+            "processed_path": str(processed_path),
+            "metadata": redact_sensitive(metadata),
+            "git_commit": git_info["commit"],
+            "missing_fields": missing_fields
+        })
+
+    except Exception as e:
+        log_operation({
+            "event": "evidence_write_failed",
+            "tool_id": tool_id,
+            "error": str(e),
+            "content_hash": content_hash
+        })
+        print(f"[ERROR] Failed to write evidence: {e}", file=sys.stderr)
+        sys.exit(2)
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()

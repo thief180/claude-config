@@ -1,0 +1,1646 @@
+//! Local hardening macOS: Network Extension, Endpoint Security, audit
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+
+/// macOS hardening manager
+pub struct MacosHardeningManager {
+    config: MacosConfig,
+    network_extension: Arc<RwLock<NetworkExtensionManager>>,
+    endpoint_security: Arc<RwLock<EndpointSecurityManager>>,
+    audit_manager: Arc<RwLock<AuditManager>>,
+    agent_security: Arc<RwLock<AgentSecurityManager>>,
+    alerts: Arc<RwLock<Vec<MacosAlert>>>,
+}
+
+/// Network Extension manager
+#[derive(Debug, Clone)]
+struct NetworkExtensionManager {
+    filter_provider: Option<FilterProvider>,
+    flow_divert_provider: Option<FlowDivertProvider>,
+    dns_proxy_provider: Option<DnsProxyProvider>,
+    packet_tunnel_provider: Option<PacketTunnelProvider>,
+    active_flows: HashMap<String, FlowInfo>,
+    stats: NetworkExtensionStats,
+}
+
+/// Filter provider (packet filtering)
+#[derive(Debug, Clone)]
+struct FilterProvider {
+    bundle_id: String,
+    enabled: bool,
+    rules: Vec<FilterRule>,
+    established_at: SystemTime,
+}
+
+/// Flow divert provider (TLS inspection, etc.)
+#[derive(Debug, Clone)]
+struct FlowDivertProvider {
+    bundle_id: String,
+    enabled: bool,
+    tls_inspection: bool,
+    trusted_cas: Vec<String>,
+    bypass_domains: Vec<String>,
+    established_at: SystemTime,
+}
+
+/// DNS proxy provider
+#[derive(Debug, Clone)]
+struct DnsProxyProvider {
+    bundle_id: String,
+    enabled: bool,
+    upstream_servers: Vec<IpAddr>,
+    blocklists: Vec<String>,
+    established_at: SystemTime,
+}
+
+/// Packet tunnel provider (VPN)
+#[derive(Debug, Clone)]
+struct PacketTunnelProvider {
+    bundle_id: String,
+    enabled: bool,
+    tunnel_type: TunnelType,
+    established_at: SystemTime,
+}
+
+/// Tunnel types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum TunnelType {
+    Ipsec,
+    Wireguard,
+    Custom(String),
+}
+
+/// Filter rule
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterRule {
+    pub action: FilterAction,
+    pub direction: FilterDirection,
+    pub protocol: Option<u8>,
+    pub local_addr: Option<IpAddr>,
+    pub remote_addr: Option<IpAddr>,
+    pub local_port: Option<u16>,
+    pub remote_port: Option<u16>,
+    pub process_path: Option<String>,
+    pub process_bundle_id: Option<String>,
+    pub logging: bool,
+}
+
+/// Filter actions
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FilterAction {
+    Allow,
+    Drop,
+    Reject,
+    Divert,
+    Passthrough,
+}
+
+/// Filter directions
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum FilterDirection {
+    Inbound,
+    Outbound,
+    Both,
+}
+
+/// Flow information
+#[derive(Debug, Clone)]
+struct FlowInfo {
+    flow_id: String,
+    local_addr: IpAddr,
+    remote_addr: IpAddr,
+    local_port: u16,
+    remote_port: u16,
+    protocol: u8,
+    process_pid: i32,
+    process_path: String,
+    direction: FilterDirection,
+    start_time: SystemTime,
+    bytes_in: u64,
+    bytes_out: u64,
+}
+
+/// Network Extension statistics
+#[derive(Debug, Clone, Default)]
+struct NetworkExtensionStats {
+    flows_processed: u64,
+    packets_allowed: u64,
+    packets_dropped: u64,
+    packets_diverted: u64,
+    errors: u64,
+}
+
+/// Endpoint Security manager
+#[derive(Debug, Clone)]
+struct EndpointSecurityManager {
+    client: Option<EsClient>,
+    subscriptions: Vec<EsSubscription>,
+    event_queue: Vec<EsEvent>,
+    muting_rules: Vec<EsMutingRule>,
+    stats: EndpointSecurityStats,
+}
+
+/// ES client
+#[derive(Debug, Clone)]
+struct EsClient {
+    client_id: String,
+    authorized: bool,
+    established_at: SystemTime,
+}
+
+/// ES subscription
+#[derive(Debug, Clone)]
+struct EsSubscription {
+    event_type: EsEventType,
+    enabled: bool,
+    muting: bool,
+}
+
+/// ES event types
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum EsEventType {
+    Auth,
+    File,
+    Process,
+    Network,
+    Kernel,
+    Notification,
+}
+
+/// ES event
+#[derive(Debug, Clone)]
+struct EsEvent {
+    event_type: EsEventType,
+    timestamp: SystemTime,
+    data: EsEventData,
+}
+
+/// ES event data
+#[derive(Debug, Clone)]
+enum EsEventData {
+    Auth(EsAuthEvent),
+    File(EsFileEvent),
+    Process(EsProcessEvent),
+    Network(EsNetworkEvent),
+    Kernel(EsKernelEvent),
+    Notification(EsNotificationEvent),
+}
+
+/// ES auth event
+#[derive(Debug, Clone)]
+struct EsAuthEvent {
+    event_type: EsAuthEventType,
+    pid: i32,
+    uid: u32,
+    result: i32,
+}
+
+/// ES auth event types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EsAuthEventType {
+    Open,
+    Close,
+    Delete,
+    Rename,
+    ExchangeData,
+    GetAttr,
+    SetAttr,
+    SetFlags,
+    SetMode,
+    SetOwner,
+    SetTime,
+    Access,
+    Stat,
+    Link,
+    Symlink,
+    Readlink,
+    Mount,
+    Unmount,
+    Fsctl,
+}
+
+/// ES file event
+#[derive(Debug, Clone)]
+struct EsFileEvent {
+    event_type: EsFileEventType,
+    pid: i32,
+    path: String,
+    target_path: Option<String>,
+    uid: u32,
+    result: i32,
+}
+
+/// ES file event types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EsFileEventType {
+    Open,
+    Close,
+    Create,
+    Delete,
+    Rename,
+    Exchange,
+    Link,
+    Unlink,
+    SetAttr,
+    SetFlags,
+    SetMode,
+    SetOwner,
+    SetTime,
+    Read,
+    Write,
+    Truncate,
+    Mmap,
+}
+
+/// ES process event
+#[derive(Debug, Clone)]
+struct EsProcessEvent {
+    event_type: EsProcessEventType,
+    pid: i32,
+    ppid: i32,
+    path: String,
+    args: Vec<String>,
+    env: Vec<String>,
+    uid: u32,
+    euid: u32,
+    gid: u32,
+    egid: u32,
+    result: i32,
+}
+
+/// ES process event types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EsProcessEventType {
+    Fork,
+    Exec,
+    Exit,
+    Signal,
+    Ptrace,
+    TaskPort,
+    TaskName,
+    TaskSetUid,
+    TaskSetGid,
+    TaskSetGroups,
+}
+
+/// ES network event
+#[derive(Debug, Clone)]
+struct EsNetworkEvent {
+    event_type: EsNetworkEventType,
+    pid: i32,
+    local_addr: IpAddr,
+    remote_addr: IpAddr,
+    local_port: u16,
+    remote_port: u16,
+    protocol: u8,
+    direction: FilterDirection,
+    result: i32,
+}
+
+/// ES network event types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EsNetworkEventType {
+    Connect,
+    Accept,
+    Bind,
+    Listen,
+    Send,
+    Recv,
+    Close,
+    Shutdown,
+}
+
+/// ES kernel event
+#[derive(Debug, Clone)]
+struct EsKernelEvent {
+    event_type: EsKernelEventType,
+    pid: i32,
+    data: Vec<u8>,
+}
+
+/// ES kernel event types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EsKernelEventType {
+    KextLoad,
+    KextUnload,
+    PolicyLoad,
+    PolicyUnload,
+}
+
+/// ES notification event
+#[derive(Debug, Clone)]
+struct EsNotificationEvent {
+    message: String,
+    severity: EsSeverity,
+}
+
+/// ES severity
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EsSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// ES muting rule
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EsMutingRule {
+    pub process_path: Option<String>,
+    pub process_bundle_id: Option<String>,
+    pub event_types: Vec<EsEventType>,
+    pub paths: Vec<String>,
+}
+
+/// Endpoint Security statistics
+#[derive(Debug, Clone, Default)]
+struct EndpointSecurityStats {
+    events_received: u64,
+    events_muted: u64,
+    events_processed: u64,
+    errors: u64,
+    muting_rule_matches: u64,
+}
+
+/// Audit manager
+#[derive(Debug, Clone)]
+struct AuditManager {
+    session: Option<AuditSession>,
+    rules: Vec<AuditRule>,
+    log_stream: Option<AuditLogStream>,
+    stats: AuditStats,
+}
+
+/// Audit session
+#[derive(Debug, Clone)]
+struct AuditSession {
+    session_id: u32,
+    started_at: SystemTime,
+    flags: AuditFlags,
+}
+
+/// Audit flags
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditFlags {
+    pub audit_all: bool,
+    pub audit_per_user: bool,
+    pub audit_per_process: bool,
+    pub audit_network: bool,
+    pub audit_file: bool,
+    pub audit_process: bool,
+    pub audit_ipc: bool,
+    pub audit_argv: bool,
+    pub audit_env: bool,
+}
+
+/// Audit rule
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditRule {
+    pub rule: String,
+    pub fields: Vec<AuditField>,
+    pub action: AuditAction,
+}
+
+/// Audit fields
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AuditField {
+    EventType,
+    Subject,
+    Return,
+    Argv,
+    Env,
+    Path,
+    Process,
+    Socket,
+    Header,
+    Trailer,
+}
+
+/// Audit actions
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AuditAction {
+    Allow,
+    Deny,
+    Record,
+}
+
+/// Audit log stream
+#[derive(Debug, Clone)]
+struct AuditLogStream {
+    file_path: String,
+    position: u64,
+    rotation_count: u32,
+}
+
+/// Audit statistics
+#[derive(Debug, Clone, Default)]
+struct AuditStats {
+    events_recorded: u64,
+    events_dropped: u64,
+    bytes_written: u64,
+    rotations: u32,
+    errors: u64,
+}
+
+/// Agent security manager
+#[derive(Debug, Clone)]
+struct AgentSecurityManager {
+    codesigning: CodesigningConfig,
+    hardened_runtime: HardenedRuntimeConfig,
+    notarization: NotarizationConfig,
+    sip: SipConfig,
+    entitlements: EntitlementsConfig,
+}
+
+/// Codesigning configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodesigningConfig {
+    pub enabled: bool,
+    pub identity: String,
+    pub requirements: String,
+    pub runtime: bool,
+    pub timestamp: bool,
+    pub hardened_runtime: bool,
+}
+
+impl Default for CodesigningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            identity: "Developer ID Application: Netsword (TEAMID)".to_string(),
+            requirements: "designated => anchor apple generic and identifier \"com.netsword.agent\"".to_string(),
+            runtime: true,
+            timestamp: true,
+            hardened_runtime: true,
+        }
+    }
+}
+
+/// Hardened runtime configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardenedRuntimeConfig {
+    pub enabled: bool,
+    pub allow_unsigned_executable_memory: bool,
+    pub allow_dyld_environment_variables: bool,
+    pub allow_jit: bool,
+    pub allow_unsigned_executable_memory_jit: bool,
+    pub disable_library_validation: bool,
+    pub disable_executable_page_protection: bool,
+}
+
+impl Default for HardenedRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_unsigned_executable_memory: false,
+            allow_dyld_environment_variables: false,
+            allow_jit: false,
+            allow_unsigned_executable_memory_jit: false,
+            disable_library_validation: false,
+            disable_executable_page_protection: false,
+        }
+    }
+}
+
+/// Notarization configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotarizationConfig {
+    pub enabled: bool,
+    pub apple_id: String,
+    pub team_id: String,
+    pub staple: bool,
+    pub wait_timeout_secs: u64,
+}
+
+impl Default for NotarizationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            apple_id: "notarize@netsword.io".to_string(),
+            team_id: "TEAMID".to_string(),
+            staple: true,
+            wait_timeout_secs: 300,
+        }
+    }
+}
+
+/// SIP configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SipConfig {
+    pub check_status: bool,
+    pub allow_kext_loading: bool,
+    pub allow_filesystem_modification: bool,
+    pub allow_debugging_restrictions: bool,
+    pub allow_nvram_modification: bool,
+    pub allow_device_configuration: bool,
+}
+
+impl Default for SipConfig {
+    fn default() -> Self {
+        Self {
+            check_status: true,
+            allow_kext_loading: false,
+            allow_filesystem_modification: false,
+            allow_debugging_restrictions: false,
+            allow_nvram_modification: false,
+            allow_device_configuration: false,
+        }
+    }
+}
+
+/// Entitlements configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntitlementsConfig {
+    pub network_extension: bool,
+    pub endpoint_security_client: bool,
+    pub system_extension_install: bool,
+    pub com_apple_security_cs_disable_library_validation: bool,
+    pub com_apple_security_cs_allow_unsigned_executable_memory: bool,
+    pub com_apple_security_cs_allow_dyld_environment_variables: bool,
+    pub com_apple_security_cs_allow_jit: bool,
+}
+
+impl Default for EntitlementsConfig {
+    fn default() -> Self {
+        Self {
+            network_extension: true,
+            endpoint_security_client: true,
+            system_extension_install: true,
+            com_apple_security_cs_disable_library_validation: false,
+            com_apple_security_cs_allow_unsigned_executable_memory: false,
+            com_apple_security_cs_allow_dyld_environment_variables: false,
+            com_apple_security_cs_allow_jit: false,
+        }
+    }
+}
+
+/// macOS hardening configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MacosConfig {
+    pub enabled: bool,
+    pub network_extension: NetworkExtensionConfig,
+    pub endpoint_security: EndpointSecurityConfig,
+    pub audit: AuditConfig,
+    pub agent_security: AgentSecurityConfig,
+    pub response_actions: Vec<ResponseAction>,
+}
+
+impl Default for MacosConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            network_extension: NetworkExtensionConfig::default(),
+            endpoint_security: EndpointSecurityConfig::default(),
+            audit: AuditConfig::default(),
+            agent_security: AgentSecurityConfig::default(),
+            response_actions: vec![ResponseAction::Alert],
+        }
+    }
+}
+
+/// Network Extension configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkExtensionConfig {
+    pub enabled: bool,
+    pub filter_provider: FilterProviderConfig,
+    pub flow_divert_provider: FlowDivertProviderConfig,
+    pub dns_proxy_provider: DnsProxyProviderConfig,
+    pub packet_tunnel_provider: PacketTunnelProviderConfig,
+}
+
+impl Default for NetworkExtensionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            filter_provider: FilterProviderConfig::default(),
+            flow_divert_provider: FlowDivertProviderConfig::default(),
+            dns_proxy_provider: DnsProxyProviderConfig::default(),
+            packet_tunnel_provider: PacketTunnelProviderConfig::default(),
+        }
+    }
+}
+
+/// Filter provider configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterProviderConfig {
+    pub enabled: bool,
+    pub bundle_id: String,
+    pub rules: Vec<FilterRule>,
+    auto_start: bool,
+}
+
+impl Default for FilterProviderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bundle_id: "com.netsword.networkextension.filter".to_string(),
+            auto_start: true,
+            rules: vec![
+                // Block known malicious
+                FilterRule {
+                    action: FilterAction::Drop,
+                    direction: FilterDirection::Both,
+                    protocol: Some(6), // TCP
+                    local_addr: None,
+                    remote_addr: None,
+                    local_port: None,
+                    remote_port: None,
+                    process_path: None,
+                    process_bundle_id: None,
+                    logging: true,
+                },
+            ],
+        }
+    }
+}
+
+/// Flow divert provider configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowDivertProviderConfig {
+    pub enabled: bool,
+    pub bundle_id: String,
+    pub tls_inspection: bool,
+    pub trusted_cas: Vec<String>,
+    pub bypass_domains: Vec<String>,
+    auto_start: bool,
+}
+
+impl Default for FlowDivertProviderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bundle_id: "com.netsword.networkextension.flowdivert".to_string(),
+            tls_inspection: false, // Requires user consent
+            trusted_cas: vec![],
+            bypass_domains: vec!["apple.com".to_string(), "icloud.com".to_string()],
+            auto_start: true,
+        }
+    }
+}
+
+/// DNS proxy provider configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsProxyProviderConfig {
+    pub enabled: bool,
+    pub bundle_id: String,
+    pub upstream_servers: Vec<IpAddr>,
+    pub blocklists: Vec<String>,
+    auto_start: bool,
+}
+
+impl Default for DnsProxyProviderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bundle_id: "com.netsword.networkextension.dnsproxy".to_string(),
+            upstream_servers: vec!["1.1.1.1".parse().unwrap(), "8.8.8.8".parse().unwrap()],
+            blocklists: vec![],
+            auto_start: true,
+        }
+    }
+}
+
+/// Packet tunnel provider configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PacketTunnelProviderConfig {
+    pub enabled: bool,
+    pub bundle_id: String,
+    pub tunnel_type: TunnelType,
+    auto_start: bool,
+}
+
+impl Default for PacketTunnelProviderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bundle_id: "com.netsword.networkextension.packetunnel".to_string(),
+            tunnel_type: TunnelType::Wireguard,
+            auto_start: false,
+        }
+    }
+}
+
+/// Endpoint Security configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EndpointSecurityConfig {
+    pub enabled: bool,
+    pub subscriptions: Vec<EsEventType>,
+    pub muting_rules: Vec<EsMutingRule>,
+    pub performance_mode: EsPerformanceMode,
+}
+
+impl Default for EndpointSecurityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            subscriptions: vec![
+                EsEventType::Auth,
+                EsEventType::File,
+                EsEventType::Process,
+                EsEventType::Network,
+            ],
+            muting_rules: vec![
+                // Mute our own agent
+                EsMutingRule {
+                    process_path: Some("/usr/local/bin/netsword-agent".to_string()),
+                    process_bundle_id: Some("com.netsword.agent".to_string()),
+                    event_types: vec![
+                        EsEventType::Auth,
+                        EsEventType::File,
+                        EsEventType::Process,
+                        EsEventType::Network,
+                    ],
+                    paths: vec![],
+                },
+            ],
+            performance_mode: EsPerformanceMode::Balanced,
+        }
+    }
+}
+
+/// ES performance modes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EsPerformanceMode {
+    LowOverhead,
+    Balanced,
+    HighFidelity,
+}
+
+/// Audit configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditConfig {
+    pub enabled: bool,
+    pub flags: AuditFlags,
+    pub rules: Vec<AuditRule>,
+    pub log_file: String,
+    pub max_log_size_mb: u64,
+    pub rotation_count: u32,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            flags: AuditFlags {
+                audit_all: false,
+                audit_per_user: true,
+                audit_per_process: true,
+                audit_network: true,
+                audit_file: true,
+                audit_process: true,
+                audit_ipc: true,
+                audit_argv: true,
+                audit_env: false,
+            },
+            rules: vec![
+                AuditRule {
+                    rule: "process".to_string(),
+                    fields: vec![
+                        AuditField::EventType,
+                        AuditField::Subject,
+                        AuditField::Return,
+                        AuditField::Argv,
+                        AuditField::Path,
+                        AuditField::Process,
+                    ],
+                    action: AuditAction::Record,
+                },
+                AuditRule {
+                    rule: "network".to_string(),
+                    fields: vec![
+                        AuditField::EventType,
+                        AuditField::Subject,
+                        AuditField::Return,
+                        AuditField::Socket,
+                    ],
+                    action: AuditAction::Record,
+                },
+            ],
+            log_file: "/var/audit/netsword.log".to_string(),
+            max_log_size_mb: 100,
+            rotation_count: 10,
+        }
+    }
+}
+
+/// Agent security configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSecurityConfig {
+    pub codesigning: CodesigningConfig,
+    pub hardened_runtime: HardenedRuntimeConfig,
+    pub notarization: NotarizationConfig,
+    pub sip: SipConfig,
+    pub entitlements: EntitlementsConfig,
+}
+
+impl Default for AgentSecurityConfig {
+    fn default() -> Self {
+        Self {
+            codesigning: CodesigningConfig {
+                enabled: true,
+                identity: "Developer ID Application: Netsword (TEAMID)".to_string(),
+                requirements: "designated => anchor apple generic and identifier \"com.netsword.agent\"".to_string(),
+                runtime: true,
+                timestamp: true,
+                hardened_runtime: true,
+            },
+            hardened_runtime: HardenedRuntimeConfig {
+                enabled: true,
+                allow_unsigned_executable_memory: false,
+                allow_dyld_environment_variables: false,
+                allow_jit: false,
+                allow_unsigned_executable_memory_jit: false,
+                disable_library_validation: false,
+                disable_executable_page_protection: false,
+            },
+            notarization: NotarizationConfig {
+                enabled: true,
+                apple_id: "notarize@netsword.io".to_string(),
+                team_id: "TEAMID".to_string(),
+                staple: true,
+                wait_timeout_secs: 300,
+            },
+            sip: SipConfig {
+                check_status: true,
+                allow_kext_loading: false,
+                allow_filesystem_modification: false,
+                allow_debugging_restrictions: false,
+                allow_nvram_modification: false,
+                allow_device_configuration: false,
+            },
+            entitlements: EntitlementsConfig {
+                network_extension: true,
+                endpoint_security_client: true,
+                system_extension_install: true,
+                com_apple_security_cs_disable_library_validation: false,
+                com_apple_security_cs_allow_unsigned_executable_memory: false,
+                com_apple_security_cs_allow_dyld_environment_variables: false,
+                com_apple_security_cs_allow_jit: false,
+            },
+        }
+    }
+}
+
+/// Response actions
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ResponseAction {
+    Alert,
+    Block,
+    Quarantine,
+    ProcessKill,
+    NetworkDisconnect,
+    LogOnly,
+}
+
+/// macOS alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MacosAlert {
+    pub alert_type: MacosAlertType,
+    pub source: String,
+    pub pid: Option<i32>,
+    pub process_path: Option<String>,
+    pub bundle_id: Option<String>,
+    pub details: String,
+    pub timestamp: SystemTime,
+    pub confidence: f32,
+    pub mitre_technique: Option<String>,
+    pub response_action: ResponseAction,
+}
+
+/// macOS alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MacosAlertType {
+    NetworkExtensionError,
+    FilterRuleMatch,
+    FlowDivertError,
+    TlsInspectionAnomaly,
+    DnsProxyBlock,
+    EndpointSecurityError,
+    AuthEventAnomaly,
+    FileEventAnomaly,
+    ProcessEventAnomaly,
+    NetworkEventAnomaly,
+    KernelEventAnomaly,
+    AuditEventAnomaly,
+    AuditdError,
+    CodesignVerificationFailed,
+    NotarizationFailed,
+    SipDisabled,
+    EntitlementsMissing,
+    HardenedRuntimeViolation,
+    LibraryInjection,
+    DylibHijacking,
+    ProcessInjection,
+}
+
+impl MacosHardeningManager {
+    /// Create a new macOS hardening manager
+    pub fn new(config: MacosConfig) -> Self {
+        info!("Initializing macOS Hardening manager");
+        Self {
+            config,
+            network_extension: Arc::new(RwLock::new(NetworkExtensionManager {
+                filter_provider: None,
+                flow_divert_provider: None,
+                dns_proxy_provider: None,
+                packet_tunnel_provider: None,
+                active_flows: HashMap::new(),
+                stats: NetworkExtensionStats::default(),
+            })),
+            endpoint_security: Arc::new(RwLock::new(EndpointSecurityManager {
+                client: None,
+                subscriptions: Vec::new(),
+                event_queue: Vec::new(),
+                muting_rules: Vec::new(),
+                stats: EndpointSecurityStats::default(),
+            })),
+            audit_manager: Arc::new(RwLock::new(AuditManager {
+                session: None,
+                rules: Vec::new(),
+                log_stream: None,
+                stats: AuditStats::default(),
+            })),
+            agent_security: Arc::new(RwLock::new(AgentSecurityManager {
+                codesigning: CodesigningConfig::default(),
+                hardened_runtime: HardenedRuntimeConfig::default(),
+                notarization: NotarizationConfig::default(),
+                sip: SipConfig::default(),
+                entitlements: EntitlementsConfig::default(),
+            })),
+            alerts: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    /// Initialize Network Extension
+    pub async fn init_network_extension(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.network_extension.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing Network Extension");
+
+        let ne_config = &self.config.network_extension;
+
+        // Filter provider
+        if ne_config.filter_provider.enabled {
+            let provider = FilterProvider {
+                bundle_id: ne_config.filter_provider.bundle_id.clone(),
+                enabled: true,
+                rules: ne_config.filter_provider.rules.clone(),
+                established_at: SystemTime::now(),
+            };
+            self.network_extension.write().await.filter_provider = Some(provider);
+        }
+
+        // Flow divert provider
+        if ne_config.flow_divert_provider.enabled {
+            let provider = FlowDivertProvider {
+                bundle_id: ne_config.flow_divert_provider.bundle_id.clone(),
+                enabled: true,
+                tls_inspection: ne_config.flow_divert_provider.tls_inspection,
+                trusted_cas: ne_config.flow_divert_provider.trusted_cas.clone(),
+                bypass_domains: ne_config.flow_divert_provider.bypass_domains.clone(),
+                established_at: SystemTime::now(),
+            };
+            self.network_extension.write().await.flow_divert_provider = Some(provider);
+        }
+
+        // DNS proxy provider
+        if ne_config.dns_proxy_provider.enabled {
+            let provider = DnsProxyProvider {
+                bundle_id: ne_config.dns_proxy_provider.bundle_id.clone(),
+                enabled: true,
+                upstream_servers: ne_config.dns_proxy_provider.upstream_servers.clone(),
+                blocklists: ne_config.dns_proxy_provider.blocklists.clone(),
+                established_at: SystemTime::now(),
+            };
+            self.network_extension.write().await.dns_proxy_provider = Some(provider);
+        }
+
+        // Packet tunnel provider
+        if ne_config.packet_tunnel_provider.enabled {
+            let provider = PacketTunnelProvider {
+                bundle_id: ne_config.packet_tunnel_provider.bundle_id.clone(),
+                enabled: true,
+                tunnel_type: ne_config.packet_tunnel_provider.tunnel_type.clone(),
+                established_at: SystemTime::now(),
+            };
+            self.network_extension.write().await.packet_tunnel_provider = Some(provider);
+        }
+
+        // In real implementation:
+        // 1. Create NEPacketTunnelProvider / NEFilterProvider / NEFlowDivertProvider / NEDNSProxyProvider
+        // 2. Set up entitlements in Info.plist
+        // 3. Handle provider lifecycle (start/stop/sleep/wake)
+
+        Ok(())
+    }
+
+    /// Initialize Endpoint Security
+    pub async fn init_endpoint_security(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.endpoint_security.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing Endpoint Security");
+
+        let es_config = &self.config.endpoint_security;
+
+        // Create ES client
+        let client = EsClient {
+            client_id: "com.netsword.endpointsecurity".to_string(),
+            authorized: true,
+            established_at: SystemTime::now(),
+        };
+        self.endpoint_security.write().await.client = Some(client);
+
+        // Subscribe to events
+        for event_type in &es_config.subscriptions {
+            let subscription = EsSubscription {
+                event_type: event_type.clone(),
+                enabled: true,
+                muting: false,
+            };
+            self.endpoint_security.write().await.subscriptions.push(subscription);
+        }
+
+        // Add muting rules
+        self.endpoint_security.write().await.muting_rules = es_config.muting_rules.clone();
+
+        // In real implementation:
+        // 1. es_new_client(&client)
+        // 2. es_subscribe for each event type
+        // 3. es_mute for muting rules
+        // 4. Set up event handler callback
+
+        Ok(())
+    }
+
+    /// Initialize audit
+    pub async fn init_audit(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.audit.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing macOS audit (OpenBSM)");
+
+        let audit_config = &self.config.audit;
+
+        // Create audit session
+        let session = AuditSession {
+            session_id: 1,
+            started_at: SystemTime::now(),
+            flags: audit_config.flags.clone(),
+        };
+        self.audit_manager.write().await.session = Some(session);
+
+        // Add rules
+        self.audit_manager.write().await.rules = audit_config.rules.clone();
+
+        // In real implementation:
+        // 1. auditon(A_GETPOLICY) to get current policy
+        // 2. auditon(A_SETPOLICY) to set flags
+        // 3. auditctl to add rules
+        // 4. Open /dev/auditpipe for reading events
+        // 5. Use praudit or libbsm for parsing
+
+        Ok(())
+    }
+
+    /// Configure agent security
+    pub async fn configure_agent_security(&mut self) -> Result<()> {
+        if !self.config.enabled {
+            return Ok(());
+        }
+
+        info!("Configuring agent security");
+
+        let security = &self.config.agent_security;
+
+        // Verify codesigning
+        if security.codesigning.enabled {
+            self.verify_codesign(&security.codesigning).await?;
+        }
+
+        // Verify hardened runtime
+        if security.hardened_runtime.enabled {
+            self.verify_hardened_runtime(&security.hardened_runtime).await?;
+        }
+
+        // Verify notarization
+        if security.notarization.enabled {
+            self.verify_notarization(&security.notarization).await?;
+        }
+
+        // Check SIP status
+        if security.sip.check_status {
+            self.check_sip_status().await?;
+        }
+
+        // Verify entitlements
+        self.verify_entitlements(&security.entitlements).await?;
+
+        Ok(())
+    }
+
+    /// Verify codesigning
+    async fn verify_codesign(&self, config: &CodesigningConfig) -> Result<()> {
+        info!("Verifying codesign: {}", config.identity);
+        // In real implementation: codesign -v --deep --strict
+        Ok(())
+    }
+
+    /// Verify hardened runtime
+    async fn verify_hardened_runtime(&self, config: &HardenedRuntimeConfig) -> Result<()> {
+        info!("Verifying hardened runtime");
+        // In real implementation: codesign -d --entitlements :- <binary> | grep hardened
+        Ok(())
+    }
+
+    /// Verify notarization
+    async fn verify_notarization(&self, config: &NotarizationConfig) -> Result<()> {
+        info!("Verifying notarization");
+        // In real implementation: spctl -a -vvv -t install <binary>
+        Ok(())
+    }
+
+    /// Check SIP status
+    async fn check_sip_status(&self) -> Result<()> {
+        info!("Checking SIP status");
+        // In real implementation: csrutil status
+        // Parse output for SIP status
+        Ok(())
+    }
+
+    /// Verify entitlements
+    async fn verify_entitlements(&self, config: &EntitlementsConfig) -> Result<()> {
+        info!("Verifying entitlements");
+        // In real implementation: codesign -d --entitlements :- <binary>
+        Ok(())
+    }
+
+    /// Process Network Extension flow
+    pub async fn process_network_flow(
+        &self,
+        flow: &FlowInfo,
+    ) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        // Check filter rules
+        if let Some(provider) = &self.network_extension.read().await.filter_provider {
+            for rule in &provider.rules {
+                if self.match_filter_rule(rule, flow).await? {
+                    if rule.logging {
+                        alerts.push(self.create_alert(
+                            MacosAlertType::FilterRuleMatch,
+                            "network_extension".to_string(),
+                            Some(flow.process_pid),
+                            Some(flow.process_path.clone()),
+                            None,
+                            &format!("Filter rule matched: {:?} {:?}", rule.action, rule.direction),
+                            0.8,
+                            "T1071".to_string(), // Application Layer Protocol
+                        ).await);
+                    }
+
+                    match rule.action {
+                        FilterAction::Drop | FilterAction::Reject => {
+                            // Block flow
+                        }
+                        FilterAction::Divert => {
+                            // Divert to flow divert provider
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Match filter rule
+    async fn match_filter_rule(&self, rule: &FilterRule, flow: &FlowInfo) -> Result<bool> {
+        if let Some(protocol) = rule.protocol {
+            if protocol != flow.protocol {
+                return Ok(false);
+            }
+        }
+
+        if let Some(local_addr) = rule.local_addr {
+            if local_addr != flow.local_addr {
+                return Ok(false);
+            }
+        }
+
+        if let Some(remote_addr) = rule.remote_addr {
+            if remote_addr != flow.remote_addr {
+                return Ok(false);
+            }
+        }
+
+        if let Some(local_port) = rule.local_port {
+            if local_port != flow.local_port {
+                return Ok(false);
+            }
+        }
+
+        if let Some(remote_port) = rule.remote_port {
+            if remote_port != flow.remote_port {
+                return Ok(false);
+            }
+        }
+
+        // Process matching would require additional lookup
+
+        Ok(true)
+    }
+
+    /// Process Endpoint Security event
+    pub async fn process_es_event(&self, event: &EsEvent) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        // Check muting rules
+        if self.is_event_muted(event).await? {
+            return Ok(alerts);
+        }
+
+        match &event.data {
+            EsEventData::Auth(auth) => {
+                alerts.extend(self.process_auth_event(auth).await?);
+            }
+            EsEventData::File(file) => {
+                alerts.extend(self.process_file_event(file).await?);
+            }
+            EsEventData::Process(process) => {
+                alerts.extend(self.process_process_event(process).await?);
+            }
+            EsEventData::Network(network) => {
+                alerts.extend(self.process_network_event(network).await?);
+            }
+            EsEventData::Kernel(kernel) => {
+                alerts.extend(self.process_kernel_event(kernel).await?);
+            }
+            EsEventData::Notification(notification) => {
+                // Handle notification
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Check if event is muted
+    async fn is_event_muted(&self, event: &EsEvent) -> Result<bool> {
+        let es = self.endpoint_security.read().await;
+
+        for rule in &es.muting_rules {
+            let event_type_match = rule.event_types.is_empty() || rule.event_types.contains(&event.event_type);
+
+            if !event_type_match {
+                continue;
+            }
+
+            // Process path matching would require extracting from event
+
+            if event_type_match {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
+    /// Process auth event
+    async fn process_auth_event(&self, event: &EsAuthEvent) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        // Check for suspicious auth operations
+        match event.event_type {
+            EsAuthEventType::SetAttr | EsAuthEventType::SetFlags | EsAuthEventType::SetMode => {
+                if event.result != 0 {
+                    alerts.push(self.create_alert(
+                        MacosAlertType::AuthEventAnomaly,
+                        "endpoint_security".to_string(),
+                        Some(event.pid),
+                        None,
+                        None,
+                        &format!("File attribute modification failed: {:?}", event.event_type),
+                        0.7,
+                        "T1565.001".to_string(), // Data Manipulation: Stored Data Manipulation
+                    ).await);
+                }
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process file event
+    async fn process_file_event(&self, event: &EsFileEvent) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        // Check for suspicious file operations
+        match event.event_type {
+            EsFileEventType::Create | EsFileEventType::Write => {
+                // Check for writes to sensitive locations
+                let sensitive_paths = ["/Library/LaunchAgents", "/Library/LaunchDaemons", "/Library/StartupItems", "/etc/", "/private/etc/"];
+                for path in &sensitive_paths {
+                    if event.path.starts_with(path) {
+                        alerts.push(self.create_alert(
+                            MacosAlertType::FileEventAnomaly,
+                            "endpoint_security".to_string(),
+                            Some(event.pid),
+                            None,
+                            None,
+                            &format!("Write to sensitive path: {}", event.path),
+                            0.85,
+                            "T1547.001".to_string(), // Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder
+                        ).await);
+                    }
+                }
+            }
+            EsFileEventType::Delete => {
+                // Check for deletion of security tools
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process process event
+    async fn process_process_event(&self, event: &EsProcessEvent) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        match event.event_type {
+            EsProcessEventType::Exec => {
+                // Check for suspicious process execution
+                let suspicious_patterns = ["/tmp/", "/var/tmp/", "/dev/shm/", "curl ", "wget ", "bash -c", "sh -c", "python -c", "perl -e"];
+                let cmdline = format!("{} {}", event.path, event.args.join(" "));
+                for pattern in &suspicious_patterns {
+                    if cmdline.contains(pattern) {
+                        alerts.push(self.create_alert(
+                            MacosAlertType::ProcessEventAnomaly,
+                            "endpoint_security".to_string(),
+                            Some(event.pid),
+                            Some(event.path.clone()),
+                            None,
+                            &format!("Suspicious process execution: {}", cmdline),
+                            0.8,
+                            "T1059".to_string(), // Command and Scripting Interpreter
+                        ).await);
+                    }
+                }
+
+                // Check for unsigned binary execution
+                if !self.is_signed_binary(&event.path).await {
+                    alerts.push(self.create_alert(
+                        MacosAlertType::ProcessEventAnomaly,
+                        "endpoint_security".to_string(),
+                        Some(event.pid),
+                        Some(event.path.clone()),
+                        None,
+                        &format!("Unsigned binary execution: {}", event.path),
+                        0.7,
+                        "T1553.002".to_string(), // Subvert Trust Controls: Code Signing
+                    ).await);
+                }
+            }
+            EsProcessEventType::Ptrace => {
+                alerts.push(self.create_alert(
+                    MacosAlertType::ProcessEventAnomaly,
+                    "endpoint_security".to_string(),
+                    Some(event.pid),
+                    None,
+                    None,
+                    "Ptrace attachment detected",
+                    0.9,
+                    "T1055.008".to_string(), // Process Injection: Ptrace
+                ).await);
+            }
+            EsProcessEventType::TaskPort => {
+                alerts.push(self.create_alert(
+                    MacosAlertType::ProcessEventAnomaly,
+                    "endpoint_security".to_string(),
+                    Some(event.pid),
+                    None,
+                    None,
+                    "Task port manipulation detected",
+                    0.85,
+                    "T1055.011".to_string(), // Process Injection: Portable Executable Injection
+                ).await);
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process network event
+    async fn process_network_event(&self, event: &EsNetworkEvent) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        // Check for suspicious connections
+        match event.event_type {
+            EsNetworkEventType::Connect => {
+                // Check for connections to suspicious ports/IPs
+                if event.remote_port == 4444 || event.remote_port == 6667 || event.remote_port == 31337 {
+                    alerts.push(self.create_alert(
+                        MacosAlertType::NetworkEventAnomaly,
+                        "endpoint_security".to_string(),
+                        Some(event.pid),
+                        None,
+                        None,
+                        &format!("Connection to suspicious port: {}", event.remote_port),
+                        0.85,
+                        "T1071.001".to_string(), // Application Layer Protocol: Web Protocols
+                    ).await);
+                }
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process kernel event
+    async fn process_kernel_event(&self, event: &EsKernelEvent) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        match event.event_type {
+            EsKernelEventType::KextLoad => {
+                alerts.push(self.create_alert(
+                    MacosAlertType::KernelEventAnomaly,
+                    "endpoint_security".to_string(),
+                    Some(event.pid),
+                    None,
+                    None,
+                    "Kernel extension loaded",
+                    0.8,
+                    "T1547.006".to_string(), // Boot or Logon Autostart Execution: Kernel Modules and Extensions
+                ).await);
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Check if binary is signed
+    async fn is_signed_binary(&self, path: &str) -> bool {
+        // In real implementation: codesign -v <path>
+        true // Placeholder
+    }
+
+    /// Process audit event
+    pub async fn process_audit_event(&self, event: &bsm::AuditEvent) -> Result<Vec<MacosAlert>> {
+        let mut alerts = Vec::new();
+
+        // Parse BSM audit event
+        // In real implementation: use libbsm to parse
+
+        Ok(alerts)
+    }
+
+    /// Create macOS alert
+    async fn create_alert(
+        &self,
+        alert_type: MacosAlertType,
+        source: String,
+        pid: Option<i32>,
+        process_path: Option<String>,
+        bundle_id: Option<String>,
+        details: &str,
+        confidence: f32,
+        mitre_technique: String,
+    ) -> MacosAlert {
+        let alert = MacosAlert {
+            alert_type,
+            source,
+            pid,
+            process_path,
+            bundle_id,
+            details: details.to_string(),
+            timestamp: SystemTime::now(),
+            confidence,
+            mitre_technique: Some(mitre_technique),
+            response_action: self.config.response_actions.first().cloned().unwrap_or(ResponseAction::Alert),
+        };
+
+        self.alerts.write().await.push(alert.clone());
+        alert
+    }
+
+    /// Get alerts
+    pub async fn get_alerts(&self) -> Vec<MacosAlert> {
+        self.alerts.read().await.clone()
+    }
+
+    /// Clear alerts
+    pub async fn clear_alerts(&self) {
+        self.alerts.write().await.clear();
+    }
+}
+
+// BSM/OpenBSM audit event parsing would go here
+mod bsm {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct AuditEvent {
+        pub event_type: u32,
+        pub token: Vec<u8>,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_macos_manager_creation() {
+        let config = MacosConfig::default();
+        let manager = MacosHardeningManager::new(config);
+        assert!(manager.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_network_extension_config_default() {
+        let config = NetworkExtensionConfig::default();
+        assert!(config.enabled);
+        assert!(config.filter_provider.enabled);
+        assert!(config.flow_divert_provider.enabled);
+        assert!(config.dns_proxy_provider.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_endpoint_security_config_default() {
+        let config = EndpointSecurityConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.subscriptions.len(), 4);
+        assert!(!config.muting_rules.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_audit_config_default() {
+        let config = AuditConfig::default();
+        assert!(config.enabled);
+        assert!(config.flags.audit_process);
+        assert!(config.flags.audit_network);
+        assert!(!config.rules.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_agent_security_config_default() {
+        let config = AgentSecurityConfig::default();
+        assert!(config.codesigning.enabled);
+        assert!(config.hardened_runtime.enabled);
+        assert!(config.notarization.enabled);
+        assert!(config.entitlements.network_extension);
+        assert!(config.entitlements.endpoint_security_client);
+    }
+
+    #[tokio::test]
+    async fn test_filter_rule_matching() {
+        let config = MacosConfig::default();
+        let manager = MacosHardeningManager::new(config);
+
+        let rule = FilterRule {
+            action: FilterAction::Drop,
+            direction: FilterDirection::Outbound,
+            protocol: Some(6), // TCP
+            local_addr: None,
+            remote_addr: Some("192.168.1.100".parse().unwrap()),
+            local_port: None,
+            remote_port: Some(4444),
+            process_path: None,
+            process_bundle_id: None,
+            logging: true,
+        };
+
+        let flow = FlowInfo {
+            flow_id: "test".to_string(),
+            local_addr: "192.168.1.50".parse().unwrap(),
+            remote_addr: "192.168.1.100".parse().unwrap(),
+            local_port: 12345,
+            remote_port: 4444,
+            protocol: 6,
+            process_pid: 1234,
+            process_path: "/tmp/test".to_string(),
+            direction: FilterDirection::Outbound,
+            start_time: SystemTime::now(),
+            bytes_in: 0,
+            bytes_out: 0,
+        };
+
+        let result = manager.match_filter_rule(&rule, &flow).await.unwrap();
+        assert!(result);
+    }
+}

@@ -1,0 +1,517 @@
+//! mTLS/SPIFFE identity management
+
+use anyhow::{Context, Result};
+use rcgen::{CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, SanType};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::types::{
+    CertRotationConfig, ClientAuthMode, ControlPlaneConfig, IdentityConfig, ServerConfig,
+    SpiffeConfig, TlsConfig, TlsVersion,
+};
+
+/// Identity manager for mTLS and SPIFFE
+pub struct IdentityManager {
+    config: IdentityConfig,
+    server_config: ServerConfig,
+    certificates: Arc<RwLock<HashMap<String, CertificateBundle>>>,
+    ca: Option<CaBundle>,
+    spiffe_client: Option<SpiffeClient>,
+    rotation_handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Certificate bundle with metadata
+#[derive(Debug, Clone)]
+pub struct CertificateBundle {
+    pub cert: CertificateDer<'static>,
+    pub key: PrivateKeyDer<'static>,
+    pub chain: Vec<CertificateDer<'static>>,
+    pub spiffe_id: String,
+    pub expires_at: SystemTime,
+    pub issued_at: SystemTime,
+}
+
+/// CA bundle for signing certificates
+#[derive(Debug, Clone)]
+pub struct CaBundle {
+    pub cert: CertificateDer<'static>,
+    pub key: PrivateKeyDer<'static>,
+    pub chain: Vec<CertificateDer<'static>>,
+}
+
+/// SPIFFE client for workload API
+struct SpiffeClient {
+    socket_path: PathBuf,
+    trust_domain: String,
+}
+
+impl IdentityManager {
+    /// Create a new identity manager
+    pub async fn new(config: &ControlPlaneConfig) -> Result<Self> {
+        info!("Initializing identity manager");
+
+        let mut manager = Self {
+            config: config.identity.clone(),
+            server_config: config.server.clone(),
+            certificates: Arc::new(RwLock::new(HashMap::new())),
+            ca: None,
+            spiffe_client: None,
+            rotation_handle: None,
+        };
+
+        // Initialize CA
+        manager.init_ca().await?;
+
+        // Initialize SPIFFE if enabled
+        if manager.config.spiffe.enabled {
+            manager.init_spiffe().await?;
+        }
+
+        // Load or generate server certificate
+        manager.ensure_server_certificate().await?;
+
+        // Start certificate rotation if enabled
+        if manager.config.cert_rotation.enabled {
+            manager.start_cert_rotation().await;
+        }
+
+        Ok(manager)
+    }
+
+    /// Initialize CA certificate
+    async fn init_ca(&mut self) -> Result<()> {
+        info!("Initializing CA certificate");
+
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.distinguished_name = DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "Netsword Root CA");
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, "Netsword");
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+
+        let key_pair = KeyPair::generate()?;
+        let cert = params.self_signed(&key_pair)?;
+
+        let ca = CaBundle {
+            cert: CertificateDer::from(cert.der().to_vec()),
+            key: PrivateKeyDer::Pkcs8(key_pair.serialize_der().into()),
+            chain: vec![],
+        };
+
+        self.ca = Some(ca);
+        info!("CA certificate initialized");
+        Ok(())
+    }
+
+    /// Initialize SPIFFE client
+    async fn init_spiffe(&mut self) -> Result<()> {
+        info!("Initializing SPIFFE client");
+
+        let socket_path = self
+            .config
+            .spiffe
+            .socket_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/tmp/spire-agent/public/api.sock"));
+
+        if !socket_path.exists() {
+            warn!(
+                "SPIFFE socket not found at {:?}, SPIFFE integration will be limited",
+                socket_path
+            );
+        }
+
+        self.spiffe_client = Some(SpiffeClient {
+            socket_path,
+            trust_domain: self.config.default_trust_domain.clone(),
+        });
+
+        info!("SPIFFE client initialized");
+        Ok(())
+    }
+
+    /// Ensure server certificate exists
+    async fn ensure_server_certificate(&mut self) -> Result<()> {
+        let tls_config = &self.server_config.tls;
+
+        if let (Some(cert_file), Some(key_file)) = (&tls_config.cert_file, &tls_config.key_file) {
+            if cert_file.exists() && key_file.exists() {
+                info!("Loading server certificate from files");
+                return self.load_server_certificate(cert_file, key_file).await;
+            }
+        }
+
+        info!("Generating self-signed server certificate");
+        self.generate_server_certificate().await
+    }
+
+    /// Load server certificate from files
+    async fn load_server_certificate(&mut self, cert_file: &Path, key_file: &Path) -> Result<()> {
+        let cert_pem = tokio::fs::read(cert_file).await?;
+        let key_pem = tokio::fs::read(key_file).await?;
+
+        let cert = CertificateDer::from(pem::parse(cert_pem)?.contents());
+        let key = PrivateKeyDer::from(pem::parse(key_pem)?.contents());
+
+        let bundle = CertificateBundle {
+            cert,
+            key,
+            chain: vec![],
+            spiffe_id: format!(
+                "spiffe://{}/server/control-plane",
+                self.config.default_trust_domain
+            ),
+            expires_at: SystemTime::now() + Duration::from_secs(365 * 24 * 3600),
+            issued_at: SystemTime::now(),
+        };
+
+        let mut certs = self.certificates.write().await;
+        certs.insert("server".to_string(), bundle);
+
+        Ok(())
+    }
+
+    /// Generate self-signed server certificate
+    async fn generate_server_certificate(&mut self) -> Result<()> {
+        let ca = self.ca.as_ref().context("CA not initialized")?;
+
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "control-plane.netsword.local");
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, "Netsword");
+
+        // Add SANs
+        params.subject_alt_names = vec![
+            SanType::DnsName("control-plane.netsword.local".to_string()),
+            SanType::DnsName("localhost".to_string()),
+            SanType::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+        ];
+
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
+        params.extended_key_usages = vec![
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+
+        let key_pair = KeyPair::generate()?;
+        let cert = params.signed_by(&key_pair, &ca.cert, &ca.key)?;
+
+        let bundle = CertificateBundle {
+            cert: CertificateDer::from(cert.der().to_vec()),
+            key: PrivateKeyDer::Pkcs8(key_pair.serialize_der().into()),
+            chain: vec![ca.cert.clone()],
+            spiffe_id: format!(
+                "spiffe://{}/server/control-plane",
+                self.config.default_trust_domain
+            ),
+            expires_at: SystemTime::now() + Duration::from_secs(365 * 24 * 3600),
+            issued_at: SystemTime::now(),
+        };
+
+        let mut certs = self.certificates.write().await;
+        certs.insert("server".to_string(), bundle);
+
+        info!("Server certificate generated");
+        Ok(())
+    }
+
+    /// Issue a workload certificate
+    pub async fn issue_workload_cert(
+        &self,
+        workload_name: &str,
+        ttl: Option<Duration>,
+    ) -> Result<CertificateBundle> {
+        let ca = self.ca.as_ref().context("CA not initialized")?;
+
+        let ttl = ttl.unwrap_or(self.config.spiffe.agent_svid_ttl);
+        let spiffe_id = format!(
+            "spiffe://{}/workload/{}",
+            self.config.default_trust_domain,
+            workload_name
+        );
+
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, workload_name);
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, "Netsword");
+        params.subject_alt_names = vec![SanType::DnsName(workload_name.to_string())];
+
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
+        params.extended_key_usages = vec![
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+
+        let key_pair = KeyPair::generate()?;
+        let cert = params.signed_by(&key_pair, &ca.cert, &ca.key)?;
+
+        let bundle = CertificateBundle {
+            cert: CertificateDer::from(cert.der().to_vec()),
+            key: PrivateKeyDer::Pkcs8(key_pair.serialize_der().into()),
+            chain: vec![ca.cert.clone()],
+            spiffe_id: spiffe_id.clone(),
+            expires_at: SystemTime::now() + ttl,
+            issued_at: SystemTime::now(),
+        };
+
+        let mut certs = self.certificates.write().await;
+        certs.insert(spiffe_id.clone(), bundle.clone());
+
+        debug!("Issued certificate for workload: {}", workload_name);
+        Ok(bundle)
+    }
+
+    /// Get server certificate bundle
+    pub async fn get_server_cert(&self) -> Option<CertificateBundle> {
+        let certs = self.certificates.read().await;
+        certs.get("server").cloned()
+    }
+
+    /// Get certificate by SPIFFE ID
+    pub async fn get_cert(&self, spiffe_id: &str) -> Option<CertificateBundle> {
+        let certs = self.certificates.read().await;
+        certs.get(spiffe_id).cloned()
+    }
+
+    /// Get all certificates
+    pub async fn list_certificates(&self) -> Vec<CertificateBundle> {
+        let certs = self.certificates.read().await;
+        certs.values().cloned().collect()
+    }
+
+    /// Revoke a certificate
+    pub async fn revoke_cert(&self, spiffe_id: &str) -> Result<bool> {
+        let mut certs = self.certificates.write().await;
+        Ok(certs.remove(spiffe_id).is_some())
+    }
+
+    /// Start certificate rotation task
+    async fn start_cert_rotation(&mut self) {
+        let config = self.config.cert_rotation.clone();
+        let certificates = self.certificates.clone();
+        let ca = self.ca.clone();
+        let default_trust_domain = self.config.default_trust_domain.clone();
+        let spiffe_config = self.config.spiffe.clone();
+
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(config.rotation_interval);
+
+            loop {
+                interval.tick().await;
+
+                if let Err(e) = Self::rotate_certificates(
+                    &certificates,
+                    &ca,
+                    &default_trust_domain,
+                    &spiffe_config,
+                    &config,
+                )
+                .await
+                {
+                    warn!("Certificate rotation failed: {}", e);
+                }
+            }
+        });
+
+        self.rotation_handle = Some(handle);
+        info!("Certificate rotation started");
+    }
+
+    /// Rotate certificates nearing expiry
+    async fn rotate_certificates(
+        certificates: &Arc<RwLock<HashMap<String, CertificateBundle>>>,
+        ca: &Option<CaBundle>,
+        default_trust_domain: &str,
+        spiffe_config: &SpiffeConfig,
+        config: &CertRotationConfig,
+    ) -> Result<()> {
+        let ca = ca.as_ref().context("CA not available for rotation")?;
+        let now = SystemTime::now();
+        let threshold = now + config.renewal_threshold;
+
+        let mut certs = certificates.write().await;
+        let mut to_rotate = Vec::new();
+
+        for (spiffe_id, bundle) in certs.iter() {
+            if bundle.expires_at <= threshold && spiffe_id != "server" {
+                to_rotate.push(spiffe_id.clone());
+            }
+        }
+
+        for spiffe_id in to_rotate {
+            info!("Rotating certificate for: {}", spiffe_id);
+
+            // Extract workload name from SPIFFE ID
+            let workload_name = spiffe_id
+                .strip_prefix(&format!("spiffe://{}/workload/", default_trust_domain))
+                .unwrap_or(&spiffe_id)
+                .to_string();
+
+            let mut params = CertificateParams::default();
+            params.distinguished_name = DistinguishedName::new();
+            params
+                .distinguished_name
+                .push(DnType::CommonName, &workload_name);
+            params
+                .distinguished_name
+                .push(DnType::OrganizationName, "Netsword");
+            params.subject_alt_names = vec![SanType::DnsName(workload_name.clone())];
+
+            params.key_usages = vec![
+                rcgen::KeyUsagePurpose::DigitalSignature,
+                rcgen::KeyUsagePurpose::KeyEncipherment,
+            ];
+            params.extended_key_usages = vec![
+                rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+                rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+            ];
+
+            let key_pair = KeyPair::generate()?;
+            let cert = params.signed_by(&key_pair, &ca.cert, &ca.key)?;
+
+            let new_bundle = CertificateBundle {
+                cert: CertificateDer::from(cert.der().to_vec()),
+                key: PrivateKeyDer::Pkcs8(key_pair.serialize_der().into()),
+                chain: vec![ca.cert.clone()],
+                spiffe_id: spiffe_id.clone(),
+                expires_at: SystemTime::now() + spiffe_config.agent_svid_ttl,
+                issued_at: SystemTime::now(),
+            };
+
+            certs.insert(spiffe_id, new_bundle);
+        }
+
+        Ok(())
+    }
+
+    /// Get TLS configuration for server
+    pub async fn get_server_tls_config(&self) -> Result<rustls::ServerConfig> {
+        let bundle = self
+            .get_server_cert()
+            .await
+            .context("Server certificate not available")?;
+
+        let cert_chain = std::iter::once(bundle.cert)
+            .chain(bundle.chain.into_iter())
+            .collect::<Vec<_>>();
+
+        let mut config = rustls::ServerConfig::builder()
+            .with_client_cert_verifier(self.build_client_verifier()?)
+            .with_single_cert(cert_chain, bundle.key.clone_key())?;
+
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+
+        Ok(config)
+    }
+
+    /// Get TLS configuration for client
+    pub async fn get_client_tls_config(&self) -> Result<rustls::ClientConfig> {
+        let ca = self.ca.as_ref().context("CA not available")?;
+
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.add(ca.cert.clone())?;
+
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+
+        Ok(config)
+    }
+
+    /// Build client certificate verifier based on auth mode
+    fn build_client_verifier(
+        &self,
+    ) -> Result<Arc<dyn rustls::server::ClientCertVerifier>> {
+        let ca = self.ca.as_ref().context("CA not available")?;
+
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.add(ca.cert.clone())?;
+
+        let verifier = match self.server_config.tls.client_auth {
+            ClientAuthMode::NoClientAuth => {
+                return Ok(Arc::new(rustls::server::NoClientAuth));
+            }
+            ClientAuthMode::RequestClientCert => {
+                rustls::server::WebPkiClientVerifier::builder(root_store.into())
+                    .with_optional_verification()
+                    .build()?
+            }
+            ClientAuthMode::RequireAnyClientCert => {
+                rustls::server::WebPkiClientVerifier::builder(root_store.into())
+                    .with_optional_verification()
+                    .build()?
+            }
+            ClientAuthMode::VerifyClientCertIfGiven => {
+                rustls::server::WebPkiClientVerifier::builder(root_store.into())
+                    .with_optional_verification()
+                    .build()?
+            }
+            ClientAuthMode::RequireAndVerifyClientCert => {
+                rustls::server::WebPkiClientVerifier::builder(root_store.into())
+                    .build()?
+            }
+        };
+
+        Ok(Arc::new(verifier))
+    }
+
+    /// Get SPIFFE ID for a workload
+    pub fn get_spiffe_id(&self, workload_name: &str) -> String {
+        format!(
+            "spiffe://{}/workload/{}",
+            self.config.default_trust_domain,
+            workload_name
+        )
+    }
+
+    /// Validate a SPIFFE ID
+    pub fn validate_spiffe_id(&self, spiffe_id: &str) -> bool {
+        spiffe_id.starts_with("spiffe://")
+            && self
+                .config
+                .trust_domains
+                .iter()
+                .any(|td| spiffe_id.contains(td))
+    }
+
+    /// Stop the identity manager
+    pub async fn stop(&mut self) -> Result<()> {
+        info!("Stopping identity manager");
+
+        if let Some(handle) = self.rotation_handle.take() {
+            handle.abort();
+        }
+
+        Ok(())
+    }
+}
+
+use rcgen::BasicConstraints;
+use std::sync::Arc;

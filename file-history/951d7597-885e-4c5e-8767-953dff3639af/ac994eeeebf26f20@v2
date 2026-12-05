@@ -1,0 +1,421 @@
+import { useState } from 'react';
+import {
+  Calendar, Clock, Bell, BellOff, Zap, Globe, Save, X, Check, AlertTriangle,
+  ChevronDown, ChevronUp, Trash2, Edit2, Copy, Play, Pause, ToggleLeft, ToggleRight,
+  Repeat, Moon, Sun, Layers, Tag, Shield, AlertCircle,
+} from 'lucide-react';
+import { useHuntsStore } from '../huntsStore';
+import type { HuntSchedule, HuntQuery, SavedHunt } from '../types';
+
+interface HuntSchedulerProps {
+  hunt?: SavedHunt | null;
+  onSave: (schedule: HuntSchedule) => void;
+  onCancel: () => void;
+}
+
+const TIMEZONES = [
+  'UTC', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
+  'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Asia/Tokyo', 'Asia/Shanghai',
+  'Australia/Sydney', 'Pacific/Auckland',
+];
+
+const CRON_PRESETS = [
+  { label: 'Every minute', value: '* * * * *' },
+  { label: 'Every 5 minutes', value: '*/5 * * * *' },
+  { label: 'Every 15 minutes', value: '*/15 * * * *' },
+  { label: 'Every hour', value: '0 * * * *' },
+  { label: 'Every 6 hours', value: '0 */6 * * *' },
+  { label: 'Daily at midnight', value: '0 0 * * *' },
+  { label: 'Daily at 6 AM', value: '0 6 * * *' },
+  { label: 'Weekly (Monday)', value: '0 0 * * 1' },
+  { label: 'Monthly (1st)', value: '0 0 1 * *' },
+];
+
+const CRON_FIELDS = [
+  { name: 'Minute', range: '0-59', example: '0, 15, 30, 45' },
+  { name: 'Hour', range: '0-23', example: '0, 6, 12, 18' },
+  { name: 'Day of Month', range: '1-31', example: '1, 15, 31' },
+  { name: 'Month', range: '1-12', example: '1, 6, 12' },
+  { name: 'Day of Week', range: '0-7 (Sun=0,7)', example: '0, 1, 5' },
+];
+
+function parseCron(cron: string): string[] {
+  return cron.split(' ').filter(Boolean);
+}
+
+function formatCron(parts: string[]): string {
+  return parts.join(' ');
+}
+
+function getNextRun(cron: string, timezone: string): Date | null {
+  try {
+    // Simple approximation - in real app use a cron parser library
+    const parts = parseCron(cron);
+    if (parts.length !== 5) return null;
+
+    const now = new Date();
+    // This is a very basic implementation
+    // A real implementation would use cron-parser or similar
+    return new Date(now.getTime() + 3600000); // 1 hour from now as placeholder
+  } catch {
+    return null;
+  }
+}
+
+function describeCron(cron: string): string {
+  const parts = parseCron(cron);
+  if (parts.length !== 5) return 'Invalid cron expression';
+
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
+
+  const descriptions: string[] = [];
+
+  // Minute
+  if (minute === '*') {
+    descriptions.push('every minute');
+  } else if (minute.startsWith('*/')) {
+    descriptions.push(`every ${minute.slice(2)} minutes`);
+  } else if (minute.includes(',')) {
+    descriptions.push(`at minutes ${minute}`);
+  } else {
+    descriptions.push(`at minute ${minute}`);
+  }
+
+  // Hour
+  if (hour !== '*') {
+    if (hour.startsWith('*/')) {
+      descriptions.push(`every ${hour.slice(2)} hours`);
+    } else if (hour.includes(',')) {
+      descriptions.push(`at hours ${hour}`);
+    } else {
+      descriptions.push(`at hour ${hour}`);
+    }
+  }
+
+  // Day of month
+  if (dayOfMonth !== '*') {
+    descriptions.push(`on day ${dayOfMonth} of month`);
+  }
+
+  // Month
+  if (month !== '*') {
+    descriptions.push(`in month ${month}`);
+  }
+
+  // Day of week
+  if (dayOfWeek !== '*') {
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    if (dayOfWeek.startsWith('*/')) {
+      descriptions.push(`every ${dayOfWeek.slice(2)} days`);
+    } else if (dayOfWeek.includes(',')) {
+      const dayNames = dayOfWeek.split(',').map(d => days[parseInt(d)] || d).join(', ');
+      descriptions.push(`on ${dayNames}`);
+    } else {
+      descriptions.push(`on ${days[parseInt(dayOfWeek)] || dayOfWeek}`);
+    }
+  }
+
+  return descriptions.join(', ') || 'every minute';
+}
+
+export function HuntScheduler({ hunt, onSave, onCancel }: HuntSchedulerProps) {
+  const [enabled, setEnabled] = useState(hunt?.schedule?.enabled || false);
+  const [cron, setCron] = useState(hunt?.schedule?.cron || '0 0 * * *');
+  const [timezone, setTimezone] = useState(hunt?.schedule?.timezone || 'UTC');
+  const [alertOnNewResults, setAlertOnNewResults] = useState(hunt?.schedule?.alertOnNewResults || false);
+  const [alertThreshold, setAlertThreshold] = useState(hunt?.schedule?.alertThreshold || 1);
+  const [customCron, setCustomCron] = useState('');
+  const [showCustomCron, setShowCustomCron] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [nextRun, setNextRun] = useState<Date | null>(null);
+
+  const validateCron = (cronExpr: string): boolean => {
+    const parts = cronExpr.split(' ').filter(Boolean);
+    if (parts.length !== 5) return false;
+
+    const ranges = [
+      { min: 0, max: 59 },   // minute
+      { min: 0, max: 23 },   // hour
+      { min: 1, max: 31 },   // day of month
+      { min: 1, max: 12 },   // month
+      { min: 0, max: 7 },    // day of week
+    ];
+
+    return parts.every((part, i) => {
+      if (part === '*') return true;
+      if (part.startsWith('*/')) {
+        const step = parseInt(part.slice(2));
+        return !isNaN(step) && step > 0 && step <= ranges[i].max;
+      }
+      const values = part.split(',');
+      return values.every(v => {
+        const num = parseInt(v);
+        return !isNaN(num) && num >= ranges[i].min && num <= ranges[i].max;
+      });
+    });
+  };
+
+  // Update next run when cron changes
+  const updateNextRun = () => {
+    const run = getNextRun(cron, timezone);
+    setNextRun(run);
+  };
+
+  // Validate on change
+  const handleCronChange = (value: string) => {
+    setCron(value);
+    setCustomCron(value);
+    setShowCustomCron(true);
+    const valid = validateCron(value);
+    setValidationError(valid ? null : 'Invalid cron expression. Use format: minute hour day month weekday');
+    if (valid) updateNextRun();
+  };
+
+  const handlePresetSelect = (preset: typeof CRON_PRESETS[0]) => {
+    setCron(preset.value);
+    setCustomCron(preset.value);
+    setShowCustomCron(false);
+    setValidationError(null);
+    updateNextRun();
+  };
+
+  const handleSubmit = () => {
+    if (!validateCron(cron)) {
+      setValidationError('Please enter a valid cron expression');
+      return;
+    }
+
+    const schedule: HuntSchedule = {
+      cron,
+      timezone,
+      enabled,
+      alertOnNewResults,
+      alertThreshold: alertOnNewResults ? alertThreshold : undefined,
+      nextRun: nextRun?.toISOString(),
+    };
+
+    onSave(schedule);
+  };
+
+  return (
+    <div className="flex flex-col h-full max-w-2xl mx-auto p-6" role="dialog" aria-modal="true" aria-labelledby="scheduler-title">
+      <div className="flex items-center justify-between mb-6">
+        <h2 id="scheduler-title" className="text-xl font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+          <Calendar className="w-5 h-5" aria-hidden="true" />
+          {hunt ? 'Edit Schedule' : 'New Schedule'}
+        </h2>
+        <button onClick={onCancel} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+          <X className="w-5 h-5 text-slate-500" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="space-y-6">
+        {/* Enable Toggle */}
+        <div className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-lg border border-slate-200 dark:border-dark-border">
+          <label className="flex items-center justify-between cursor-pointer">
+            <div className="flex items-center gap-3">
+              <div className={enabled ? 'w-11 h-6 bg-primary-600 rounded-full flex items-center justify-end p-0.5 transition-colors' : 'w-11 h-6 bg-slate-300 dark:bg-slate-600 rounded-full flex items-center justify-start p-0.5 transition-colors'}>
+                <div className="w-5 h-5 bg-white rounded-full shadow flex items-center justify-center">
+                  {enabled ? <Check className="w-3 h-3 text-primary-600" /> : <X className="w-3 h-3 text-slate-400" />}
+                </div>
+              </div>
+              <div>
+                <p className="font-medium text-slate-900 dark:text-white">Enable Schedule</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">Automatically run this hunt on a recurring basis</p>
+              </div>
+            </div>
+            <button
+              onClick={() => setEnabled(!enabled)}
+              className="p-1"
+              aria-label={enabled ? 'Disable schedule' : 'Enable schedule'}
+            />
+          </label>
+        </div>
+
+        {!enabled && (
+          <div className="text-center py-8 text-slate-500 dark:text-slate-400">
+            <Calendar className="w-12 h-12 mx-auto mb-3 text-slate-300 dark:text-slate-600" aria-hidden="true" />
+            <p>Enable the schedule to configure recurrence settings</p>
+          </div>
+        )}
+
+        {enabled && (
+          <>
+            {/* Cron Expression */}
+            <div className="space-y-4">
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                Cron Expression <span className="text-red-500">*</span>
+              </label>
+
+              <div className="relative">
+                <input
+                  type="text"
+                  value={cron}
+                  onChange={(e) => handleCronChange(e.target.value)}
+                  placeholder="* * * * *"
+                  className={`input font-mono ${validationError ? 'border-red-500 focus:ring-red-500' : ''}`}
+                  aria-label="Cron expression"
+                  aria-describedby={validationError ? 'cron-error' : 'cron-help'}
+                  disabled={!enabled}
+                />
+                {validationError && (
+                  <div id="cron-error" className="absolute bottom-full left-0 mb-1 text-xs text-red-600 dark:text-red-400" role="alert">
+                    {validationError}
+                  </div>
+                )}
+                <div id="cron-help" className="sr-only">
+                  Enter a cron expression with 5 fields: minute hour day-of-month month day-of-week
+                </div>
+              </div>
+
+              {/* Cron Field Reference */}
+              <details className="border border-slate-200 dark:border-dark-border rounded-lg overflow-hidden">
+                <summary className="p-3 bg-slate-50 dark:bg-slate-800/50 cursor-pointer flex items-center gap-2 font-medium text-slate-700 dark:text-slate-300">
+                  <ChevronDown className="w-4 h-4" aria-hidden="true" />
+                  Cron Field Reference
+                </summary>
+                <div className="p-3 overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-dark-border">
+                        <th className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400">Field</th>
+                        <th className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400">Range</th>
+                        <th className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400">Example</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {CRON_FIELDS.map(field => (
+                        <tr key={field.name} className="border-b border-slate-100 dark:border-dark-border/50">
+                          <td className="px-3 py-2 font-mono text-slate-900 dark:text-white">{field.name}</td>
+                          <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{field.range}</td>
+                          <td className="px-3 py-2 font-mono text-primary-600 dark:text-primary-400">{field.example}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+
+              {/* Presets */}
+              <div>
+                <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Quick Presets</label>
+                <div className="flex flex-wrap gap-2">
+                  {CRON_PRESETS.map(preset => (
+                    <button
+                      key={preset.value}
+                      onClick={() => handlePresetSelect(preset)}
+                      className={`px-3 py-1.5 text-sm rounded-lg border transition-colors ${
+                        cron === preset.value
+                          ? 'bg-primary-50 border-primary-300 text-primary-700 dark:bg-primary-900/30 dark:border-primary-700 dark:text-primary-300'
+                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-dark-border text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Human Readable Description */}
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+                <p className="text-sm text-slate-500 dark:text-slate-400 mb-1">This schedule will run:</p>
+                <p className="font-medium text-slate-900 dark:text-white">{describeCron(cron)}</p>
+                {nextRun && (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                    Next run: <span className="font-mono">{nextRun.toLocaleString()} ({timezone})</span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Timezone */}
+            <div>
+              <label htmlFor="timezone" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Timezone <span className="text-red-500">*</span>
+              </label>
+              <select
+                id="timezone"
+                value={timezone}
+                onChange={(e) => { setTimezone(e.target.value); updateNextRun(); }}
+                className="input"
+                disabled={!enabled}
+              >
+                {TIMEZONES.map(tz => (
+                  <option key={tz} value={tz}>{tz}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Alert Settings */}
+            <div className="border-t border-slate-200 dark:border-dark-border pt-4">
+              <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-4 flex items-center gap-2">
+                <Bell className="w-5 h-5" aria-hidden="true" />
+                Alert Settings
+              </h3>
+
+              <label className="flex items-center justify-between cursor-pointer p-4 bg-slate-50 dark:bg-slate-800/50 rounded-lg border border-slate-200 dark:border-dark-border">
+                <div className="flex items-center gap-3">
+                  <div className={alertOnNewResults ? 'w-11 h-6 bg-primary-600 rounded-full flex items-center justify-end p-0.5 transition-colors' : 'w-11 h-6 bg-slate-300 dark:bg-slate-600 rounded-full flex items-center justify-start p-0.5 transition-colors'}>
+                    <div className="w-5 h-5 bg-white rounded-full shadow flex items-center justify-center">
+                      {alertOnNewResults ? <Check className="w-3 h-3 text-primary-600" /> : <X className="w-3 h-3 text-slate-400" />}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="font-medium text-slate-900 dark:text-white">Alert on New Results</p>
+                    <p className="text-sm text-slate-500 dark:text-slate-400">Send notification when scheduled run returns new results</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setAlertOnNewResults(!alertOnNewResults)}
+                  className="p-1"
+                  aria-label={alertOnNewResults ? 'Disable alerts' : 'Enable alerts'}
+                />
+              </label>
+
+              {alertOnNewResults && (
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <label htmlFor="alertThreshold" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Alert Threshold (minimum new results)
+                    </label>
+                    <input
+                      id="alertThreshold"
+                      type="number"
+                      value={alertThreshold}
+                      onChange={(e) => setAlertThreshold(Math.max(1, parseInt(e.target.value) || 1))}
+                      min="1"
+                      className="input w-24"
+                      aria-label="Alert threshold"
+                    />
+                  </div>
+
+                  <div className="p-3 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-lg">
+                    <p className="text-sm text-primary-800 dark:text-primary-300">
+                      <Bell className="w-4 h-4 inline mr-1" aria-hidden="true" />
+                      You will be notified when a scheduled run produces {alertThreshold} or more new results.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Actions */}
+        <div className="flex justify-end gap-3 pt-4 border-t border-slate-200 dark:border-dark-border">
+          <button onClick={onCancel} className="btn-secondary">
+            Cancel
+          </button>
+          <button
+            onClick={handleSubmit}
+            disabled={enabled && !validateCron(cron)}
+            className="btn-primary flex items-center gap-2"
+          >
+            <Save className="w-4 h-4" aria-hidden="true" />
+            {hunt ? 'Update Schedule' : 'Create Schedule'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

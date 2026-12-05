@@ -1,0 +1,43 @@
+# Variables de entorno para Claude Web UI (con free-claude-code)
+# Copia este archivo a .env y rellena los valores
+
+# ─────────────────────────────────────────────
+# AUTENTICACIÓN
+# ─────────────────────────────────────────────
+# Secreto JWT (mínimo 32 caracteres, genera uno con: openssl rand -base64 32)
+JWT_SECRET=tu-secreto-super-seguro-aqui-minimo-32-caracteres
+
+# ─────────────────────────────────────────────
+# HUGGING FACE (generación de imágenes - fallback)
+# ─────────────────────────────────────────────
+# Token gratis en https://huggingface.co/settings/tokens
+HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# ─────────────────────────────────────────────
+# RUNCOMFY (generación de imágenes alta calidad - RECOMENDADO)
+# ─────────────────────────────────────────────
+# Token en https://runcomfy.com (requiere cuenta de pago)
+# Modelos: FLUX 2, GPT Image 2, Nano Banana 2, Seedream 5, Qwen Image, Z-Image Turbo, Wan 2.7
+RUNCOMFY_TOKEN=rc_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# ─────────────────────────────────────────────
+# FREE-CLAUDE-CODE (fcc-claude)
+# ─────────────────────────────────────────────
+# Comando CLI (por defecto: fcc-claude)
+FCC_CLAUDE_CMD=fcc-claude
+
+# Directorio de configuración de free-claude-code
+# En Linux/Mac: ~/.free-claude-code
+# En Windows: %USERPROFILE%\.free-claude-code
+# En Docker: /home/node/.free-claude-code
+FCC_CONFIG_DIR=/home/node/.free-claude-code
+
+# Si free-claude-code requiere API key de Anthropic (opcional)
+# ANTHROPIC_API_KEY=sk-ant-xxxxxxxxxxxxx
+
+# ─────────────────────────────────────────────
+# SERVIDOR
+# ─────────────────────────────────────────────
+PORT=3000
+NODE_ENV=development
+CLIENT_URL=http://localhost:5173

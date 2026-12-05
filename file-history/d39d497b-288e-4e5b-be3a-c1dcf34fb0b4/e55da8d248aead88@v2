@@ -1,0 +1,207 @@
+//! HTTP parser
+
+use anyhow::Result;
+use httparse::{Request, Response, Header, Status};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Parsed HTTP transaction
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HttpTransaction {
+    pub is_request: bool,
+    pub method: Option<String>,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub status_code: Option<u16>,
+    pub reason_phrase: Option<String>,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+    pub content_length: Option<usize>,
+    pub is_chunked: bool,
+    pub anomalies: Vec<HttpAnomaly>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum HttpAnomaly {
+    InvalidHeader,
+    OversizedHeader { name: String, size: usize },
+    MissingHostHeader,
+    SuspiciousUserAgent,
+    SqlInjectionAttempt,
+    XssAttempt,
+    PathTraversal,
+    NonStandardPort,
+    UnexpectedMethod(String),
+}
+
+/// Parse HTTP request
+pub fn parse_request(data: &[u8]) -> Result<HttpTransaction> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut req = Request::new(&mut headers);
+
+    let status = req.parse(data)
+        .map_err(|e| anyhow::anyhow!("HTTP parse error: {}", e))?;
+
+    if let Status::Complete(_) = status {
+        let mut parsed_headers = HashMap::new();
+        for h in req.headers.iter() {
+            if let Ok(value) = std::str::from_utf8(h.value) {
+                parsed_headers.insert(h.name.to_lowercase(), value.to_string());
+            }
+        }
+
+        let mut anomalies = Vec::new();
+        check_anomalies_request(&req, &parsed_headers, &mut anomalies);
+
+        let version_str = req.version.map(|v| format!("HTTP/1.{}", v)).unwrap_or_else(|| "HTTP/1.1".to_string());
+
+        Ok(HttpTransaction {
+            is_request: true,
+            method: req.method.map(|s| s.to_string()),
+            path: req.path.map(|s| s.to_string()),
+            version: Some(version_str),
+            status_code: None,
+            reason_phrase: None,
+            headers: parsed_headers,
+            body: Vec::new(),
+            content_length: None,
+            is_chunked: false,
+            anomalies,
+        })
+    } else {
+        Err(anyhow::anyhow!("Incomplete HTTP request"))
+    }
+}
+
+/// Parse HTTP response
+pub fn parse_response(data: &[u8]) -> Result<HttpTransaction> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut resp = Response::new(&mut headers);
+
+    let status = resp.parse(data)
+        .map_err(|e| anyhow::anyhow!("HTTP parse error: {}", e))?;
+
+    if let Status::Complete(_) = status {
+        let mut parsed_headers = HashMap::new();
+        for h in resp.headers.iter() {
+            if let Ok(value) = std::str::from_utf8(h.value) {
+                parsed_headers.insert(h.name.to_lowercase(), value.to_string());
+            }
+        }
+
+        let mut anomalies = Vec::new();
+        check_anomalies_response(resp.code, &parsed_headers, &mut anomalies);
+
+        let version_str = resp.version.map(|v| format!("HTTP/1.{}", v)).unwrap_or_else(|| "HTTP/1.1".to_string());
+
+        Ok(HttpTransaction {
+            is_request: false,
+            method: None,
+            path: None,
+            version: Some(version_str),
+            status_code: resp.code,
+            reason_phrase: resp.reason.map(|s| s.to_string()),
+            headers: parsed_headers,
+            body: Vec::new(),
+            content_length: None,
+            is_chunked: false,
+            anomalies,
+        })
+    } else {
+        Err(anyhow::anyhow!("Incomplete HTTP response"))
+    }
+}
+
+fn check_anomalies_request(req: &Request, headers: &HashMap<String, String>, anomalies: &mut Vec<HttpAnomaly>) {
+    // Missing Host header (required in HTTP/1.1)
+    if !headers.contains_key("host") {
+        anomalies.push(HttpAnomaly::MissingHostHeader);
+    }
+
+    // Oversized headers
+    for (name, value) in headers {
+        if value.len() > 8192 {
+            anomalies.push(HttpAnomaly::OversizedHeader { name: name.clone(), size: value.len() });
+        }
+    }
+
+    // Suspicious User-Agent
+    if let Some(ua) = headers.get("user-agent") {
+        let ua_lower = ua.to_lowercase();
+        if ua_lower.contains("sqlmap") || ua_lower.contains("nikto") || ua_lower.contains("nmap") {
+            anomalies.push(HttpAnomaly::SuspiciousUserAgent);
+        }
+    }
+
+    // Path traversal
+    if let Some(path) = req.path {
+        if path.contains("..") || path.contains("%2e%2e") {
+            anomalies.push(HttpAnomaly::PathTraversal);
+        }
+        // SQL injection
+        let path_lower = path.to_lowercase();
+        if path_lower.contains("union select") || path_lower.contains("' or '1'='1") {
+            anomalies.push(HttpAnomaly::SqlInjectionAttempt);
+        }
+        // XSS
+        if path_lower.contains("<script") || path_lower.contains("javascript:") {
+            anomalies.push(HttpAnomaly::XssAttempt);
+        }
+    }
+
+    // Unexpected method
+    if let Some(method) = req.method {
+        let standard = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "TRACE", "CONNECT"];
+        if !standard.contains(&method) {
+            anomalies.push(HttpAnomaly::UnexpectedMethod(method.to_string()));
+        }
+    }
+}
+
+fn check_anomalies_response(status_code: Option<u16>, headers: &HashMap<String, String>, anomalies: &mut Vec<HttpAnomaly>) {
+    // Server header disclosure
+    if let Some(server) = headers.get("server") {
+        if server.contains("Apache/") || server.contains("nginx/") || server.contains("Microsoft-IIS/") {
+            // Version disclosure - could be info leak
+        }
+    }
+
+    // Check for security headers
+    let security_headers = ["x-frame-options", "x-content-type-options", "strict-transport-security", "content-security-policy"];
+    for h in security_headers {
+        if !headers.contains_key(h) {
+            // Missing security header - not an anomaly per se, but notable
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_http_request() {
+        let request = b"GET /index.html HTTP/1.1\r\nHost: example.com\r\nUser-Agent: test\r\n\r\n";
+        let http = parse_request(request).unwrap();
+        assert!(http.is_request);
+        assert_eq!(http.method, Some("GET".to_string()));
+        assert_eq!(http.path, Some("/index.html".to_string()));
+        assert_eq!(http.headers.get("host"), Some(&"example.com".to_string()));
+    }
+
+    #[test]
+    fn test_parse_http_response() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 13\r\n\r\nHello, World!";
+        let http = parse_response(response).unwrap();
+        assert!(!http.is_request);
+        assert_eq!(http.status_code, Some(200));
+        assert_eq!(http.reason_phrase, Some("OK".to_string()));
+    }
+
+    #[test]
+    fn test_detect_path_traversal() {
+        let request = b"GET /../../etc/passwd HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let http = parse_request(request).unwrap();
+        assert!(http.anomalies.iter().any(|a| matches!(a, HttpAnomaly::PathTraversal)));
+    }
+}

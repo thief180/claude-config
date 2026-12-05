@@ -1,0 +1,170 @@
+"""
+Tests for visual prompts module.
+"""
+
+import pytest
+
+from content.generators.fragrance_profiler import (
+    Concentration,
+    FragranceNote,
+    FragranceProfile,
+    NotePosition,
+    Occasion,
+    OlfactoryFamily,
+    PriceTier,
+    Season,
+)
+from content.generators.hashtag_clusters import HashtagCategory
+from content.generators.visual_prompts import (
+    VisualPromptGenerator,
+    create_product_photography_generator,
+)
+
+
+class TestVisualPromptGenerator:
+    def setup_method(self):
+        self.generator = VisualPromptGenerator()
+        self.fragrance = FragranceProfile(
+            name="Visual Test",
+            brand="Test Brand",
+            concentration=Concentration.EAU_DE_PARFUM,
+            olfactory_family=OlfactoryFamily.ORIENTAL_AMBER,
+            notes=[
+                FragranceNote(name="Vanilla", position=NotePosition.BASE, intensity=9),
+                FragranceNote(name="Amber", position=NotePosition.HEART, intensity=8),
+                FragranceNote(name="Bergamot", position=NotePosition.TOP, intensity=7),
+            ],
+            seasons=[Season.AUTUMN, Season.WINTER],
+            occasions=[Occasion.DATE_NIGHT, Occasion.FORMAL_EVENT],
+            price_tier=PriceTier.LUXURY,
+            price_usd=350,
+            description="A luxurious amber fragrance for visual prompt testing.",
+            longevity_hours=10,
+            sillage_rating=8,
+            versatility_score=7,
+        )
+
+    def test_get_templates_by_category(self):
+        templates = self.generator.get_templates(category=HashtagCategory.FRAGRANCE_GENERAL)
+        assert len(templates) > 0
+
+    def test_get_templates_by_best_for(self):
+        templates = self.generator.get_templates(best_for="hero_shots")
+        assert len(templates) > 0
+        assert all("hero_shots" in t.best_for for t in templates)
+
+    def test_generate_prompt_basic(self):
+        result = self.generator.generate_prompt(self.fragrance)
+        assert "prompt" in result
+        assert "midjourney_prompt" in result
+        assert "negative_prompt" in result
+        assert "aspect_ratio" in result
+        assert "template" in result
+        assert "variables_used" in result
+        assert len(result["prompt"]) > 50
+        assert "--ar" in result["midjourney_prompt"]
+        assert "--v" in result["midjourney_prompt"]
+
+    def test_generate_prompt_with_template(self):
+        result = self.generator.generate_prompt(
+            self.fragrance,
+            template_name="hero_bottle_minimalist"
+        )
+        assert result["template"] == "hero_bottle_minimalist"
+        assert result["aspect_ratio"] == "4:5"
+
+    def test_generate_prompt_with_category(self):
+        result = self.generator.generate_prompt(
+            self.fragrance,
+            category=HashtagCategory.SEASON
+        )
+        assert result["category"] == "season"
+
+    def test_generate_prompt_set(self):
+        results = self.generator.generate_prompt_set(self.fragrance, count=5)
+        assert len(results) == 5
+        assert all("midjourney_prompt" in r for r in results)
+        # Should have different templates
+        templates = set(r["template"] for r in results)
+        assert len(templates) > 1
+
+    def test_generate_prompt_set_diversify(self):
+        results = self.generator.generate_prompt_set(
+            self.fragrance,
+            count=10,
+            diversify=True
+        )
+        templates = set(r["template"] for r in results)
+        # With diversify=True and 10 requests, should get variety
+        assert len(templates) >= 3
+
+    def test_generate_prompt_with_custom_variables(self):
+        result = self.generator.generate_prompt(
+            self.fragrance,
+            custom_variables={
+                "lighting": "golden hour sunlight",
+                "color_palette": "warm amber and gold",
+            }
+        )
+        assert "golden hour" in result["prompt"].lower()
+        assert "amber and gold" in result["prompt"].lower()
+
+    def test_fragrance_variables_in_prompt(self):
+        # Use a template that includes top_notes, heart_notes, or base_notes
+        result = self.generator.generate_prompt(
+            self.fragrance,
+            template_name="reel_hook_macro"  # Uses top_notes
+        )
+        prompt = result["prompt"].lower()
+        # Should contain fragrance-specific elements
+        assert "bergamot" in prompt  # top_notes
+        assert "test brand" in prompt
+        assert "visual test" in prompt  # fragrance name
+
+    def test_reel_concepts(self):
+        results = self.generator.generate_prompt_set(
+            self.fragrance,
+            count=3,
+            best_for="reel_planning"
+        )
+        assert len(results) == 3
+        for r in results:
+            assert r["aspect_ratio"] == "9:16"
+
+    def test_campaign_visuals(self):
+        results = self.generator.generate_prompt_set(
+            self.fragrance,
+            count=2,
+            best_for="campaign_launch"
+        )
+        assert len(results) == 2
+        for r in results:
+            # Check that the template used has best_for="campaign_launch"
+            template = next((t for t in self.generator._templates if t.name == r["template"]), None)
+            assert template is not None
+            assert "campaign_launch" in template.best_for
+
+
+class TestVisualPromptGeneratorFactory:
+    def test_create_product_photography_generator(self):
+        gen = create_product_photography_generator()
+        assert isinstance(gen, VisualPromptGenerator)
+
+    def test_create_reel_concept_generator(self):
+        from content.generators.visual_prompts import create_reel_concept_generator
+        gen = create_reel_concept_generator()
+        assert isinstance(gen, VisualPromptGenerator)
+
+    def test_create_campaign_visual_generator(self):
+        from content.generators.visual_prompts import create_campaign_visual_generator
+        gen = create_campaign_visual_generator()
+        assert isinstance(gen, VisualPromptGenerator)
+
+    def test_create_story_background_generator(self):
+        from content.generators.visual_prompts import create_story_background_generator
+        gen = create_story_background_generator()
+        assert isinstance(gen, VisualPromptGenerator)
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

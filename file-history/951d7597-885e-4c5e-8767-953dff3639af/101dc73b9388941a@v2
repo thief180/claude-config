@@ -1,0 +1,745 @@
+import { useEffect, useRef, useState, useCallback } from 'react';
+import cytoscape from 'cytoscape';
+import coseBilkent from 'cytoscape-cose-bilkent';
+import dagre from 'cytoscape-dagre';
+import fcose from 'cytoscape-fcose';
+import { Layers, Wifi, Server, Monitor, Shield, Filter, X, ChevronDown, ChevronUp, Search, RefreshCw, ZoomIn, ZoomOut, Download, Eye, EyeOff, AlertTriangle, Info } from 'lucide-react';
+import { useTopologyStore } from './topologyStore';
+import { TopologyLegend } from './components/TopologyLegend';
+import { TopologyFilters } from './components/TopologyFilters';
+import { TopologyNodePanel } from './components/TopologyNodePanel';
+import { TopologyToolbar } from './components/TopologyToolbar';
+import { NodeData, EdgeData, TopologyLayer } from './types';
+
+cytoscape.use(coseBilkent);
+cytoscape.use(dagre);
+cytoscape.use(fcose);
+
+// Color-blind safe palette (deuteranopia/protanopia/tritanopia safe)
+const COLOR_BLIND_SAFE_NODE_COLORS: Record<string, string> = {
+  internet: '#d62728',    // Red
+  wifi: '#1f77b4',        // Blue
+  lan: '#2ca02c',         // Green
+  router: '#ff7f0e',      // Orange
+  server: '#9467bd',      // Purple
+  endpoint: '#17becf',    // Cyan
+};
+
+const COLOR_BLIND_SAFE_EDGE_COLORS: Record<string, string> = {
+  wan: '#d62728',         // Red
+  wifi: '#1f77b4',        // Blue
+  lan: '#2ca02c',         // Green
+  vpn: '#9467bd',         // Purple
+  management: '#7f7f7f',  // Gray
+};
+
+const COLOR_BLIND_SAFE_STATUS_COLORS: Record<string, string> = {
+  online: '#2ca02c',      // Green
+  offline: '#7f7f7f',     // Gray
+  suspicious: '#ff7f0e',  // Orange
+  compromised: '#d62728', // Red
+};
+
+const COLOR_BLIND_SAFE_CRITICALITY_COLORS: Record<string, string> = {
+  critical: '#d62728',    // Red
+  high: '#ff7f0e',        // Orange
+  medium: '#bcbd22',      // Yellow-green
+  low: '#2ca02c',         // Green
+};
+
+export function Topology() {
+  const cyRef = useRef<cytoscape.Core | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [announcement, setAnnouncement] = useState<string>('');
+  const {
+    nodes,
+    edges,
+    layers,
+    activeLayers,
+    selectedNode,
+    setSelectedNode,
+    layout,
+    setLayout,
+    searchQuery,
+    setSearchQuery,
+    isLoading,
+    fetchTopology,
+    addNode,
+    addEdge,
+    updateNode,
+    removeNode,
+  } = useTopologyStore();
+
+  // Announce changes to screen readers
+  const announce = useCallback((message: string) => {
+    setAnnouncement(message);
+    setTimeout(() => setAnnouncement(''), 1000);
+  }, []);
+
+  // Initialize Cytoscape
+  useEffect(() => {
+    if (cyRef.current || !containerRef.current) return;
+
+    const cy = cytoscape({
+      container: containerRef.current,
+      elements: [...nodes, ...edges],
+      style: [
+        // Node styles - accessible with color-blind safe colors
+        {
+          selector: 'node',
+          style: {
+            'label': 'data(label)',
+            'font-size': '12px',
+            'font-family': 'Inter, system-ui, sans-serif',
+            'font-weight': 500,
+            'text-valign': 'bottom',
+            'text-halign': 'center',
+            'text-margin-y': 12,
+            'color': '#1e293b',
+            'text-outline-width': 3,
+            'text-outline-color': '#ffffff',
+            'background-color': 'data(color)',
+            'border-width': 2,
+            'border-color': '#ffffff',
+            'border-opacity': 0.9,
+            'width': 'data(size)',
+            'height': 'data(size)',
+            'overlay-padding': '8px',
+            'z-index': 10,
+          },
+        },
+        // Selected node - high contrast for visibility
+        {
+          selector: 'node:selected',
+          style: {
+            'border-color': '#0066cc',
+            'border-width': 4,
+            'overlay-padding': '12px',
+            'text-outline-color': '#0066cc',
+            'text-outline-width': 4,
+          },
+        },
+        // Focus visible for keyboard navigation
+        {
+          selector: 'node:focus',
+          style: {
+            'border-color': '#0066cc',
+            'border-width': 4,
+            'overlay-padding': '12px',
+          },
+        },
+        // Node by type - color-blind safe
+        {
+          selector: 'node[type="internet"]',
+          style: {
+            'shape': 'round-rectangle',
+            'background-color': COLOR_BLIND_SAFE_NODE_COLORS.internet,
+            'color': '#ffffff',
+            'text-outline-color': COLOR_BLIND_SAFE_NODE_COLORS.internet,
+          },
+        },
+        {
+          selector: 'node[type="wifi"]',
+          style: {
+            'shape': 'hexagon',
+            'background-color': COLOR_BLIND_SAFE_NODE_COLORS.wifi,
+            'color': '#ffffff',
+            'text-outline-color': COLOR_BLIND_SAFE_NODE_COLORS.wifi,
+          },
+        },
+        {
+          selector: 'node[type="lan"]',
+          style: {
+            'shape': 'ellipse',
+            'background-color': COLOR_BLIND_SAFE_NODE_COLORS.lan,
+            'color': '#ffffff',
+            'text-outline-color': COLOR_BLIND_SAFE_NODE_COLORS.lan,
+          },
+        },
+        {
+          selector: 'node[type="router"]',
+          style: {
+            'shape': 'diamond',
+            'background-color': COLOR_BLIND_SAFE_NODE_COLORS.router,
+            'color': '#ffffff',
+            'text-outline-color': COLOR_BLIND_SAFE_NODE_COLORS.router,
+          },
+        },
+        {
+          selector: 'node[type="server"]',
+          style: {
+            'shape': 'rectangle',
+            'background-color': COLOR_BLIND_SAFE_NODE_COLORS.server,
+            'color': '#ffffff',
+            'text-outline-color': COLOR_BLIND_SAFE_NODE_COLORS.server,
+          },
+        },
+        {
+          selector: 'node[type="endpoint"]',
+          style: {
+            'shape': 'triangle',
+            'background-color': COLOR_BLIND_SAFE_NODE_COLORS.endpoint,
+            'color': '#ffffff',
+            'text-outline-color': COLOR_BLIND_SAFE_NODE_COLORS.endpoint,
+          },
+        },
+        // Status-based styles with patterns for color-blind accessibility
+        {
+          selector: 'node[status="compromised"]',
+          style: {
+            'border-color': COLOR_BLIND_SAFE_STATUS_COLORS.compromised,
+            'border-width': 3,
+            'background-color': '#fee2e2',
+            'color': '#dc2626',
+            'border-style': 'solid',
+          },
+        },
+        {
+          selector: 'node[status="suspicious"]',
+          style: {
+            'border-color': COLOR_BLIND_SAFE_STATUS_COLORS.suspicious,
+            'border-width': 3,
+            'border-style': 'dashed',
+          },
+        },
+        {
+          selector: 'node[status="offline"]',
+          style: {
+            'border-color': COLOR_BLIND_SAFE_STATUS_COLORS.offline,
+            'border-width': 2,
+            'border-style': 'dotted',
+            'opacity': 0.6,
+          },
+        },
+        // Criticality indicators
+        {
+          selector: 'node[criticality="critical"]',
+          style: {
+            'border-width': 3,
+            'border-style': 'double',
+          },
+        },
+        {
+          selector: 'node[criticality="high"]',
+          style: {
+            'border-width': 2,
+            'border-style': 'dashed',
+          },
+        },
+        // High vulnerability indicator
+        {
+          selector: 'node.high-vuln',
+          style: {
+            'border-color': '#f97316',
+            'border-width': 2,
+          },
+        },
+        // Edge styles
+        {
+          selector: 'edge',
+          style: {
+            'width': 'data(width)',
+            'line-color': 'data(color)',
+            'target-arrow-shape': 'triangle',
+            'target-arrow-color': 'data(color)',
+            'curve-style': 'bezier',
+            'opacity': 0.8,
+            'z-index': 1,
+          },
+        },
+        {
+          selector: 'edge:selected',
+          style: {
+            'width': 5,
+            'line-color': '#0066cc',
+            'target-arrow-color': '#0066cc',
+            'opacity': 1,
+          },
+        },
+        {
+          selector: 'edge:focus',
+          style: {
+            'width': 5,
+            'line-color': '#0066cc',
+            'target-arrow-color': '#0066cc',
+            'opacity': 1,
+          },
+        },
+        // Edge by type - color-blind safe
+        {
+          selector: 'edge[type="wan"]',
+          style: {
+            'line-color': COLOR_BLIND_SAFE_EDGE_COLORS.wan,
+            'target-arrow-color': COLOR_BLIND_SAFE_EDGE_COLORS.wan,
+            'line-style': 'solid',
+          },
+        },
+        {
+          selector: 'edge[type="wifi"]',
+          style: {
+            'line-color': COLOR_BLIND_SAFE_EDGE_COLORS.wifi,
+            'target-arrow-color': COLOR_BLIND_SAFE_EDGE_COLORS.wifi,
+            'line-style': 'dashed',
+          },
+        },
+        {
+          selector: 'edge[type="lan"]',
+          style: {
+            'line-color': COLOR_BLIND_SAFE_EDGE_COLORS.lan,
+            'target-arrow-color': COLOR_BLIND_SAFE_EDGE_COLORS.lan,
+            'line-style': 'solid',
+          },
+        },
+        {
+          selector: 'edge[type="vpn"]',
+          style: {
+            'line-color': COLOR_BLIND_SAFE_EDGE_COLORS.vpn,
+            'target-arrow-color': COLOR_BLIND_SAFE_EDGE_COLORS.vpn,
+            'line-style': 'dotted',
+          },
+        },
+        {
+          selector: 'edge[type="management"]',
+          style: {
+            'line-color': COLOR_BLIND_SAFE_EDGE_COLORS.management,
+            'target-arrow-color': COLOR_BLIND_SAFE_EDGE_COLORS.management,
+            'line-style': 'solid',
+          },
+        },
+        // Highlighted edges
+        {
+          selector: 'edge.suspicious',
+          style: {
+            'line-color': COLOR_BLIND_SAFE_STATUS_COLORS.compromised,
+            'target-arrow-color': COLOR_BLIND_SAFE_STATUS_COLORS.compromised,
+            'width': 4,
+            'opacity': 1,
+            'line-style': 'solid',
+          },
+        },
+      ],
+      layout: {
+        name: layout,
+        animate: true,
+        animationDuration: 500,
+        fit: true,
+        padding: 50,
+        ...getLayoutOptions(layout),
+      },
+      minZoom: 0.1,
+      maxZoom: 3,
+      wheelSensitivity: 0.3,
+      boxSelectionEnabled: true,
+    });
+
+    cyRef.current = cy;
+
+    // Make nodes keyboard focusable
+    cy.nodes().forEach((node) => {
+      node.unbind('focus');
+      node.unbind('blur');
+      node.unbind('keydown');
+
+      // Allow keyboard focus
+      node.on('tap', () => {
+        setSelectedNode(node.data());
+        announce(`Selected ${node.data('label')}, ${node.data('type')}, ${node.data('status')}, ${node.data('criticality')} criticality`);
+      });
+    });
+
+    // Event handlers
+    cy.on('tap', 'node', (e) => {
+      const node = e.target;
+      setSelectedNode(node.data());
+      announce(`Selected ${node.data('label')}, ${node.data('type')}, ${node.data('status')}, ${node.data('criticality')} criticality`);
+    });
+
+    cy.on('tap', (e) => {
+      if (e.target === cy) {
+        setSelectedNode(null);
+        announce('Deselected node');
+      }
+    });
+
+    cy.on('cxttap', 'node', (e) => {
+      e.target.select();
+      showContextMenu(e.originalEvent, e.target.data());
+    });
+
+    // Search filtering
+    const applySearch = () => {
+      if (searchQuery.trim()) {
+        const query = searchQuery.toLowerCase();
+        let visibleCount = 0;
+        cy.nodes().forEach((node) => {
+          const label = node.data('label')?.toLowerCase() || '';
+          const ip = node.data('ip')?.toLowerCase() || '';
+          const mac = node.data('mac')?.toLowerCase() || '';
+          const matches = label.includes(query) || ip.includes(query) || mac.includes(query);
+          node.style('display', matches ? 'element' : 'none');
+          if (matches) visibleCount++;
+        });
+        cy.edges().forEach((edge) => {
+          const sourceVisible = edge.source().style('display') !== 'none';
+          const targetVisible = edge.target().style('display') !== 'none';
+          edge.style('display', sourceVisible && targetVisible ? 'element' : 'none');
+        });
+        announce(`Search results: ${visibleCount} nodes match "${searchQuery}"`);
+      } else {
+        cy.elements().style('display', 'element');
+        announce('Search cleared, showing all nodes');
+      }
+    };
+
+    // Layer filtering
+    const applyLayers = () => {
+      let visibleCount = 0;
+      cy.nodes().forEach((node) => {
+        const nodeLayer = node.data('layer') as TopologyLayer;
+        const visible = activeLayers.includes(nodeLayer);
+        node.style('display', visible ? 'element' : 'none');
+        if (visible) visibleCount++;
+      });
+      cy.edges().forEach((edge) => {
+        const sourceVisible = edge.source().style('display') !== 'none';
+        const targetVisible = edge.target().style('display') !== 'none';
+        edge.style('display', sourceVisible && targetVisible ? 'element' : 'none');
+      });
+      announce(`Layer filter: ${visibleCount} nodes visible`);
+    };
+
+    // Watch for changes
+    const unsubscribeNodes = useTopologyStore.subscribe(
+      (state) => state.nodes,
+      () => {
+        if (cyRef.current) {
+          const currentIds = new Set(cyRef.current.nodes().map((n) => n.id()));
+          const newIds = new Set(nodes.map((n) => n.data.id));
+
+          // Remove deleted nodes
+          currentIds.forEach((id) => {
+            if (!newIds.has(id)) {
+              cyRef.current?.getElementById(id)?.remove();
+            }
+          });
+
+          // Add new nodes
+          nodes.forEach((node) => {
+            if (!currentIds.has(node.data.id)) {
+              cyRef.current?.add(node);
+            }
+          });
+
+          applySearch();
+          applyLayers();
+        }
+      }
+    );
+
+    const unsubscribeEdges = useTopologyStore.subscribe(
+      (state) => state.edges,
+      () => {
+        if (cyRef.current) {
+          const currentIds = new Set(cyRef.current.edges().map((e) => e.id()));
+          const newIds = new Set(edges.map((e) => e.data.id));
+
+          currentIds.forEach((id) => {
+            if (!newIds.has(id)) {
+              cyRef.current?.getElementById(id)?.remove();
+            }
+          });
+
+          edges.forEach((edge) => {
+            if (!currentIds.has(edge.data.id)) {
+              cyRef.current?.add(edge);
+            }
+          });
+        }
+      }
+    );
+
+    // Apply initial filters
+    applySearch();
+    applyLayers();
+
+    // Fetch initial data
+    fetchTopology();
+
+    return () => {
+      unsubscribeNodes();
+      unsubscribeEdges();
+      cy.destroy();
+      cyRef.current = null;
+    };
+  }, [announce, searchQuery]);
+
+  // Handle layout changes
+  useEffect(() => {
+    if (cyRef.current) {
+      cyRef.current.layout({
+        name: layout,
+        animate: true,
+        animationDuration: 500,
+        fit: true,
+        padding: 50,
+        ...getLayoutOptions(layout),
+      }).run();
+      announce(`Layout changed to ${layout}`);
+    }
+  }, [layout, announce]);
+
+  // Handle layer changes
+  useEffect(() => {
+    if (cyRef.current) {
+      cyRef.current.nodes().forEach((node) => {
+        const nodeLayer = node.data('layer') as TopologyLayer;
+        const visible = activeLayers.includes(nodeLayer);
+        node.style('display', visible ? 'element' : 'none');
+      });
+      cyRef.current.edges().forEach((edge) => {
+        const sourceVisible = edge.source().style('display') !== 'none';
+        const targetVisible = edge.target().style('display') !== 'none';
+        edge.style('display', sourceVisible && targetVisible ? 'element' : 'none');
+      });
+    }
+  }, [activeLayers]);
+
+  // Handle search
+  useEffect(() => {
+    if (cyRef.current) {
+      const query = searchQuery.toLowerCase();
+      cyRef.current.nodes().forEach((node) => {
+        const label = node.data('label')?.toLowerCase() || '';
+        const ip = node.data('ip')?.toLowerCase() || '';
+        const mac = node.data('mac')?.toLowerCase() || '';
+        const matches = label.includes(query) || ip.includes(query) || mac.includes(query);
+        node.style('display', matches ? 'element' : 'none');
+      });
+      cyRef.current.edges().forEach((edge) => {
+        const sourceVisible = edge.source().style('display') !== 'none';
+        const targetVisible = edge.target().style('display') !== 'none';
+        edge.style('display', sourceVisible && targetVisible ? 'element' : 'none');
+      });
+    }
+  }, [searchQuery]);
+
+  const handleZoomIn = () => {
+    cyRef.current?.zoom(cyRef.current.zoom() * 1.2);
+    announce(`Zoomed in to ${Math.round(cyRef.current?.zoom() * 100 || 100)}%`);
+  };
+
+  const handleZoomOut = () => {
+    cyRef.current?.zoom(cyRef.current.zoom() / 1.2);
+    announce(`Zoomed out to ${Math.round(cyRef.current?.zoom() * 100 || 100)}%`);
+  };
+
+  const handleFit = () => {
+    cyRef.current?.fit(null, 50);
+    announce('Fit to view');
+  };
+
+  const handleExport = () => {
+    if (cyRef.current) {
+      const png = cyRef.current.png({ full: true, scale: 2 });
+      const link = document.createElement('a');
+      link.download = `topology-${Date.now()}.png`;
+      link.href = png;
+      link.click();
+      announce('Topology exported as PNG');
+    }
+  };
+
+  const showContextMenu = (event: MouseEvent, nodeData: any) => {
+    event.preventDefault();
+    announce(`Context menu for ${nodeData.label}`);
+    console.log('Context menu for:', nodeData);
+  };
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Only handle shortcuts when not in an input
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+
+      switch (e.key) {
+        case '+':
+        case '=':
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            handleZoomIn();
+          }
+          break;
+        case '-':
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            handleZoomOut();
+          }
+          break;
+        case '0':
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            handleFit();
+          }
+          break;
+        case 'f':
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            const searchInput = document.querySelector('input[type="search"]') as HTMLInputElement;
+            searchInput?.focus();
+          }
+          break;
+        case 'Escape':
+          if (selectedNode) {
+            setSelectedNode(null);
+            announce('Closed node detail panel');
+          }
+          break;
+        case 'ArrowUp':
+        case 'ArrowDown':
+        case 'ArrowLeft':
+        case 'ArrowRight':
+          if (cyRef.current) {
+            e.preventDefault();
+            const pan = cyRef.current.pan();
+            const zoom = cyRef.current.zoom();
+            const step = 50 / zoom;
+            let newX = pan.x;
+            let newY = pan.y;
+
+            switch (e.key) {
+              case 'ArrowUp': newY += step; break;
+              case 'ArrowDown': newY -= step; break;
+              case 'ArrowLeft': newX += step; break;
+              case 'ArrowRight': newX -= step; break;
+            }
+
+            cyRef.current.pan({ x: newX, y: newY });
+          }
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedNode, setSelectedNode, announce, handleZoomIn, handleZoomOut, handleFit]);
+
+  return (
+    <div className="h-full flex flex-col" role="application" aria-label="Network topology visualization">
+      {/* Live region for screen reader announcements */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+      >
+        {announcement}
+      </div>
+
+      {/* Toolbar */}
+      <TopologyToolbar
+        layout={layout}
+        setLayout={setLayout}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        activeLayers={activeLayers}
+        layers={layers}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onFit={handleFit}
+        onExport={handleExport}
+        isLoading={isLoading}
+        onRefresh={fetchTopology}
+      />
+
+      {/* Filters */}
+      <TopologyFilters
+        layers={layers}
+        activeLayers={activeLayers}
+        onToggleLayer={(layer) => useTopologyStore.getState().toggleLayer(layer)}
+      />
+
+      {/* Graph container */}
+      <div
+        className="flex-1 relative overflow-hidden"
+        ref={containerRef}
+        role="img"
+        aria-label="Network topology graph showing nodes and connections across internet, WiFi, LAN, and management layers"
+        tabIndex={0}
+      />
+
+      {/* Node detail panel */}
+      {selectedNode && (
+        <TopologyNodePanel
+          node={selectedNode}
+          onClose={() => setSelectedNode(null)}
+        />
+      )}
+
+      {/* Legend */}
+      <TopologyLegend />
+
+      {/* Keyboard shortcuts help */}
+      <div className="sr-only" id="keyboard-shortcuts">
+        Keyboard shortcuts: Ctrl+Plus to zoom in, Ctrl+Minus to zoom out, Ctrl+0 to fit view,
+        Ctrl+F to focus search, Escape to close panel, Arrow keys to pan.
+      </div>
+    </div>
+  );
+}
+
+function getLayoutOptions(layout: string) {
+  switch (layout) {
+    case 'cose-bilkent':
+      return {
+        idealEdgeLength: 100,
+        nodeOverlap: 20,
+        refresh: 20,
+        fit: true,
+        padding: 50,
+        randomize: false,
+        componentSpacing: 100,
+        nodeRepulsion: 400000,
+        edgeElasticity: 100,
+        nestingFactor: 5,
+        gravity: 80,
+        numIter: 1000,
+        initialTemp: 200,
+        coolingFactor: 0.95,
+        minTemp: 1.0,
+      };
+    case 'fcose':
+      return {
+        quality: 'proof',
+        randomize: false,
+        animate: true,
+        fit: true,
+        padding: 50,
+        nodeRepulsion: 400000,
+        idealEdgeLength: 100,
+        edgeElasticity: 100,
+        nestingFactor: 5,
+        gravity: 80,
+        numIter: 2000,
+        tile: true,
+        tilingPaddingVertical: 10,
+        tilingPaddingHorizontal: 10,
+        gravityRangeCompound: 1.5,
+        gravityCompound: 1.0,
+        gravityRange: 3.8,
+        initialEnergyOnIncremental: 0.3,
+      };
+    case 'dagre':
+      return {
+        rankDir: 'TB',
+        align: 'UL',
+        ranker: 'tight-tree',
+        nodeSep: 50,
+        edgeSep: 20,
+        rankSep: 80,
+      };
+    default:
+      return {};
+  }
+}

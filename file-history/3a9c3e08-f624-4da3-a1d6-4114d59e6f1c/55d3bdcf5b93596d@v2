@@ -1,0 +1,51 @@
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: docker-containers
+    static_labels:
+      cluster: kbeauty-local
+      environment: development
+    pipeline_stages:
+      - docker: {}
+      - labels:
+          container_name:
+          image_name:
+      - match:
+          selector: '{container_name=~"kbeauty-.*"}'
+          stages:
+            - json:
+                expressions:
+                  level: level
+                  message: message
+                  timestamp: timestamp
+                  service: service
+                  trace_id: trace_id
+                  span_id: span_id
+            - labels:
+                level:
+                service:
+                trace_id:
+                span_id:
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+    relabel_configs:
+      - source_labels: ['__meta_docker_container_name']
+        target_label: 'container_name'
+      - source_labels: ['__meta_docker_container_image']
+        target_label: 'image_name'
+
+  - job_name: system-logs
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: system
+          __path__: /var/log/*log

@@ -1,0 +1,232 @@
+import { Currency } from './currency';
+
+/**
+ * Calculate profit margin percentage
+ * margin = ((revenue - cost) / revenue) * 100
+ */
+export function calculateMargin(revenue: number, cost: number): number {
+  if (revenue <= 0) return 0;
+  return ((revenue - cost) / revenue) * 100;
+}
+
+/**
+ * Calculate markup percentage
+ * markup = ((price - cost) / cost) * 100
+ */
+export function calculateMarkup(price: number, cost: number): number {
+  if (cost <= 0) return 0;
+  return ((price - cost) / cost) * 100;
+}
+
+/**
+ * Calculate price from cost and desired margin
+ * price = cost / (1 - margin/100)
+ */
+export function calculatePriceFromMargin(cost: number, marginPercent: number): number {
+  if (marginPercent >= 100) throw new Error('Margin cannot be 100% or more');
+  return cost / (1 - marginPercent / 100);
+}
+
+/**
+ * Calculate price from cost and desired markup
+ * price = cost * (1 + markup/100)
+ */
+export function calculatePriceFromMarkup(cost: number, markupPercent: number): number {
+  return cost * (1 + markupPercent / 100);
+}
+
+/**
+ * Calculate landed cost (cost + shipping + duties + fees)
+ */
+export function calculateLandedCost(
+  unitCost: number,
+  shippingPerUnit: number,
+  dutyPercent: number = 0,
+  feesPerUnit: number = 0
+): number {
+  const dutyAmount = unitCost * (dutyPercent / 100);
+  return unitCost + shippingPerUnit + dutyAmount + feesPerUnit;
+}
+
+/**
+ * Calculate ROI (Return on Investment)
+ */
+export function calculateROI(netProfit: number, investment: number): number {
+  if (investment <= 0) return 0;
+  return (netProfit / investment) * 100;
+}
+
+/**
+ * Calculate break-even point
+ */
+export function calculateBreakEven(fixedCosts: number, pricePerUnit: number, variableCostPerUnit: number): number {
+  const contributionMargin = pricePerUnit - variableCostPerUnit;
+  if (contributionMargin <= 0) return Infinity;
+  return Math.ceil(fixedCosts / contributionMargin);
+}
+
+/**
+ * Calculate inventory turnover ratio
+ */
+export function calculateInventoryTurnover(costOfGoodsSold: number, averageInventory: number): number {
+  if (averageInventory <= 0) return 0;
+  return costOfGoodsSold / averageInventory;
+}
+
+/**
+ * Calculate days of inventory on hand
+ */
+export function calculateDaysOfInventory(averageInventory: number, costOfGoodsSold: number, daysInPeriod: number = 365): number {
+  if (costOfGoodsSold <= 0) return Infinity;
+  return (averageInventory / costOfGoodsSold) * daysInPeriod;
+}
+
+/**
+ * Calculate reorder point
+ */
+export function calculateReorderPoint(
+  averageDailyUsage: number,
+  leadTimeDays: number,
+  safetyStock: number = 0
+): number {
+  return averageDailyUsage * leadTimeDays + safetyStock;
+}
+
+/**
+ * Calculate economic order quantity (EOQ)
+ */
+export function calculateEOQ(
+  annualDemand: number,
+  orderingCost: number,
+  holdingCostPerUnit: number
+): number {
+  if (holdingCostPerUnit <= 0) return 0;
+  return Math.sqrt((2 * annualDemand * orderingCost) / holdingCostPerUnit);
+}
+
+/**
+ * Calculate weighted average cost
+ */
+export function calculateWeightedAverageCost(purchases: Array<{ quantity: number; unitCost: number }>): number {
+  const totalQuantity = purchases.reduce((sum, p) => sum + p.quantity, 0);
+  const totalCost = purchases.reduce((sum, p) => sum + p.quantity * p.unitCost, 0);
+  if (totalQuantity === 0) return 0;
+  return totalCost / totalQuantity;
+}
+
+/**
+ * Calculate FIFO cost (simplified)
+ */
+export function calculateFIFOCost(
+  inventoryLayers: Array<{ quantity: number; unitCost: number; date: Date }>,
+  quantityNeeded: number
+): { totalCost: number; remainingLayers: typeof inventoryLayers } {
+  // Sort by date ascending (oldest first)
+  const sortedLayers = [...inventoryLayers].sort((a, b) => a.date.getTime() - b.date.getTime());
+  
+  let remainingQty = quantityNeeded;
+  let totalCost = 0;
+  const remainingLayers: typeof inventoryLayers = [];
+  
+  for (const layer of sortedLayers) {
+    if (remainingQty <= 0) {
+      remainingLayers.push(layer);
+      continue;
+    }
+    
+    const qtyFromLayer = Math.min(layer.quantity, remainingQty);
+    totalCost += qtyFromLayer * layer.unitCost;
+    remainingQty -= qtyFromLayer;
+    
+    const layerRemaining = layer.quantity - qtyFromLayer;
+    if (layerRemaining > 0) {
+      remainingLayers.push({ ...layer, quantity: layerRemaining });
+    }
+  }
+  
+  return { totalCost, remainingLayers };
+}
+
+/**
+ * Calculate conversion rate
+ */
+export function calculateConversionRate(conversions: number, visitors: number): number {
+  if (visitors <= 0) return 0;
+  return (conversions / visitors) * 100;
+}
+
+/**
+ * Calculate customer acquisition cost (CAC)
+ */
+export function calculateCAC(totalMarketingSpend: number, newCustomers: number): number {
+  if (newCustomers <= 0) return 0;
+  return totalMarketingSpend / newCustomers;
+}
+
+/**
+ * Calculate customer lifetime value (CLV)
+ */
+export function calculateCLV(
+  averageOrderValue: number,
+  purchaseFrequency: number, // per year
+  customerLifespanYears: number,
+  grossMarginPercent: number
+): number {
+  return averageOrderValue * purchaseFrequency * customerLifespanYears * (grossMarginPercent / 100);
+}
+
+/**
+ * Calculate average order value (AOV)
+ */
+export function calculateAOV(totalRevenue: number, totalOrders: number): number {
+  if (totalOrders <= 0) return 0;
+  return totalRevenue / totalOrders;
+}
+
+/**
+ * Calculate sell-through rate
+ */
+export function calculateSellThrough(unitsSold: number, unitsReceived: number): number {
+  if (unitsReceived <= 0) return 0;
+  return (unitsSold / unitsReceived) * 100;
+}
+
+/**
+ * Calculate fill rate
+ */
+export function calculateFillRate(ordersFulfilled: number, ordersReceived: number): number {
+  if (ordersReceived <= 0) return 0;
+  return (ordersFulfilled / ordersReceived) * 100;
+}
+
+/**
+ * Calculate on-time delivery rate
+ */
+export function calculateOnTimeDelivery(onTimeDeliveries: number, totalDeliveries: number): number {
+  if (totalDeliveries <= 0) return 0;
+  return (onTimeDeliveries / totalDeliveries) * 100;
+}
+
+/**
+ * Round to specified decimal places
+ */
+export function roundTo(num: number, decimals: number = 2): number {
+  const factor = Math.pow(10, decimals);
+  return Math.round(num * factor) / factor;
+}
+
+/**
+ * Calculate percentage change
+ */
+export function calculatePercentChange(oldValue: number, newValue: number): number {
+  if (oldValue === 0) return newValue > 0 ? 100 : 0;
+  return ((newValue - oldValue) / Math.abs(oldValue)) * 100;
+}
+
+/**
+ * Calculate compound annual growth rate (CAGR)
+ */
+export function calculateCAGR(beginningValue: number, endingValue: number, years: number): number {
+  if (beginningValue <= 0 || years <= 0) return 0;
+  return (Math.pow(endingValue / beginningValue, 1 / years) - 1) * 100;
+}

@@ -1,0 +1,93 @@
+'use client';
+
+import { Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { AlertCircle, ArrowLeft } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@kbeauty/ui-components/components/card';
+
+function AuthErrorContent() {
+  const searchParams = useSearchParams();
+  const error = searchParams.get('error');
+
+  const errorMessages: Record<string, { title: string; description: string }> = {
+    Configuration: {
+      title: 'Configuration Error',
+      description: 'There is a problem with the server configuration. Please contact support.',
+    },
+    AccessDenied: {
+      title: 'Access Denied',
+      description: 'You do not have permission to access this resource.',
+    },
+    Verification: {
+      title: 'Verification Failed',
+      description: 'The verification link may have expired or already been used.',
+    },
+    OAuthSignin: {
+      title: 'OAuth Sign In Error',
+      description: 'There was an error with the OAuth provider. Please try again.',
+    },
+    OAuthCallback: {
+      title: 'OAuth Callback Error',
+      description: 'There was an error processing the OAuth callback. Please try again.',
+    },
+    OAuthCreateAccount: {
+      title: 'Account Creation Error',
+      description: 'Could not create OAuth account. Please try again or contact support.',
+    },
+    EmailCreateAccount: {
+      title: 'Email Account Creation Error',
+      description: 'Could not create email account. Please try again.',
+    },
+    CredentialsSignin: {
+      title: 'Invalid Credentials',
+      description: 'The email or password you entered is incorrect.',
+    },
+    SessionRequired: {
+      title: 'Session Required',
+      description: 'Please sign in to access this page.',
+    },
+    Default: {
+      title: 'Authentication Error',
+      description: 'An error occurred during authentication. Please try again.',
+    },
+  };
+
+  const { title, description } = errorMessages[error || 'Default'] || errorMessages.Default;
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4 py-12">
+      <div className="w-full max-w-md text-center">
+        <div className="mx-auto mb-6 h-16 w-16 rounded-full bg-red-100 flex items-center justify-center">
+          <AlertCircle className="h-8 w-8 text-red-600" />
+        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle>{title}</CardTitle>
+            <CardDescription>{description}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <Button asChild variant="default">
+              <Link href="/auth/signin" className="flex items-center gap-2">
+                <ArrowLeft className="h-4 w-4" />
+                Try Again
+              </Link>
+            </Button>
+            <Button asChild variant="outline">
+              <Link href="/">Go Home</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+export default function AuthErrorPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-gray-50" />}>
+      <AuthErrorContent />
+    </Suspense>
+  );
+}

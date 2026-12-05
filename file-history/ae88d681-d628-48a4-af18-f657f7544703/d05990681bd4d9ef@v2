@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://job-applier/schemas/application.json",
+  "title": "Application Record Schema",
+  "type": "object",
+  "required": ["application_id", "job_id", "source", "company", "title", "status", "match_score", "cv_version", "applied_date", "apply_method"],
+  "properties": {
+    "application_id": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "^app_[a-zA-Z0-9_-]+$"},
+    "job_id": {"type": "string", "minLength": 1, "maxLength": 100},
+    "source": {"type": "string", "enum": ["linkedin", "computrabajo", "laborum", "indeed", "glassdoor", "other"]},
+    "company": {"type": "string", "minLength": 1, "maxLength": 100},
+    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+    "status": {"type": "string", "enum": ["draft", "submitted", "viewed", "interviewing", "offer", "rejected", "withdrawn", "ghosted"]},
+    "match_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "ats_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "cv_version": {"type": "string", "pattern": "^v\\d+_\\w+$"},
+    "applied_date": {"type": "string", "format": "date-time"},
+    "apply_method": {"type": "string", "enum": ["easy_apply", "external_redirect", "email", "company_portal", "ats", "manual"]},
+    "apply_url": {"type": "string", "format": "uri"},
+    "confirmation_text": {"type": "string", "maxLength": 2000},
+    "confirmation_url": {"type": "string", "format": "uri"},
+    "confirmation_screenshot": {"type": "string", "format": "uri"},
+    "screenshots": {"type": "array", "items": {"type": "string", "format": "uri"}, "maxItems": 20},
+    "artifacts": {"type": "array", "items": {"type": "string", "format": "uri"}, "maxItems": 10},
+    "cv_file": {"type": "string", "format": "uri"},
+    "cover_letter_file": {"type": "string", "format": "uri"},
+    "notes": {"type": "string", "maxLength": 2000},
+    "error": {"type": "string", "maxLength": 1000},
+    "retry_count": {"type": "integer", "minimum": 0, "default": 0},
+    "last_status_check": {"type": "string", "format": "date-time"},
+    "status_history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["status", "date", "reason"],
+        "properties": {
+          "status": {"type": "string", "enum": ["draft", "submitted", "viewed", "interviewing", "offer", "rejected", "withdrawn", "ghosted"]},
+          "date": {"type": "string", "format": "date-time"},
+          "reason": {"type": "string", "maxLength": 500},
+          "source": {"type": "string", "enum": ["auto", "manual", "portal", "email", "recruiter"]}
+        }
+      },
+      "maxItems": 20
+    },
+    "recruiter_messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["message_id", "date", "intent"],
+        "properties": {
+          "message_id": {"type": "string"},
+          "date": {"type": "string", "format": "date-time"},
+          "direction": {"type": "string", "enum": ["inbound", "outbound"]},
+          "intent": {"type": "string", "enum": ["interest", "interview_request", "offer", "rejection", "more_info", "scheduling", "negotiation", "spam"]},
+          "content": {"type": "string", "maxLength": 5000},
+          "response": {"type": "string", "maxLength": 5000},
+          "response_date": {"type": "string", "format": "date-time"}
+        }
+      },
+      "maxItems": 50
+    },
+    "interview_schedule": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["date", "type", "interviewers"],
+        "properties": {
+          "date": {"type": "string", "format": "date-time"},
+          "type": {"type": "string", "enum": ["phone", "video", "onsite", "technical", "behavioral", "final"]},
+          "duration_minutes": {"type": "integer", "minimum": 15, "maximum": 480},
+          "interviewers": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+          "meeting_link": {"type": "string", "format": "uri"},
+          "notes": {"type": "string", "maxLength": 1000},
+          "outcome": {"type": "string", "enum": ["pending", "passed", "failed", "cancelled"]}
+        }
+      },
+      "maxItems": 10
+    },
+    "offer_details": {
+      "type": "object",
+      "properties": {
+        "salary": {"type": "integer", "minimum": 0},
+        "currency": {"type": "string", "enum": ["USD", "ARS", "CLP", "EUR", "GBP"]},
+        "period": {"type": "string", "enum": ["yearly", "monthly", "hourly"]},
+        "equity": {"type": "string"},
+        "bonus": {"type": "string"},
+        "benefits": {"type": "array", "items": {"type": "string"}},
+        "start_date": {"type": "string", "format": "date"},
+        "response_deadline": {"type": "string", "format": "date-time"},
+        "status": {"type": "string", "enum": ["pending", "accepted", "negotiating", "declined"]}
+      }
+    },
+    "evidence_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "created_at": {"type": "string", "format": "date-time"},
+    "updated_at": {"type": "string", "format": "date-time"}
+  }
+}

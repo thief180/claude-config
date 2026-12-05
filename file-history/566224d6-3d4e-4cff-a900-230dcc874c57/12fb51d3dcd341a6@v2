@@ -1,0 +1,46 @@
+import { Router } from 'express';
+import { productRoutes } from './products';
+import { orderRoutes } from './orders';
+import { supplierRoutes } from './suppliers';
+import { inventoryRoutes } from './inventory';
+import { customerRoutes } from './customers';
+import { authRoutes } from './auth';
+// TODO: implement channels, analytics, webhooks routes
+// import { channelRoutes } from './channels';
+// import { analyticsRoutes } from './analytics';
+// import { webhookRoutes } from './webhooks';
+
+export const routes = Router();
+
+// Public routes
+routes.use('/auth', authRoutes);
+
+// Protected routes (require authentication)
+routes.use('/products', productRoutes);
+routes.use('/orders', orderRoutes);
+routes.use('/suppliers', supplierRoutes);
+routes.use('/inventory', inventoryRoutes);
+routes.use('/customers', customerRoutes);
+// routes.use('/channels', channelRoutes);
+// routes.use('/analytics', analyticsRoutes);
+// routes.use('/webhooks', webhookRoutes);
+
+// API documentation endpoint
+routes.get('/docs', (req, res) => {
+  res.json({
+    name: 'K-Beauty Dropshipping API',
+    version: '1.0.0',
+    description: 'API for Korean Skincare Dropshipping Platform',
+    endpoints: {
+      auth: '/api/v1/auth',
+      products: '/api/v1/products',
+      orders: '/api/v1/orders',
+      suppliers: '/api/v1/suppliers',
+      inventory: '/api/v1/inventory',
+      customers: '/api/v1/customers',
+      channels: '/api/v1/channels',
+      analytics: '/api/v1/analytics',
+      webhooks: '/api/v1/webhooks',
+    },
+  });
+});

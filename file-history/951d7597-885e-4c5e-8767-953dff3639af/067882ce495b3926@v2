@@ -1,0 +1,203 @@
+//! ARP parser
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
+
+/// ARP operation codes
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u16)]
+pub enum ArpOpcode {
+    Request = 1,
+    Reply = 2,
+    RequestReverse = 3,
+    ReplyReverse = 4,
+    InverseRequest = 8,
+    InverseReply = 9,
+}
+
+impl ArpOpcode {
+    pub fn from_u16(val: u16) -> Option<Self> {
+        match val {
+            1 => Some(Self::Request),
+            2 => Some(Self::Reply),
+            3 => Some(Self::RequestReverse),
+            4 => Some(Self::ReplyReverse),
+            8 => Some(Self::InverseRequest),
+            9 => Some(Self::InverseReply),
+            _ => None,
+        }
+    }
+}
+
+/// ARP hardware types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u16)]
+pub enum ArpHardwareType {
+    Ethernet = 1,
+    IEEE802 = 6,
+    ARCNET = 7,
+    FrameRelay = 15,
+    ATM = 16,
+    HDLC = 17,
+    FibreChannel = 18,
+    ATM2 = 19,
+    Serial = 20,
+}
+
+impl ArpHardwareType {
+    pub fn from_u16(val: u16) -> Option<Self> {
+        match val {
+            1 => Some(Self::Ethernet),
+            6 => Some(Self::IEEE802),
+            7 => Some(Self::ARCNET),
+            15 => Some(Self::FrameRelay),
+            16 => Some(Self::ATM),
+            17 => Some(Self::HDLC),
+            18 => Some(Self::FibreChannel),
+            19 => Some(Self::ATM2),
+            20 => Some(Self::Serial),
+            _ => None,
+        }
+    }
+}
+
+/// ARP packet
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArpPacket {
+    pub hardware_type: ArpHardwareType,
+    pub protocol_type: u16,
+    pub hardware_size: u8,
+    pub protocol_size: u8,
+    pub opcode: ArpOpcode,
+    pub sender_mac: [u8; 6],
+    pub sender_ip: Ipv4Addr,
+    pub target_mac: [u8; 6],
+    pub target_ip: Ipv4Addr,
+    pub is_gratuitous: bool,
+}
+
+/// Parse ARP packet
+pub fn parse(data: &[u8], offset: usize) -> Result<ArpPacket> {
+    if data.len() < offset + 28 {
+        anyhow::bail!("ARP packet too short");
+    }
+
+    let hardware_type = ArpHardwareType::from_u16(u16::from_be_bytes([
+        data[offset], data[offset + 1],
+    ])).ok_or_else(|| anyhow::anyhow!("Unknown hardware type"))?;
+
+    let protocol_type = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+    let hardware_size = data[offset + 4];
+    let protocol_size = data[offset + 5];
+    let opcode = ArpOpcode::from_u16(u16::from_be_bytes([
+        data[offset + 6], data[offset + 7],
+    ])).ok_or_else(|| anyhow::anyhow!("Unknown ARP opcode"))?;
+
+    if hardware_size != 6 || protocol_size != 4 {
+        anyhow::bail!("Unexpected ARP address sizes: hw={}, proto={}", hardware_size, protocol_size);
+    }
+
+    let sender_mac = data[offset + 8..offset + 14].try_into().unwrap();
+    let sender_ip = Ipv4Addr::from([
+        data[offset + 14], data[offset + 15],
+        data[offset + 16], data[offset + 17],
+    ]);
+    let target_mac = data[offset + 18..offset + 24].try_into().unwrap();
+    let target_ip = Ipv4Addr::from([
+        data[offset + 24], data[offset + 25],
+        data[offset + 26], data[offset + 27],
+    ]);
+
+    // Gratuitous ARP: sender_ip == target_ip and opcode is Request
+    let is_gratuitous = sender_ip == target_ip && opcode == ArpOpcode::Request;
+
+    Ok(ArpPacket {
+        hardware_type,
+        protocol_type,
+        hardware_size,
+        protocol_size,
+        opcode,
+        sender_mac,
+        sender_ip,
+        target_mac,
+        target_ip,
+        is_gratuitous,
+    })
+}
+
+/// Build ARP request
+pub fn build_request(
+    sender_mac: [u8; 6],
+    sender_ip: Ipv4Addr,
+    target_ip: Ipv4Addr,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(42);
+    buf.extend_from_slice(&1u16.to_be_bytes()); // Ethernet
+    buf.extend_from_slice(&0x0800u16.to_be_bytes()); // IPv4
+    buf.push(6); // hardware size
+    buf.push(4); // protocol size
+    buf.extend_from_slice(&1u16.to_be_bytes()); // Request
+    buf.extend_from_slice(&sender_mac);
+    buf.extend_from_slice(&sender_ip.octets());
+    buf.extend_from_slice(&[0u8; 6]); // target MAC unknown
+    buf.extend_from_slice(&target_ip.octets());
+    buf
+}
+
+/// Build ARP reply
+pub fn build_reply(
+    sender_mac: [u8; 6],
+    sender_ip: Ipv4Addr,
+    target_mac: [u8; 6],
+    target_ip: Ipv4Addr,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(42);
+    buf.extend_from_slice(&1u16.to_be_bytes());
+    buf.extend_from_slice(&0x0800u16.to_be_bytes());
+    buf.push(6);
+    buf.push(4);
+    buf.extend_from_slice(&2u16.to_be_bytes()); // Reply
+    buf.extend_from_slice(&sender_mac);
+    buf.extend_from_slice(&sender_ip.octets());
+    buf.extend_from_slice(&target_mac);
+    buf.extend_from_slice(&target_ip.octets());
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_arp_request() {
+        let packet = [
+            0x00, 0x01, // hardware: Ethernet
+            0x08, 0x00, // protocol: IPv4
+            0x06, 0x04, // sizes
+            0x00, 0x01, // opcode: Request
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, // sender MAC
+            0xc0, 0xa8, 0x01, 0x01, // sender IP: 192.168.1.1
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // target MAC
+            0xc0, 0xa8, 0x01, 0x02, // target IP: 192.168.1.2
+        ];
+        let arp = parse(&packet, 0).unwrap();
+        assert_eq!(arp.opcode, ArpOpcode::Request);
+        assert_eq!(arp.sender_ip, "192.168.1.1".parse().unwrap());
+        assert_eq!(arp.target_ip, "192.168.1.2".parse().unwrap());
+        assert!(!arp.is_gratuitous);
+    }
+
+    #[test]
+    fn test_parse_gratuitous_arp() {
+        let packet = [
+            0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01,
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55,
+            0xc0, 0xa8, 0x01, 0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xc0, 0xa8, 0x01, 0x01, // Same as sender!
+        ];
+        let arp = parse(&packet, 0).unwrap();
+        assert!(arp.is_gratuitous);
+    }
+}

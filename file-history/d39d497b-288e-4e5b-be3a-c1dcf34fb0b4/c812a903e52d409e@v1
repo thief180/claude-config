@@ -1,0 +1,187 @@
+//! Integration tests for response engine
+
+use anyhow::Result;
+use netsword_response::{ResponseModule, types::*};
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::SystemTime;
+use tokio;
+
+#[tokio::test]
+async fn test_response_module_creation() -> Result<()> {
+    let config = ResponseConfig::default();
+    let module = ResponseModule::new(config).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_observational_mode() -> Result<()> {
+    let config = ResponseConfig {
+        mode: ResponseMode::Observational,
+        ..Default::default()
+    };
+    let module = ResponseModule::new(config).await?;
+
+    let event = ResponseEvent {
+        id: "test-1".to_string(),
+        detection_id: "det-1".to_string(),
+        timestamp: SystemTime::now(),
+        severity: Severity::Critical,
+        rule_id: "rule-1".to_string(),
+        rule_type: "sigma".to_string(),
+        flow_key: FlowKey {
+            src_ip: "192.168.1.1".parse().unwrap(),
+            dst_ip: "192.168.1.2".parse().unwrap(),
+            src_port: 12345,
+            dst_port: 80,
+            protocol: 6,
+        },
+        protocol: Protocol::Tcp,
+        mitre_techniques: vec!["T1021".to_string()],
+        metadata: std::collections::HashMap::new(),
+    };
+
+    let actions = module.execute(&event).await?;
+    // In observational mode, only log/alert actions should execute
+    for action in &actions {
+        assert!(matches!(action.action_type, ActionType::Log | ActionType::Alert));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_approval_workflow() -> Result<()> {
+    let config = ResponseConfig {
+        mode: ResponseMode::Interactive,
+        approval: ApprovalConfig {
+            required_for: vec![ActionType::BlockIp],
+            timeout_seconds: 5,
+            auto_approve_after_timeout: false,
+            approvers: vec!["admin".to_string()],
+            quorum: 1,
+        },
+        ..Default::default()
+    };
+    let module = ResponseModule::new(config).await?;
+
+    let event = ResponseEvent {
+        id: "test-1".to_string(),
+        detection_id: "det-1".to_string(),
+        timestamp: SystemTime::now(),
+        severity: Severity::High,
+        rule_id: "rule-1".to_string(),
+        rule_type: "sigma".to_string(),
+        flow_key: FlowKey {
+            src_ip: "192.168.1.100".parse().unwrap(),
+            dst_ip: "192.168.1.1".parse().unwrap(),
+            src_port: 12345,
+            dst_port: 445,
+            protocol: 6,
+        },
+        protocol: Protocol::Tcp,
+        mitre_techniques: vec!["T1021.001".to_string()],
+        metadata: std::collections::HashMap::new(),
+    };
+
+    let actions = module.execute(&event).await?;
+    // Should have pending approval
+    let pending = module.pending_approvals();
+    assert!(!pending.is_empty());
+
+    // Approve the action
+    if let Some(req) = pending.first() {
+        module.respond_to_approval(&req.id, true, Some("Approved".to_string())).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_rate_limiting() -> Result<()> {
+    let config = ResponseConfig {
+        rate_limits: RateLimitConfig {
+            max_actions_per_minute: 10,
+            max_actions_per_hour: 100,
+            max_actions_per_day: 1000,
+            burst_allowance: 5,
+        },
+        ..Default::default()
+    };
+    let module = ResponseModule::new(config).await?;
+
+    // Execute many events rapidly
+    for i in 0..20 {
+        let event = ResponseEvent {
+            id: format!("test-{}", i),
+            detection_id: format!("det-{}", i),
+            timestamp: SystemTime::now(),
+            severity: Severity::High,
+            rule_id: "rule-1".to_string(),
+            rule_type: "sigma".to_string(),
+            flow_key: FlowKey {
+                src_ip: format!("192.168.1.{}", i).parse().unwrap(),
+                dst_ip: "192.168.1.1".parse().unwrap(),
+                src_port: 12345,
+                dst_port: 80,
+                protocol: 6,
+            },
+            protocol: Protocol::Tcp,
+            mitre_techniques: vec![],
+            metadata: std::collections::HashMap::new(),
+        };
+        let _ = module.execute(&event).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_rollback() -> Result<()> {
+    let config = ResponseConfig {
+        actions: ActionConfig {
+            enable_rollback: true,
+            rollback_timeout: std::time::Duration::from_secs(60),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = ResponseModule::new(config).await?;
+
+    // Execute an action that can be rolled back
+    // This would require a real firewall backend
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_quarantine_workflow() -> Result<()> {
+    let config = ResponseConfig {
+        quarantine: QuarantineConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let module = ResponseModule::new(config).await?;
+
+    let event = ResponseEvent {
+        id: "test-1".to_string(),
+        detection_id: "det-1".to_string(),
+        timestamp: SystemTime::now(),
+        severity: Severity::Critical,
+        rule_id: "rule-1".to_string(),
+        rule_type: "sigma".to_string(),
+        flow_key: FlowKey {
+            src_ip: "192.168.1.100".parse().unwrap(),
+            dst_ip: "192.168.1.1".parse().unwrap(),
+            src_port: 12345,
+            dst_port: 445,
+            protocol: 6,
+        },
+        protocol: Protocol::Tcp,
+        mitre_techniques: vec!["T1021.002".to_string()],
+        metadata: std::collections::HashMap::new(),
+    };
+
+    let actions = module.execute(&event).await?;
+    // Should include quarantine action for critical severity
+    let has_quarantine = actions.iter().any(|a| a.action_type == ActionType::QuarantineHost);
+    assert!(has_quarantine);
+    Ok(())
+}

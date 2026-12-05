@@ -1,0 +1,55 @@
+[+] Building 234.0s (18/24)
+ => [internal] load local bake definitions                                                                         0.0s
+ => => reading from stdin 563B                                                                                     0.0s
+ => [internal] load build definition from Dockerfile                                                               0.0s
+ => => transferring dockerfile: 1.84kB                                                                             0.0s
+ => [internal] load metadata for docker.io/library/node:20                                                         0.7s
+ => [internal] load .dockerignore                                                                                  0.0s
+ => => transferring context: 438B                                                                                  0.0s
+ => [internal] load build context                                                                                  0.0s
+ => => transferring context: 1.77kB                                                                                0.0s
+ => [builder  1/11] FROM docker.io/library/node:20@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d  0.0s
+ => => resolve docker.io/library/node:20@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5   0.0s
+ => CACHED [builder  2/11] WORKDIR /app                                                                            0.0s
+ => [production  3/10] RUN apt-get update && apt-get install -y --no-install-recommends     sqlite3 libstdc++6     6.8s
+ => [builder  3/11] RUN apt-get update && apt-get install -y --no-install-recommends     python3 make g++ sqlite3  6.8s
+ => [builder  4/11] COPY server/package*.json ./server/                                                            0.2s
+ => [production  4/10] RUN mkdir -p /home/node && chown node:node /home/node                                       0.4s
+ => [builder  5/11] COPY client/package*.json ./client/                                                            0.1s
+ => [builder  6/11] RUN cd server && npm install --omit=dev                                                       12.0s
+ => [production  5/10] RUN npm install -g @anthropic-ai/claude-code     && echo '#!/bin/bash\nexec claude "$@"'   67.3s
+ => [builder  7/11] RUN cd client && npm install                                                                 212.4s
+ => [builder  8/11] COPY server/ ./server/                                                                         0.4s
+ => [builder  9/11] COPY client/ ./client/                                                                         0.1s
+ => ERROR [builder 10/11] RUN cd server && npm run build                                                           0.7s
+------
+ > [builder 10/11] RUN cd server && npm run build:
+0.599
+0.599 > claude-web-ui-server@1.0.0 build
+0.599 > tsc
+0.599
+0.607 sh: 1: tsc: not found
+------
+Dockerfile:19
+
+--------------------
+
+  17 |     COPY client/ ./client/
+
+  18 |
+
+  19 | >>> RUN cd server && npm run build
+
+  20 |     RUN cd client && npm run build
+
+  21 |
+
+--------------------
+
+failed to solve: process "/bin/sh -c cd server && npm run build" did not complete successfully: exit code: 127
+
+
+What's next:
+    Debug this Compose error with Gordon → docker ai "help me fix this compose error"
+
+C:\projects\proyectoprueba\claude-web-ui>

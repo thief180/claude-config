@@ -1,0 +1,28 @@
+PS C:\projects\pentesting1\sysmon> .\Sysmon64.exe -accepteula -i sysmonconfig.xml
+
+
+System Monitor v15.22 - System activity monitor
+By Mark Russinovich and Thomas Garnier
+Copyright (C) 2014-2026 Microsoft Corporation
+Using libxml2. libxml2 is Copyright (C) 1998-2012 Daniel Veillard. All Rights Reserved.
+Sysinternals - www.sysinternals.com
+
+Loading configuration file with schema version 4.80
+Sysmon schema version: 4.91
+PS C:\projects\pentesting1\sysmon> Get-Service Sysmon
+Get-Service : Cannot find any service with service name 'Sysmon'.
+At line:1 char:1
++ Get-Service Sysmon
++ ~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (Sysmon:String) [Get-Service], ServiceCommandException
+    + FullyQualifiedErrorId : NoServiceFoundForGivenName,Microsoft.PowerShell.Commands.GetServiceCommand
+
+PS C:\projects\pentesting1\sysmon> Get-Service Sysmon
+Get-Service : Cannot find any service with service name 'Sysmon'.
+At line:1 char:1
++ Get-Service Sysmon
++ ~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (Sysmon:String) [Get-Service], ServiceCommandException
+    + FullyQualifiedErrorId : NoServiceFoundForGivenName,Microsoft.PowerShell.Commands.GetServiceCommand
+
+PS C:\projects\pentesting1\sysmon>

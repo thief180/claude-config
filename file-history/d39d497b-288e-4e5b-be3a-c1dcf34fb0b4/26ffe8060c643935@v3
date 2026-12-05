@@ -1,0 +1,458 @@
+//! Protocol parsers for network traffic analysis
+
+pub mod ethernet;
+pub mod ipv4;
+pub mod ipv6;
+pub mod tcp;
+pub mod udp;
+pub mod arp;
+pub mod ndp;
+pub mod dns;
+pub mod http;
+pub mod tls;
+pub mod dhcp;
+pub mod mdns;
+pub mod smb;
+pub mod netbios;
+pub mod reassembly;
+pub mod flow;
+mod telemetry;
+
+use anyhow::Result;
+use netsword_config::{ParsersConfig, ParserType};
+use crate::flow::FlowTable;
+use crate::reassembly::ReassemblyBuffer;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+pub use telemetry::ParserTelemetry;
+
+/// Packet metadata for parsing
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PacketMeta {
+    pub timestamp_ns: u64,
+}
+
+/// Parsed packet metadata
+#[derive(Debug, Clone, Default)]
+pub struct ParsedPacket {
+    pub ethernet: Option<ethernet::EthernetHeader>,
+    pub ipv4: Option<ipv4::Ipv4Header>,
+    pub ipv6: Option<ipv6::Ipv6Header>,
+    pub tcp: Option<tcp::TcpHeader>,
+    pub udp: Option<udp::UdpHeader>,
+    pub icmp: Option<icmp::IcmpHeader>,
+    pub arp: Option<arp::ArpPacket>,
+    pub ndp: Option<ndp::NdpPacket>,
+    pub dns: Option<dns::DnsPacket>,
+    pub http: Option<http::HttpTransaction>,
+    pub tls: Option<tls::TlsRecord>,
+    pub dhcp: Option<dhcp::DhcpPacket>,
+    pub mdns: Option<mdns::MdnsPacket>,
+    pub smb: Option<smb::SmbPacket>,
+    pub netbios: Option<netbios::NetbiosPacket>,
+    pub flow_key: Option<flow::FlowKey>,
+    pub timestamp_ns: u64,
+    pub length: usize,
+}
+
+/// ICMP parser module
+mod icmp {
+    use anyhow::Result;
+    use bytes::BytesMut;
+
+    #[derive(Debug, Clone)]
+    pub struct IcmpHeader {
+        pub icmp_type: u8,
+        pub code: u8,
+        pub checksum: u16,
+        pub rest: Vec<u8>,
+    }
+
+    impl IcmpHeader {
+        pub fn parse(data: &[u8]) -> Result<Self> {
+            if data.len() < 4 {
+                anyhow::bail!("ICMP header too short");
+            }
+            Ok(Self {
+                icmp_type: data[0],
+                code: data[1],
+                checksum: u16::from_be_bytes([data[2], data[3]]),
+                rest: data[4..].to_vec(),
+            })
+        }
+    }
+}
+pub use icmp::IcmpHeader;
+
+/// Parser engine that coordinates all protocol parsers
+pub struct ParserEngine {
+    config: ParsersConfig,
+    flow_table: Arc<Mutex<FlowTable>>,
+    reassembly: Arc<Mutex<ReassemblyBuffer>>,
+    telemetry: ParserTelemetry,
+}
+
+impl ParserEngine {
+    pub fn new(config: ParsersConfig, telemetry: ParserTelemetry) -> Self {
+        let max_concurrent_streams = config.reassembly.max_concurrent_streams;
+        let max_fragments = config.reassembly.max_fragments;
+        let timeout_ms = config.reassembly.timeout_ms;
+        Self {
+            config,
+            flow_table: Arc::new(Mutex::new(FlowTable::new(max_concurrent_streams))),
+            reassembly: Arc::new(Mutex::new(ReassemblyBuffer::new(max_fragments, timeout_ms))),
+            telemetry,
+        }
+    }
+
+    pub async fn parse(&self, data: &[u8], meta: &PacketMeta) -> Result<ParsedPacket> {
+        let parse_start = std::time::Instant::now();
+        let mut parsed = ParsedPacket {
+            timestamp_ns: meta.timestamp_ns,
+            length: data.len(),
+            ..Default::default()
+        };
+
+        let mut offset = 0;
+
+        // Ethernet
+        if self.config.enabled.contains(&ParserType::Ethernet) {
+            let eth_start = std::time::Instant::now();
+            if let Ok((eth, new_offset)) = ethernet::parse(data, offset) {
+                self.telemetry.record_protocol("ethernet", "link");
+                self.telemetry.record_latency("ethernet", eth_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("ethernet", true);
+                parsed.ethernet = Some(eth);
+                offset = new_offset;
+            } else {
+                self.telemetry.record_parsed("ethernet", false);
+                self.telemetry.record_error("ethernet", "parse_failed");
+            }
+        }
+
+        // Dispatch based on EtherType
+        if let Some(eth) = &parsed.ethernet {
+            match eth.ethertype {
+                ethernet::EtherType::IPv4 => {
+                    if self.config.enabled.contains(&ParserType::Ipv4) {
+                        let ip_start = std::time::Instant::now();
+                        if let Ok((ip, new_offset)) = ipv4::parse(data, offset) {
+                            self.telemetry.record_protocol("ipv4", "network");
+                            self.telemetry.record_latency("ipv4", ip_start.elapsed().as_nanos() as u64);
+                            self.telemetry.record_parsed("ipv4", true);
+                            parsed.ipv4 = Some(ip);
+                            offset = new_offset;
+                        } else {
+                            self.telemetry.record_parsed("ipv4", false);
+                            self.telemetry.record_error("ipv4", "parse_failed");
+                        }
+                    }
+                }
+                ethernet::EtherType::IPv6 => {
+                    if self.config.enabled.contains(&ParserType::Ipv6) {
+                        let ip_start = std::time::Instant::now();
+                        if let Ok((ip, new_offset)) = ipv6::parse(data, offset) {
+                            self.telemetry.record_protocol("ipv6", "network");
+                            self.telemetry.record_latency("ipv6", ip_start.elapsed().as_nanos() as u64);
+                            self.telemetry.record_parsed("ipv6", true);
+                            parsed.ipv6 = Some(ip);
+                            offset = new_offset;
+                        } else {
+                            self.telemetry.record_parsed("ipv6", false);
+                            self.telemetry.record_error("ipv6", "parse_failed");
+                        }
+                    }
+                }
+                ethernet::EtherType::ARP => {
+                    if self.config.enabled.contains(&ParserType::Arp) {
+                        let arp_start = std::time::Instant::now();
+                        if let Ok(arp) = arp::parse(data, offset) {
+                            self.telemetry.record_protocol("arp", "network");
+                            self.telemetry.record_latency("arp", arp_start.elapsed().as_nanos() as u64);
+                            self.telemetry.record_parsed("arp", true);
+                            parsed.arp = Some(arp);
+                        } else {
+                            self.telemetry.record_parsed("arp", false);
+                            self.telemetry.record_error("arp", "parse_failed");
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // IP protocol dispatch
+        let (src_ip, dst_ip, protocol) = if let Some(ipv4) = &parsed.ipv4 {
+            (Some(std::net::IpAddr::V4(ipv4.src_addr)), Some(std::net::IpAddr::V4(ipv4.dst_addr)), ipv4.protocol)
+        } else if let Some(ipv6) = &parsed.ipv6 {
+            (Some(std::net::IpAddr::V6(ipv6.src_addr)), Some(std::net::IpAddr::V6(ipv6.dst_addr)), ipv6.next_header)
+        } else {
+            (None, None, 0)
+        };
+
+        if protocol == 0 {
+            self.telemetry.record_latency("total", parse_start.elapsed().as_nanos() as u64);
+            return Ok(parsed);
+        }
+
+        // Transport layer
+        match protocol {
+            6 => { // TCP
+                if self.config.enabled.contains(&ParserType::Tcp) {
+                    let tcp_start = std::time::Instant::now();
+                    if let Ok((tcp, new_offset)) = tcp::parse(data, offset) {
+                        self.telemetry.record_protocol("tcp", "transport");
+                        self.telemetry.record_latency("tcp", tcp_start.elapsed().as_nanos() as u64);
+                        self.telemetry.record_parsed("tcp", true);
+                        parsed.tcp = Some(tcp);
+                        offset = new_offset;
+                    } else {
+                        self.telemetry.record_parsed("tcp", false);
+                        self.telemetry.record_error("tcp", "parse_failed");
+                    }
+                }
+            }
+            17 => { // UDP
+                if self.config.enabled.contains(&ParserType::Udp) {
+                    let udp_start = std::time::Instant::now();
+                    if let Ok((udp, new_offset)) = udp::parse(data, offset) {
+                        self.telemetry.record_protocol("udp", "transport");
+                        self.telemetry.record_latency("udp", udp_start.elapsed().as_nanos() as u64);
+                        self.telemetry.record_parsed("udp", true);
+                        parsed.udp = Some(udp);
+                        offset = new_offset;
+                    } else {
+                        self.telemetry.record_parsed("udp", false);
+                        self.telemetry.record_error("udp", "parse_failed");
+                    }
+                }
+            }
+            1 => { // ICMP
+                let icmp_start = std::time::Instant::now();
+                if let Ok(icmp) = IcmpHeader::parse(&data[offset..]) {
+                    self.telemetry.record_protocol("icmp", "transport");
+                    self.telemetry.record_latency("icmp", icmp_start.elapsed().as_nanos() as u64);
+                    self.telemetry.record_parsed("icmp", true);
+                    parsed.icmp = Some(icmp);
+                } else {
+                    self.telemetry.record_parsed("icmp", false);
+                }
+            }
+            58 => { // ICMPv6
+                if self.config.enabled.contains(&ParserType::Ndp) {
+                    let ndp_start = std::time::Instant::now();
+                    if let Ok(ndp) = ndp::parse(data, offset) {
+                        self.telemetry.record_protocol("ndp", "network");
+                        self.telemetry.record_latency("ndp", ndp_start.elapsed().as_nanos() as u64);
+                        self.telemetry.record_parsed("ndp", true);
+                        parsed.ndp = Some(ndp);
+                    } else {
+                        self.telemetry.record_parsed("ndp", false);
+                        self.telemetry.record_error("ndp", "parse_failed");
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Application layer (based on ports)
+        // Extract TCP info before mutable borrow
+        let tcp_info = parsed.tcp.as_ref().map(|tcp| (tcp.src_port, tcp.dst_port));
+        if let (Some((src_port, dst_port)), Some(src_ip), Some(dst_ip)) = (tcp_info, src_ip, dst_ip) {
+            let flow_key = flow::FlowKey::new(src_ip, dst_ip, src_port, dst_port, 6);
+            parsed.flow_key = Some(flow_key.clone());
+            self.telemetry.record_flow(6);
+
+            // Check for reassembly
+            if self.config.reassembly.enabled {
+                // Need to get tcp again for reassembly
+                if let Some(tcp) = &parsed.tcp {
+                    let reassembly_start = std::time::Instant::now();
+                    if let Some(reassembled) = self.reassembly.lock().await.process(&flow_key, tcp, &data[offset..]) {
+                        self.telemetry.record_reassembly(true, reassembled.len());
+                        self.telemetry.record_latency("reassembly", reassembly_start.elapsed().as_nanos() as u64);
+                        // Parse reassembled data
+                        self.parse_application_layer(&reassembled, &mut parsed, src_port, dst_port).await?;
+                    } else {
+                        self.telemetry.record_reassembly(false, 0);
+                        self.telemetry.record_latency("reassembly", reassembly_start.elapsed().as_nanos() as u64);
+                        // Parse individual segment
+                        self.parse_application_layer(&data[offset..], &mut parsed, src_port, dst_port).await?;
+                    }
+                }
+            } else {
+                self.parse_application_layer(&data[offset..], &mut parsed, src_port, dst_port).await?;
+            }
+
+            // Update flow table
+            if let Some(tcp) = &parsed.tcp {
+                self.flow_table.lock().await.update(&flow_key, tcp, src_ip, src_port);
+            }
+        } else {
+            // Extract UDP info before mutable borrow
+            let udp_info = parsed.udp.as_ref().map(|udp| (udp.src_port, udp.dst_port));
+            if let (Some((src_port, dst_port)), Some(src_ip), Some(dst_ip)) = (udp_info, src_ip, dst_ip) {
+                let flow_key = flow::FlowKey::new(src_ip, dst_ip, src_port, dst_port, 17);
+                parsed.flow_key = Some(flow_key.clone());
+                self.telemetry.record_flow(17);
+
+                self.parse_application_layer(&data[offset..], &mut parsed, src_port, dst_port).await?;
+                if let Some(udp) = &parsed.udp {
+                    self.flow_table.lock().await.update_udp(&flow_key, udp);
+                }
+            }
+        }
+
+        self.telemetry.record_latency("total", parse_start.elapsed().as_nanos() as u64);
+        Ok(parsed)
+    }
+
+    async fn parse_application_layer(&self, data: &[u8], parsed: &mut ParsedPacket, src_port: u16, dst_port: u16) -> Result<()> {
+        // DNS (port 53)
+        if (src_port == 53 || dst_port == 53) && self.config.enabled.contains(&ParserType::Dns) {
+            let dns_start = std::time::Instant::now();
+            if let Ok(dns) = dns::parse(data) {
+                self.telemetry.record_protocol("dns", "application");
+                self.telemetry.record_latency("dns", dns_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("dns", true);
+                // Record DNS query details if available
+                if let Some(q) = dns.questions.first() {
+                    self.telemetry.record_dns_query(&format!("{:?}", q.qtype), "NOERROR");
+                }
+                parsed.dns = Some(dns);
+            } else {
+                self.telemetry.record_parsed("dns", false);
+                self.telemetry.record_error("dns", "parse_failed");
+            }
+        }
+
+        // HTTP (port 80, 8080, 8000)
+        if matches!(dst_port, 80 | 8080 | 8000 | 8081 | 8888) && self.config.enabled.contains(&ParserType::Http) {
+            let http_start = std::time::Instant::now();
+            if let Ok(http) = http::parse_request(data) {
+                self.telemetry.record_protocol("http", "application");
+                self.telemetry.record_latency("http", http_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("http", true);
+                self.telemetry.record_http(&format!("{:?}", http.method), 0, true);
+                parsed.http = Some(http);
+            } else {
+                self.telemetry.record_parsed("http", false);
+                self.telemetry.record_error("http", "request_parse_failed");
+            }
+        } else if matches!(src_port, 80 | 8080 | 8000 | 8081 | 8888) && self.config.enabled.contains(&ParserType::Http) {
+            let http_start = std::time::Instant::now();
+            if let Ok(http) = http::parse_response(data) {
+                self.telemetry.record_protocol("http", "application");
+                self.telemetry.record_latency("http", http_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("http", true);
+                self.telemetry.record_http("RESPONSE", http.status_code.unwrap_or(0) as u16, false);
+                parsed.http = Some(http);
+            } else {
+                self.telemetry.record_parsed("http", false);
+                self.telemetry.record_error("http", "response_parse_failed");
+            }
+        }
+
+        // TLS (port 443, 8443)
+        if matches!(dst_port, 443 | 8443) && self.config.enabled.contains(&ParserType::Tls) {
+            let tls_start = std::time::Instant::now();
+            if let Ok(tls) = tls::parse_client_hello(data) {
+                self.telemetry.record_protocol("tls", "application");
+                self.telemetry.record_latency("tls", tls_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("tls", true);
+                let cipher = tls.client_hello.as_ref()
+                    .map(|ch| format!("{:?}", ch.cipher_suites))
+                    .unwrap_or_else(|| "unknown".to_string());
+                self.telemetry.record_tls(&format!("{:?}", tls.version), &cipher, false);
+                parsed.tls = Some(tls);
+            } else {
+                self.telemetry.record_parsed("tls", false);
+                self.telemetry.record_error("tls", "client_hello_parse_failed");
+            }
+        } else if matches!(src_port, 443 | 8443) && self.config.enabled.contains(&ParserType::Tls) {
+            let tls_start = std::time::Instant::now();
+            if let Ok(tls) = tls::parse_server_hello(data) {
+                self.telemetry.record_protocol("tls", "application");
+                self.telemetry.record_latency("tls", tls_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("tls", true);
+                let cipher = tls.server_hello.as_ref()
+                    .map(|sh| format!("{:?}", sh.cipher_suite))
+                    .unwrap_or_else(|| "unknown".to_string());
+                self.telemetry.record_tls(&format!("{:?}", tls.version), &cipher, true);
+                parsed.tls = Some(tls);
+            } else {
+                self.telemetry.record_parsed("tls", false);
+                self.telemetry.record_error("tls", "server_hello_parse_failed");
+            }
+        }
+
+        // DHCP (ports 67, 68)
+        if (src_port == 67 || dst_port == 67 || src_port == 68 || dst_port == 68) && self.config.enabled.contains(&ParserType::Dhcp) {
+            let dhcp_start = std::time::Instant::now();
+            if let Ok(dhcp) = dhcp::parse(data) {
+                self.telemetry.record_protocol("dhcp", "application");
+                self.telemetry.record_latency("dhcp", dhcp_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("dhcp", true);
+                parsed.dhcp = Some(dhcp);
+            } else {
+                self.telemetry.record_parsed("dhcp", false);
+                self.telemetry.record_error("dhcp", "parse_failed");
+            }
+        }
+
+        // mDNS (port 5353)
+        if (src_port == 5353 || dst_port == 5353) && self.config.enabled.contains(&ParserType::Mdns) {
+            let mdns_start = std::time::Instant::now();
+            if let Ok(mdns) = mdns::parse(data) {
+                self.telemetry.record_protocol("mdns", "application");
+                self.telemetry.record_latency("mdns", mdns_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("mdns", true);
+                parsed.mdns = Some(mdns);
+            } else {
+                self.telemetry.record_parsed("mdns", false);
+                self.telemetry.record_error("mdns", "parse_failed");
+            }
+        }
+
+        // SMB (port 445)
+        if (src_port == 445 || dst_port == 445) && self.config.enabled.contains(&ParserType::Smb) {
+            let smb_start = std::time::Instant::now();
+            if let Ok(smb) = smb::parse(data) {
+                self.telemetry.record_protocol("smb", "application");
+                self.telemetry.record_latency("smb", smb_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("smb", true);
+                parsed.smb = Some(smb);
+            } else {
+                self.telemetry.record_parsed("smb", false);
+                self.telemetry.record_error("smb", "parse_failed");
+            }
+        }
+
+        // NetBIOS (port 137, 138, 139)
+        if matches!(dst_port, 137 | 138 | 139) && self.config.enabled.contains(&ParserType::Netbios) {
+            let nb_start = std::time::Instant::now();
+            if let Ok(nb) = netbios::parse(data) {
+                self.telemetry.record_protocol("netbios", "application");
+                self.telemetry.record_latency("netbios", nb_start.elapsed().as_nanos() as u64);
+                self.telemetry.record_parsed("netbios", true);
+                parsed.netbios = Some(nb);
+            } else {
+                self.telemetry.record_parsed("netbios", false);
+                self.telemetry.record_error("netbios", "parse_failed");
+            }
+        }
+
+        Ok(())
+    }
+
+    pub async fn get_flow_stats(&self) -> flow::FlowStats {
+        self.flow_table.lock().await.stats()
+    }
+}
+
+impl Default for ParserEngine {
+    fn default() -> Self {
+        Self::new(ParsersConfig::default(), ParserTelemetry::disabled())
+    }
+}

@@ -1,0 +1,43 @@
+// Test file to check dns_parser 0.8 API
+use dns_parser::{Packet, Opcode, ResponseCode, RData};
+use dns_parser::rdata::{A, Aaaa};
+
+fn main() {
+    // Test Opcode variants (dns-parser 0.8 uses lowercase)
+    let _ = Opcode::Query;
+    let _ = Opcode::IQuery;
+    let _ = Opcode::Status;
+    let _ = Opcode::Notify;
+    let _ = Opcode::Update;
+
+    // Test ResponseCode variants
+    let _ = ResponseCode::NoError;
+    let _ = ResponseCode::FormatError;
+    let _ = ResponseCode::ServerFailure;
+    let _ = ResponseCode::NXDomain;
+    let _ = ResponseCode::NotImplemented;
+    let _ = ResponseCode::Refused;
+    let _ = ResponseCode::YXDomain;
+    let _ = ResponseCode::YXRRSet;
+    let _ = ResponseCode::NXRRSet;
+    let _ = ResponseCode::NotAuth;
+    let _ = ResponseCode::NotZone;
+
+    // Test ResourceRecord fields
+    let data = vec![0u8; 12];
+    let packet = Packet::parse(&data).unwrap();
+    for rr in packet.answers {
+        println!("name: {:?}", rr.name);
+        println!("cls: {:?}", rr.cls);
+        println!("ttl: {:?}", rr.ttl);
+        println!("data: {:?}", rr.data);
+    }
+
+    // Test RData::A/AAAA tuple access - dns-parser 0.8 wraps Ipv4Addr/Ipv6Addr in A/Aaaa structs
+    if let RData::A(a) = &RData::A(A(std::net::Ipv4Addr::new(1,2,3,4))) {
+        println!("A: {:?}", a.0);
+    }
+    if let RData::AAAA(aaaa) = &RData::AAAA(Aaaa(std::net::Ipv6Addr::new(1,2,3,4,5,6,7,8))) {
+        println!("AAAA: {:?}", aaaa.0);
+    }
+}

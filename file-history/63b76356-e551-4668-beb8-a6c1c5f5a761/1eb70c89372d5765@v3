@@ -1,0 +1,46 @@
+# Variables de entorno para Claude Web UI (con free-claude-code)
+# Copia este archivo a .env y rellena los valores
+
+# ─────────────────────────────────────────────
+# AUTENTICACIÓN
+# ─────────────────────────────────────────────
+# Secreto JWT (mínimo 32 caracteres, genera uno con: openssl rand -base64 32)
+JWT_SECRET=K8x9mN2pQ5rT8vW3yZ6aBcDeFgHiJkLmNoPqRsTuVwXyZ=
+# ─────────────────────────────────────────────
+# HUGGING FACE (generación de imágenes)
+# ─────────────────────────────────────────────
+# Token gratis en https://huggingface.co/settings/tokens
+HF_TOKEN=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
+
+# ─────────────────────────────────────────────
+# FREE-CLAUDE-CODE (fcc-claude)
+# ─────────────────────────────────────────────
+# Comando CLI (por defecto: claude - CLI oficial de Anthropic)
+FCC_CLAUDE_CMD=claude
+
+# Directorio de configuración de free-claude-code
+# En Linux/Mac: ~/.free-claude-code
+# En Windows: %USERPROFILE%\.free-claude-code
+# En Docker: /home/node/.free-claude-code
+FCC_CONFIG_DIR=/home/node/.free-claude-code
+
+# ─────────────────────────────────────────────
+# RUNCOMFY (generación de imágenes de alta calidad)
+# ─────────────────────────────────────────────
+# Token en https://runcomfy.com/
+RUNCOMFY_TOKEN=
+
+# ─────────────────────────────────────────────
+# NVIDIA NIM API Key (para Nemotron 3 Ultra)
+# Consíguela en https://build.nvidia.com/
+NVIDIA_NIM_API_KEY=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
+
+# Si free-claude-code requiere API key de Anthropic (opcional)
+# ANTHROPIC_API_KEY=sk-ant-xxxxxxxxxxxxx
+
+# ─────────────────────────────────────────────
+# SERVIDOR
+# ─────────────────────────────────────────────
+PORT=3000
+NODE_ENV=development
+CLIENT_URL=http://localhost:5173

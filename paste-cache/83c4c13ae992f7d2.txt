@@ -1,0 +1,43 @@
+PS C:\projects\instagram> python scripts\link_instagram_page.py
+Using email: lustrvino@gmail.com
+
+[LINK] Linking Instagram to Page 'Estela Dupe'...
+   Headless: False
+   Navigating to: https://business.facebook.com/settings/instagram-accounts
+   Current URL: https://business.facebook.com/business/loginpage/?next=https%3A%2F%2Fbusiness.facebook.com%2Fsettings%2Finstagram-accounts
+   Logging in...
+   [ERROR] Page.wait_for_selector: Timeout 10000ms exceeded.
+Call log:
+  - waiting for locator("input[name=\"email\"], input[id=\"email\"], input[type=\"email\"]") to be visible
+
+Traceback (most recent call last):
+  File "C:\projects\instagram\scripts\link_instagram_page.py", line 69, in link_instagram_to_page
+    email_field = await page.wait_for_selector(
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Luciano\AppData\Local\Programs\Python\Python312\Lib\site-packages\playwright\async_api\_generated.py", line 21284, in wait_for_selector
+    await self._impl_obj.wait_for_selector(
+  File "C:\Users\Luciano\AppData\Local\Programs\Python\Python312\Lib\site-packages\playwright\_impl\page.py", line 464, in wait_for_selector
+    return await self._main_frame.wait_for_selector(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Luciano\AppData\Local\Programs\Python\Python312\Lib\site-packages\playwright\_impl\frame.py", line 418, in wait_for_selector
+    result = await self._channel.waitForSelector(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Luciano\AppData\Local\Programs\Python\Python312\Lib\site-packages\playwright\_impl\channel_owner.py", line 398, in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+  File "C:\Users\Luciano\AppData\Local\Programs\Python\Python312\Lib\site-packages\playwright\_impl\channel_owner.py", line 387, in finish
+    raise e from None
+  File "C:\Users\Luciano\AppData\Local\Programs\Python\Python312\Lib\site-packages\playwright\_impl\channel_owner.py", line 352, in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Luciano\AppData\Local\Programs\Python\Python312\Lib\site-packages\playwright\_impl\utils\zones.py", line 58, in run_async
+    return await func()
+           ^^^^^^^^^^^^
+playwright._impl._errors.TimeoutError: Page.wait_for_selector: Timeout 10000ms exceeded.
+Call log:
+  - waiting for locator("input[name=\"email\"], input[id=\"email\"], input[type=\"email\"]") to be visible
+
+   Keeping browser open for 30 seconds for verification...
+
+[FAIL] Instagram linking failed or incomplete
+PS C:\projects\instagram>

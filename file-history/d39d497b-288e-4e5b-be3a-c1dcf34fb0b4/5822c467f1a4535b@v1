@@ -1,0 +1,281 @@
+﻿//! Agent Integration Module
+//!
+//! This module integrates all agent components into a unified agent runtime.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock, watch};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::{Agent, AgentConfig, AgentId, AgentMetadata, AgentMessage, AgentStatus, AgentType, Capability, BaseAgent, PluginManager, AgentEventBus, FrameworkManager, ThreatIntelEnricher, FalsePositiveTuner, Baseliner, PlaybookEngine};
+
+/// Integrated agent runtime that combines all capabilities
+pub struct IntegratedAgent {
+    base: BaseAgent,
+    framework: Arc<FrameworkManager>,
+    enricher: Arc<ThreatIntelEnricher>,
+    fp_tuner: Arc<FalsePositiveTuner>,
+    baseliner: Arc<Baseliner>,
+    playbook_engine: Arc<PlaybookEngine>,
+    message_rx: mpsc::UnboundedReceiver<AgentMessage>,
+    shutdown: watch::Receiver<bool>,
+}
+
+impl IntegratedAgent {
+    pub async fn new(config: AgentConfig) -> Result<(Self, AgentHandle)> {
+        let (base, message_rx) = BaseAgent::new(config.clone());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        // Initialize sub-systems
+        let (framework_tx, framework_rx) = mpsc::unbounded_channel();
+        let framework = Arc::new(FrameworkManager::new(framework_tx));
+
+        let (enricher, enricher_req_rx, enricher_res_rx) = ThreatIntelEnricher::new(Duration::from_secs(3600), 10000);
+        let enricher = Arc::new(enricher);
+
+        let (fp_tuner_tx, fp_tuner_rx) = mpsc::unbounded_channel();
+        let fp_tuner = Arc::new(FalsePositiveTuner::new(Default::default(), fp_tuner_tx));
+
+        let (baseliner_tx, baseliner_rx) = mpsc::unbounded_channel();
+        let (anomaly_tx, anomaly_rx) = mpsc::unbounded_channel();
+        let baseliner = Arc::new(Baseliner::new(Default::default(), baseliner_tx, anomaly_tx));
+
+        let (playbook_tx, playbook_rx) = mpsc::unbounded_channel();
+        let (approval_tx, approval_rx) = mpsc::unbounded_channel();
+        let playbook_engine = Arc::new(PlaybookEngine::new(Default::default(), playbook_tx, approval_tx));
+
+        let agent = Self {
+            base,
+            framework,
+            enricher,
+            fp_tuner,
+            baseliner,
+            playbook_engine,
+            message_rx,
+            shutdown: shutdown_rx,
+        };
+
+        let handle = AgentHandle {
+            shutdown_tx,
+            config: config.clone(),
+        };
+
+        Ok((agent, handle))
+    }
+
+    pub async fn run(&mut self) -> Result<()> {
+        info!("Starting integrated agent: {}", self.base.config().name);
+        self.base.set_status(AgentStatus::Starting);
+
+        // Register with framework
+        self.base.register().await?;
+
+        // Start background tasks
+        let mut tasks = Vec::new();
+
+        // Message processing loop
+        let mut msg_rx = std::mem::replace(&mut self.message_rx, mpsc::unbounded_channel().1);
+        let agent_ref = self.clone_for_tasks();
+        tasks.push(tokio::spawn(async move {
+            while let Some(msg) = msg_rx.recv().await {
+                if let Err(e) = agent_ref.handle_message(msg).await {
+                    warn!("Error handling message: {}", e);
+                }
+            }
+        }));
+
+        // Heartbeat task
+        let agent_ref = self.clone_for_tasks();
+        tasks.push(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                if let Err(e) = agent_ref.base.send_heartbeat().await {
+                    warn!("Failed to send heartbeat: {}", e);
+                }
+            }
+        }));
+
+        // Wait for shutdown
+        self.shutdown.changed().await?;
+        info!("Shutdown signal received");
+
+        // Stop all tasks
+        for task in tasks {
+            task.abort();
+        }
+
+        self.base.set_status(AgentStatus::Stopping);
+        self.base.stop().await?;
+
+        Ok(())
+    }
+
+    fn clone_for_tasks(&self) -> IntegratedAgent {
+        // In reality, would use Arc<IntegratedAgent>
+        // This is simplified for the example
+        Self {
+            base: self.base.clone(),
+            framework: self.framework.clone(),
+            enricher: self.enricher.clone(),
+            fp_tuner: self.fp_tuner.clone(),
+            baseliner: self.baseliner.clone(),
+            playbook_engine: self.playbook_engine.clone(),
+            message_rx: mpsc::unbounded_channel().1,
+            shutdown: self.shutdown.clone(),
+        }
+    }
+
+    async fn handle_message(&mut self, message: AgentMessage) -> Result<()> {
+        match message {
+            AgentMessage::Command { command_id, command, params } => {
+                let response = self.execute_command(&command, params).await?;
+                // Send response back
+            }
+            AgentMessage::ConfigUpdate { config, .. } => {
+                self.base.config = config;
+            }
+            AgentMessage::Shutdown { reason } => {
+                info!("Shutdown requested: {}", reason);
+                self.base.set_status(AgentStatus::Stopping);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn execute_command(&self, command: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+        match command {
+            "enrich" => {
+                // Execute enrichment
+                Ok(serde_json::json!({"status": "enrichment_queued"}))
+            }
+            "baseline" => {
+                // Update baseline
+                Ok(serde_json::json!({"status": "baseline_updated"}))
+            }
+            "playbook" => {
+                // Execute playbook
+                Ok(serde_json::json!({"status": "playbook_started"}))
+            }
+            "health_check" => {
+                let health = self.base.health_check().await?;
+                Ok(serde_json::to_value(health)?)
+            }
+            _ => Ok(serde_json::json!({"error": "Unknown command"})),
+        }
+    }
+}
+
+/// Handle for controlling the agent
+pub struct AgentHandle {
+    shutdown_tx: watch::Sender<bool>,
+    config: AgentConfig,
+}
+
+impl AgentHandle {
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    pub fn config(&self) -> &AgentConfig {
+        &self.config
+    }
+}
+
+/// Agent builder for easy configuration
+pub struct AgentBuilder {
+    config: AgentConfig,
+    plugins: Vec<(String, Box<dyn AgentPlugin>, serde_json::Value)>,
+}
+
+impl AgentBuilder {
+    pub fn new(name: String, agent_type: AgentType) -> Self {
+        let mut config = AgentConfig::default();
+        config.name = name;
+        config.agent_type = agent_type;
+        Self { config, plugins: Vec::new() }
+    }
+
+    pub fn with_capabilities(mut self, capabilities: Vec<Capability>) -> Self {
+        self.config.capabilities = capabilities;
+        self
+    }
+
+    pub fn with_controller_endpoint(mut self, endpoint: String) -> Self {
+        self.config.controller_endpoint = endpoint;
+        self
+    }
+
+    pub fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.config.heartbeat_interval = interval;
+        self
+    }
+
+    pub fn with_tls(mut self, enabled: bool) -> Self {
+        self.config.enable_tls = enabled;
+        self
+    }
+
+    pub fn with_custom_config(mut self, key: String, value: serde_json::Value) -> Self {
+        self.config.custom.insert(key, value);
+        self
+    }
+
+    pub fn add_plugin(mut self, name: String, plugin: Box<dyn AgentPlugin>, config: serde_json::Value) -> Self {
+        self.plugins.push((name, plugin, config));
+        self
+    }
+
+    pub async fn build(self) -> Result<(IntegratedAgent, AgentHandle)> {
+        let (mut agent, handle) = IntegratedAgent::new(self.config).await?;
+
+        // Load plugins
+        for (name, mut plugin, config) in self.plugins {
+            plugin.initialize(config).await?;
+            plugin.start().await?;
+            agent.base.plugin_manager().load_plugin(plugin, serde_json::json!({})).await?;
+        }
+
+        Ok((agent, handle))
+    }
+}
+
+/// Agent plugin trait (re-export from lib)
+use crate::AgentPlugin;
+
+/// Framework manager (simplified re-export)
+pub struct FrameworkManager {
+    event_sender: mpsc::UnboundedSender<crate::framework::RegistryEvent>,
+}
+
+impl FrameworkManager {
+    pub fn new(event_sender: mpsc::UnboundedSender<crate::framework::RegistryEvent>) -> Self {
+        Self { event_sender }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_agent_builder() {
+        let builder = AgentBuilder::new("test-agent".to_string(), AgentType::Sensor)
+            .with_capabilities(vec![Capability::Capture, Capability::Detection])
+            .with_controller_endpoint("http://localhost:8080".to_string());
+
+        let config = builder.config;
+        assert_eq!(config.name, "test-agent");
+        assert_eq!(config.agent_type, AgentType::Sensor);
+        assert_eq!(config.capabilities.len(), 2);
+    }
+}

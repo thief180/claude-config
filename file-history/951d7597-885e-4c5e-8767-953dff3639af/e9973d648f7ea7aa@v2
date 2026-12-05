@@ -1,0 +1,259 @@
+//! Metrics registry with OpenTelemetry and Prometheus
+
+use anyhow::Result;
+use metrics::{Counter, Gauge, Histogram, Key, Unit, Metadata, SharedString};
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use opentelemetry::metrics::{Meter, MeterProvider as _};
+use opentelemetry_sdk::metrics::{SdkMeterProvider, PeriodicReader, Aggregation, AggregationSelector, View};
+use opentelemetry_sdk::Resource;
+use opentelemetry_semantic_conventions::resource::SERVICE_NAME;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing::info;
+
+use crate::exporters::TelemetryExporters;
+use crate::redaction::RedactionEngine;
+use crate::types::{MetricsConfig, TelemetryAttributes};
+
+/// Metrics registry
+pub struct MetricsRegistry {
+    config: MetricsConfig,
+    exporters: Arc<TelemetryExporters>,
+    redaction: Arc<RedactionEngine>,
+    meter: opentelemetry::metrics::Meter,
+    prometheus_handle: Option<PrometheusHandle>,
+    custom_metrics: HashMap<String, Box<dyn ErasedMetric>>,
+}
+
+trait ErasedMetric: Send + Sync {
+    fn record(&self, value: f64, attributes: &[(String, String)]);
+}
+
+impl MetricsRegistry {
+    /// Create a new metrics registry
+    pub fn new(
+        config: MetricsConfig,
+        exporters: Arc<TelemetryExporters>,
+        redaction: Arc<RedactionEngine>,
+    ) -> Self {
+        // Create OpenTelemetry meter provider
+        let resource = Resource::builder()
+            .with_attribute(SERVICE_NAME.string("netsword"))
+            .build();
+
+        let provider = if let Some(otlp_exporter) = exporters.otlp_metric_exporter() {
+            let reader = PeriodicReader::builder(otlp_exporter)
+                .with_interval(Duration::from_secs(config.interval_seconds))
+                .build();
+
+            SdkMeterProvider::builder()
+                .with_resource(resource)
+                .with_reader(reader)
+                .build()
+        } else {
+            SdkMeterProvider::builder()
+                .with_resource(resource)
+                .build()
+        };
+
+        let meter = provider.meter("netsword");
+
+        // Create Prometheus exporter if enabled
+        let prometheus_handle = if exporters.prometheus_enabled() {
+            let builder = PrometheusBuilder::new()
+                .with_http_listener(exporters.prometheus_bind_address().parse().unwrap())
+                .with_metric_prefix("netsword")
+                .build()
+                .unwrap();
+            let handle = builder.handle();
+            std::thread::spawn(move || {
+                builder.run().unwrap();
+            });
+            Some(handle)
+        } else {
+            None
+        };
+
+        Self {
+            config,
+            exporters,
+            redaction,
+            meter,
+            prometheus_handle,
+            custom_metrics: HashMap::new(),
+        }
+    }
+
+    /// Record a metric value
+    pub fn record(&self, name: &str, value: f64, attributes: Vec<(String, String)>) {
+        // Redact attributes
+        let mut redacted_attrs = attributes;
+        self.redaction.redact_metric_attributes(&mut redacted_attrs);
+
+        // Convert to OpenTelemetry attributes
+        let otel_attrs: Vec<_> = redacted_attrs.iter()
+            .map(|(k, v)| opentelemetry::KeyValue::new(k.clone(), v.clone()))
+            .collect();
+
+        // Record based on metric type (would use registered metrics in practice)
+        let counter = self.meter.f64_counter(name).init();
+        counter.add(value, &otel_attrs);
+    }
+
+    /// Get or create a counter
+    pub fn counter(&self, name: &str, description: &str, unit: Option<&str>) -> MetricCounter {
+        let counter = self.meter
+            .f64_counter(name)
+            .with_description(description)
+            .with_unit(unit.un_or(""))
+            .init();
+        MetricCounter { counter }
+    }
+
+    /// Get or create a gauge
+    pub fn gauge(&self, name: &str, description: &str, unit: Option<&str>) -> MetricGauge {
+        let gauge = self.meter
+            .f64_gauge(name)
+            .with_description(description)
+            .with_unit(unit.un_or(""))
+            .init();
+        MetricGauge { gauge }
+    }
+
+    /// Get or create a histogram
+    pub fn histogram(&self, name: &str, description: &str, unit: Option<&str>) -> MetricHistogram {
+        let histogram = self.meter
+            .f64_histogram(name)
+            .with_description(description)
+            .with_unit(unit.un_or(""))
+            .init();
+        MetricHistogram { histogram }
+    }
+
+    /// Register a custom metric for Prometheus
+    pub fn register_custom(&mut self, name: String, metric: Box<dyn ErasedMetric>) {
+        self.custom_metrics.insert(name, metric);
+    }
+
+    /// Get Prometheus handle for metrics endpoint
+    pub fn prometheus_handle(&self) -> Option<&PrometheusHandle> {
+        self.prometheus_handle.as_ref()
+    }
+
+    /// Shutdown the metrics registry
+    pub async fn shutdown(&self) -> Result<()> {
+        info!("Shutting down metrics registry");
+        // OpenTelemetry shutdown is handled by provider drop
+        Ok(())
+    }
+}
+
+/// Counter metric wrapper
+pub struct MetricCounter {
+    counter: opentelemetry::metrics::Counter<f64>,
+}
+
+impl MetricCounter {
+    pub fn increment(&self, value: f64, attributes: &[(String, String)]) {
+        let attrs: Vec<_> = attributes.iter()
+            .map(|(k, v)| opentelemetry::KeyValue::new(k.clone(), v.clone()))
+            .collect();
+        self.counter.add(value, &attrs);
+    }
+}
+
+/// Gauge metric wrapper
+pub struct MetricGauge {
+    gauge: opentelemetry::metrics::Gauge<f64>,
+}
+
+impl MetricGauge {
+    pub fn set(&self, value: f64, attributes: &[(String, String)]) {
+        let attrs: Vec<_> = attributes.iter()
+            .map(|(k, v)| opentelemetry::KeyValue::new(k.clone(), v.clone()))
+            .collect();
+        self.gauge.record(value, &attrs);
+    }
+}
+
+/// Histogram metric wrapper
+pub struct MetricHistogram {
+    histogram: opentelemetry::metrics::Histogram<f64>,
+}
+
+impl MetricHistogram {
+    pub fn record(&self, value: f64, attributes: &[(String, String)]) {
+        let attrs: Vec<_> = attributes.iter()
+            .map(|(k, v)| opentelemetry::KeyValue::new(k.clone(), v.clone()))
+            .collect();
+        self.histogram.record(value, &attrs);
+    }
+}
+
+/// Pre-defined metrics for netsword
+pub struct NetswordMetrics {
+    pub packets_captured: MetricCounter,
+    pub packets_processed: MetricCounter,
+    pub packets_dropped: MetricCounter,
+    pub bytes_processed: MetricCounter,
+    pub flows_active: MetricGauge,
+    pub flows_created: MetricCounter,
+    pub flows_expired: MetricCounter,
+    pub detection_events: MetricCounter,
+    pub detection_latency: MetricHistogram,
+    pub sigma_matches: MetricCounter,
+    pub dsl_matches: MetricCounter,
+    pub wasm_matches: MetricCounter,
+    pub response_actions: MetricCounter,
+    pub response_latency: MetricHistogram,
+    pub blocked_ips: MetricGauge,
+    pub quarantined_hosts: MetricGauge,
+    pub approval_pending: MetricGauge,
+    pub approval_approved: MetricCounter,
+    pub approval_denied: MetricCounter,
+    pub rule_reloads: MetricCounter,
+    pub rule_reload_duration: MetricHistogram,
+    pub memory_usage: MetricGauge,
+    pub cpu_usage: MetricGauge,
+}
+
+impl NetswordMetrics {
+    pub fn new(registry: &MetricsRegistry) -> Self {
+        Self {
+            packets_captured: registry.counter("packets_captured", "Total packets captured", Some("packets")),
+            packets_processed: registry.counter("packets_processed", "Total packets processed", Some("packets")),
+            packets_dropped: registry.counter("packets_dropped", "Total packets dropped", Some("packets")),
+            bytes_processed: registry.counter("bytes_processed", "Total bytes processed", Some("bytes")),
+            flows_active: registry.gauge("flows_active", "Currently active flows", Some("flows")),
+            flows_created: registry.counter("flows_created", "Total flows created", Some("flows")),
+            flows_expired: registry.counter("flows_expired", "Total flows expired", Some("flows")),
+            detection_events: registry.counter("detection_events", "Total detection events", Some("events")),
+            detection_latency: registry.histogram("detection_latency", "Detection processing latency", Some("ms")),
+            sigma_matches: registry.counter("sigma_matches", "Sigma rule matches", Some("matches")),
+            dsl_matches: registry.counter("dsl_matches", "DSL rule matches", Some("matches")),
+            wasm_matches: registry.counter("wasm_matches", "WASM plugin matches", Some("matches")),
+            response_actions: registry.counter("response_actions", "Response actions executed", Some("actions")),
+            response_latency: registry.histogram("response_latency", "Response action latency", Some("ms")),
+            blocked_ips: registry.gauge("blocked_ips", "Currently blocked IPs", Some("ips")),
+            quarantined_hosts: registry.gauge("quarantined_hosts", "Currently quarantined hosts", Some("hosts")),
+            approval_pending: registry.gauge("approval_pending", "Pending approval requests", Some("requests")),
+            approval_approved: registry.counter("approval_approved", "Approved requests", Some("requests")),
+            approval_denied: registry.counter("approval_denied", "Denied requests", Some("requests")),
+            rule_reloads: registry.counter("rule_reloads", "Rule reload operations", Some("reloads")),
+            rule_reload_duration: registry.histogram("rule_reload_duration", "Rule reload duration", Some("ms")),
+            memory_usage: registry.gauge("memory_usage", "Memory usage", Some("bytes")),
+            cpu_usage: registry.gauge("cpu_usage", "CPU usage", Some("percent")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_metrics_registry() {
+        // Would need full telemetry setup
+    }
+}

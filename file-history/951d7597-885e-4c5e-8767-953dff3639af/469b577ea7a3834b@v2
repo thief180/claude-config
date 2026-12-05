@@ -1,0 +1,395 @@
+//! Core types for the detection engine
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+/// Detection engine configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectionConfig {
+    pub sigma: SigmaConfig,
+    pub dsl: DslConfig,
+    pub wasm: WasmConfig,
+    pub hot_reload: HotReloadConfig,
+    pub thresholds: ThresholdConfig,
+}
+
+impl Default for DetectionConfig {
+    fn default() -> Self {
+        Self {
+            sigma: SigmaConfig::default(),
+            dsl: DslConfig::default(),
+            wasm: WasmConfig::default(),
+            hot_reload: HotReloadConfig::default(),
+            thresholds: ThresholdConfig::default(),
+        }
+    }
+}
+
+/// Sigma rule configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SigmaConfig {
+    pub enabled: bool,
+    pub rule_paths: Vec<String>,
+    pub compile_cache_dir: Option<String>,
+    pub strict_mode: bool,
+}
+
+impl Default for SigmaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rule_paths: vec!["/etc/netsword/rules/sigma".to_string()],
+            compile_cache_dir: Some("/var/cache/netsword/sigma".to_string()),
+            strict_mode: false,
+        }
+    }
+}
+
+/// Custom DSL configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DslConfig {
+    pub enabled: bool,
+    pub rule_paths: Vec<String>,
+    pub max_execution_time_ms: u64,
+    pub max_memory_bytes: usize,
+}
+
+impl Default for DslConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rule_paths: vec!["/etc/netsword/rules/dsl".to_string()],
+            max_execution_time_ms: 100,
+            max_memory_bytes: 10_485_760, // 10MB
+        }
+    }
+}
+
+/// WASM plugin configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WasmConfig {
+    pub enabled: bool,
+    pub plugin_paths: Vec<String>,
+    pub max_fuel: u64,
+    pub memory_limit_pages: u32,
+    pub allow_wasi: bool,
+}
+
+impl Default for WasmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            plugin_paths: vec!["/etc/netsword/plugins".to_string()],
+            max_fuel: 1_000_000,
+            memory_limit_pages: 64, // 4MB
+            allow_wasi: false,
+        }
+    }
+}
+
+/// Hot reload configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotReloadConfig {
+    pub enabled: bool,
+    pub watch_interval_ms: u64,
+    pub debounce_ms: u64,
+}
+
+impl Default for HotReloadConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            watch_interval_ms: 1000,
+            debounce_ms: 500,
+        }
+    }
+}
+
+/// Detection thresholds
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThresholdConfig {
+    pub min_severity: Severity,
+    pub rate_limit_per_second: u32,
+    pub burst_limit: u32,
+}
+
+impl Default for ThresholdConfig {
+    fn default() -> Self {
+        Self {
+            min_severity: Severity::Low,
+            rate_limit_per_second: 1000,
+            burst_limit: 5000,
+        }
+    }
+}
+
+/// Severity levels
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Severity {
+    Info = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3,
+    Critical = 4,
+}
+
+/// Detection event from parsers
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectionEvent {
+    pub id: String,
+    pub timestamp: SystemTime,
+    pub flow_key: FlowKey,
+    pub protocol: Protocol,
+    pub layer: Layer,
+    pub payload: Vec<u8>,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+/// Flow key for correlation
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowKey {
+    pub src_ip: IpAddr,
+    pub dst_ip: IpAddr,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub protocol: u8,
+}
+
+/// Protocol identifiers
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Protocol {
+    Ethernet,
+    Ipv4,
+    Ipv6,
+    Tcp,
+    Udp,
+    Arp,
+    Ndp,
+    Dns,
+    Http,
+    Tls,
+    Dhcp,
+    Mdns,
+    Smb,
+    Netbios,
+    Unknown(u16),
+}
+
+/// OSI layer
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layer {
+    L2,
+    L3,
+    L4,
+    L7,
+}
+
+/// Rule set containing all loaded rules
+#[derive(Debug, Clone)]
+pub struct RuleSet {
+    pub sigma_rules: Vec<CompiledSigmaRule>,
+    pub dsl_rules: Vec<CompiledDslRule>,
+    pub wasm_plugins: Vec<WasmPlugin>,
+    pub version: u64,
+    pub loaded_at: SystemTime,
+}
+
+impl Default for RuleSet {
+    fn default() -> Self {
+        Self {
+            sigma_rules: Vec::new(),
+            dsl_rules: Vec::new(),
+            wasm_plugins: Vec::new(),
+            version: 0,
+            loaded_at: SystemTime::now(),
+        }
+    }
+}
+
+/// Compiled Sigma rule
+#[derive(Debug, Clone)]
+pub struct CompiledSigmaRule {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub severity: Severity,
+    pub mitre_techniques: Vec<String>,
+    pub logic: SigmaLogic,
+    pub compiled_at: SystemTime,
+}
+
+/// Sigma rule logic representation
+#[derive(Debug, Clone)]
+pub enum SigmaLogic {
+    Simple(Box<dyn SigmaCondition>),
+    And(Vec<Box<dyn SigmaCondition>>),
+    Or(Vec<Box<dyn SigmaCondition>>),
+    Not(Box<dyn SigmaCondition>),
+}
+
+/// Sigma condition trait
+pub trait SigmaCondition: Send + Sync + std::fmt::Debug {
+    fn evaluate(&self, event: &DetectionEvent) -> bool;
+    fn field(&self) -> &str;
+}
+
+/// Compiled DSL rule
+#[derive(Debug, Clone)]
+pub struct CompiledDslRule {
+    pub id: String,
+    pub name: String,
+    pub severity: Severity,
+    pub ast: DslAst,
+    pub compiled_at: SystemTime,
+}
+
+/// DSL Abstract Syntax Tree
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DslAst {
+    Rule {
+        name: String,
+        conditions: Vec<DslCondition>,
+        actions: Vec<DslAction>,
+    },
+    Condition(DslCondition),
+    Action(DslAction),
+}
+
+/// DSL Condition
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DslCondition {
+    pub field: String,
+    pub operator: DslOperator,
+    pub value: DslValue,
+}
+
+/// DSL Operators
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DslOperator {
+    Eq,
+    Ne,
+    Gt,
+    Lt,
+    Ge,
+    Le,
+    Contains,
+    Matches,
+    In,
+    NotIn,
+}
+
+/// DSL Value
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DslValue {
+    String(String),
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    IpAddr(IpAddr),
+    List(Vec<DslValue>),
+}
+
+/// DSL Action
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DslAction {
+    pub action_type: DslActionType,
+    pub parameters: HashMap<String, DslValue>,
+}
+
+/// DSL Action Types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DslActionType {
+    Alert,
+    Log,
+    Tag,
+    Drop,
+    Reset,
+    RateLimit,
+}
+
+/// WASM Plugin
+#[derive(Debug, Clone)]
+pub struct WasmPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub module: Arc<wasmtime::Module>,
+    pub exports: Vec<String>,
+    pub loaded_at: SystemTime,
+}
+
+/// Detection result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectionResult {
+    pub event_id: String,
+    pub rule_id: String,
+    pub rule_type: RuleType,
+    pub severity: Severity,
+    pub message: String,
+    pub mitre_techniques: Vec<String>,
+    pub timestamp: SystemTime,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+/// Rule type
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RuleType {
+    Sigma,
+    Dsl,
+    Wasm,
+}
+
+/// Detection statistics
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DetectionStats {
+    pub events_processed: u64,
+    pub alerts_generated: u64,
+    pub sigma_matches: u64,
+    pub dsl_matches: u64,
+    pub wasm_matches: u64,
+    pub errors: u64,
+    pub avg_latency_us: f64,
+    pub last_reset: SystemTime,
+}
+
+impl DetectionStats {
+    pub fn new() -> Self {
+        Self {
+            last_reset: SystemTime::now(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Rule compilation result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompilationResult {
+    pub success: bool,
+    pub rule_id: String,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl CompilationResult {
+    pub fn ok(rule_id: String) -> Self {
+        Self {
+            success: true,
+            rule_id,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    pub fn err(rule_id: String, errors: Vec<String>) -> Self {
+        Self {
+            success: false,
+            rule_id,
+            errors,
+            warnings: Vec::new(),
+        }
+    }
+}

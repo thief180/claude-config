@@ -1,0 +1,929 @@
+//! Core types for the control plane
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+use uuid::Uuid;
+
+/// Control plane configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlPlaneConfig {
+    pub server: ServerConfig,
+    pub identity: IdentityConfig,
+    pub rbac: RbacConfig,
+    pub mfa: MfaConfig,
+    pub audit: AuditConfig,
+    pub config_store: ConfigStoreConfig,
+    pub recovery: RecoveryConfig,
+    pub simulation: SimulationConfig,
+}
+
+impl Default for ControlPlaneConfig {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            identity: IdentityConfig::default(),
+            rbac: RbacConfig::default(),
+            mfa: MfaConfig::default(),
+            audit: AuditConfig::default(),
+            config_store: ConfigStoreConfig::default(),
+            recovery: RecoveryConfig::default(),
+            simulation: SimulationConfig::default(),
+        }
+    }
+}
+
+/// Server configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub bind_address: SocketAddr,
+    pub tls: TlsConfig,
+    pub request_timeout: Duration,
+    pub max_request_size: usize,
+    pub rate_limit: RateLimitConfig,
+    pub cors: CorsConfig,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind_address: "0.0.0.0:8443".parse().unwrap(),
+            tls: TlsConfig::default(),
+            request_timeout: Duration::from_secs(30),
+            max_request_size: 10 * 1024 * 1024, // 10MB
+            rate_limit: RateLimitConfig::default(),
+            cors: CorsConfig::default(),
+        }
+    }
+}
+
+/// TLS configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TlsConfig {
+    pub cert_file: Option<PathBuf>,
+    pub key_file: Option<PathBuf>,
+    pub ca_file: Option<PathBuf>,
+    pub client_auth: ClientAuthMode,
+    pub min_version: TlsVersion,
+    pub cipher_suites: Vec<String>,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            cert_file: None,
+            key_file: None,
+            ca_file: None,
+            client_auth: ClientAuthMode::RequireAndVerifyClientCert,
+            min_version: TlsVersion::TLS12,
+            cipher_suites: vec![
+                "TLS_AES_256_GCM_SHA384".to_string(),
+                "TLS_CHACHA20_POLY1305_SHA256".to_string(),
+                "TLS_AES_128_GCM_SHA256".to_string(),
+            ],
+        }
+    }
+}
+
+/// Client authentication mode
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientAuthMode {
+    NoClientAuth,
+    RequestClientCert,
+    RequireAnyClientCert,
+    VerifyClientCertIfGiven,
+    RequireAndVerifyClientCert,
+}
+
+/// TLS version
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TlsVersion {
+    TLS12,
+    TLS13,
+}
+
+/// Rate limit configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RateLimitConfig {
+    pub enabled: bool,
+    pub requests_per_minute: u32,
+    pub burst: u32,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            requests_per_minute: 1000,
+            burst: 50,
+        }
+    }
+}
+
+/// CORS configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CorsConfig {
+    pub enabled: bool,
+    pub allowed_origins: Vec<String>,
+    pub allowed_methods: Vec<String>,
+    pub allowed_headers: Vec<String>,
+    pub allow_credentials: bool,
+    pub max_age: Duration,
+}
+
+impl Default for CorsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allowed_origins: vec!["https://localhost:3000".to_string()],
+            allowed_methods: vec!["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            allowed_headers: vec!["Authorization", "Content-Type", "X-Requested-With"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            allow_credentials: true,
+            max_age: Duration::from_secs(3600),
+        }
+    }
+}
+
+/// Identity configuration (mTLS/SPIFFE)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdentityConfig {
+    pub spiffe: SpiffeConfig,
+    pub cert_rotation: CertRotationConfig,
+    pub trust_domains: Vec<String>,
+    pub default_trust_domain: String,
+}
+
+impl Default for IdentityConfig {
+    fn default() -> Self {
+        Self {
+            spiffe: SpiffeConfig::default(),
+            cert_rotation: CertRotationConfig::default(),
+            trust_domains: vec!["netsword.local".to_string()],
+            default_trust_domain: "netsword.local".to_string(),
+        }
+    }
+}
+
+/// SPIFFE configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpiffeConfig {
+    pub enabled: bool,
+    pub socket_path: Option<PathBuf>,
+    pub workload_api: bool,
+    pub agent_svid_ttl: Duration,
+}
+
+impl Default for SpiffeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            socket_path: Some("/tmp/spire-agent/public/api.sock".into()),
+            workload_api: true,
+            agent_svid_ttl: Duration::from_secs(3600), // 1 hour
+        }
+    }
+}
+
+/// Certificate rotation configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertRotationConfig {
+    pub enabled: bool,
+    pub rotation_interval: Duration,
+    pub renewal_threshold: Duration,
+    pub jitter_percent: u8,
+}
+
+impl Default for CertRotationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rotation_interval: Duration::from_secs(86400), // 24 hours
+            renewal_threshold: Duration::from_secs(3600), // 1 hour before expiry
+            jitter_percent: 10,
+        }
+    }
+}
+
+/// RBAC configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RbacConfig {
+    pub enabled: bool,
+    pub default_role: String,
+    pub roles: HashMap<String, Role>,
+    pub resource_permissions: HashMap<String, Vec<Permission>>,
+}
+
+impl Default for RbacConfig {
+    fn default() -> Self {
+        let mut roles = HashMap::new();
+        roles.insert(
+            "admin".to_string(),
+            Role {
+                name: "admin".to_string(),
+                description: "Full system access".to_string(),
+                permissions: vec![Permission::All],
+                inherits: vec![],
+            },
+        );
+        roles.insert(
+            "analyst".to_string(),
+            Role {
+                name: "analyst".to_string(),
+                description: "Read access to alerts, dashboards, threat hunts".to_string(),
+                permissions: vec![
+                    Permission::ReadAlerts,
+                    Permission::ReadDashboards,
+                    Permission::ReadThreatHunts,
+                    Permission::ExecuteThreatHunts,
+                    Permission::ReadConfig,
+                ],
+                inherits: vec![],
+            },
+        );
+        roles.insert(
+            "viewer".to_string(),
+            Role {
+                name: "viewer".to_string(),
+                description: "Read-only access to dashboards".to_string(),
+                permissions: vec![Permission::ReadDashboards],
+                inherits: vec![],
+            },
+        );
+        roles.insert(
+            "operator".to_string(),
+            Role {
+                name: "operator".to_string(),
+                description: "Can execute response actions with approval".to_string(),
+                permissions: vec![
+                    Permission::ReadAlerts,
+                    Permission::ReadDashboards,
+                    Permission::ExecuteResponseActions,
+                    Permission::RequestApprovals,
+                ],
+                inherits: vec![],
+            },
+        );
+
+        let mut resource_permissions = HashMap::new();
+        resource_permissions.insert(
+            "agents".to_string(),
+            vec![
+                Permission::ReadAgents,
+                Permission::WriteAgents,
+                Permission::DeleteAgents,
+                Permission::ControlAgents,
+            ],
+        );
+        resource_permissions.insert(
+            "rules".to_string(),
+            vec![
+                Permission::ReadRules,
+                Permission::WriteRules,
+                Permission::DeleteRules,
+                Permission::DeployRules,
+            ],
+        );
+        resource_permissions.insert(
+            "config".to_string(),
+            vec![
+                Permission::ReadConfig,
+                Permission::WriteConfig,
+                Permission::DeployConfig,
+            ],
+        );
+        resource_permissions.insert(
+            "audit".to_string(),
+            vec![Permission::ReadAuditLogs],
+        );
+        resource_permissions.insert(
+            "users".to_string(),
+            vec![
+                Permission::ReadUsers,
+                Permission::WriteUsers,
+                Permission::DeleteUsers,
+                Permission::ManageRoles,
+            ],
+        );
+
+        Self {
+            enabled: true,
+            default_role: "viewer".to_string(),
+            roles,
+            resource_permissions,
+        }
+    }
+}
+
+/// Role definition
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Role {
+    pub name: String,
+    pub description: String,
+    pub permissions: Vec<Permission>,
+    pub inherits: Vec<String>,
+}
+
+/// Permission definitions
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Permission {
+    // Admin
+    All,
+    ManageRoles,
+    ManageUsers,
+    ManageSystem,
+
+    // Agents
+    ReadAgents,
+    WriteAgents,
+    DeleteAgents,
+    ControlAgents,
+
+    // Rules
+    ReadRules,
+    WriteRules,
+    DeleteRules,
+    DeployRules,
+
+    // Config
+    ReadConfig,
+    WriteConfig,
+    DeployConfig,
+
+    // Alerts/Detections
+    ReadAlerts,
+    WriteAlerts,
+    AcknowledgeAlerts,
+
+    // Dashboards
+    ReadDashboards,
+    WriteDashboards,
+
+    // Threat Hunts
+    ReadThreatHunts,
+    WriteThreatHunts,
+    ExecuteThreatHunts,
+
+    // Response
+    ExecuteResponseActions,
+    RequestApprovals,
+    ApproveActions,
+
+    // Users
+    ReadUsers,
+    WriteUsers,
+    DeleteUsers,
+
+    // Audit
+    ReadAuditLogs,
+    WriteAuditLogs,
+}
+
+/// MFA configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MfaConfig {
+    pub enabled: bool,
+    pub required_for_roles: Vec<String>,
+    pub totp: TotpConfig,
+    pub backup_codes: BackupCodesConfig,
+    pub session_timeout: Duration,
+}
+
+impl Default for MfaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            required_for_roles: vec!["admin".to_string(), "operator".to_string()],
+            totp: TotpConfig::default(),
+            backup_codes: BackupCodesConfig::default(),
+            session_timeout: Duration::from_secs(3600), // 1 hour
+        }
+    }
+}
+
+/// TOTP configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TotpConfig {
+    pub issuer: String,
+    pub algorithm: TotpAlgorithm,
+    pub digits: u8,
+    pub period: u64,
+    pub skew: u8,
+}
+
+impl Default for TotpConfig {
+    fn default() -> Self {
+        Self {
+            issuer: "Netsword".to_string(),
+            algorithm: TotpAlgorithm::SHA1,
+            digits: 6,
+            period: 30,
+            skew: 1,
+        }
+    }
+}
+
+/// TOTP algorithm
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TotpAlgorithm {
+    SHA1,
+    SHA256,
+    SHA512,
+}
+
+/// Backup codes configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupCodesConfig {
+    pub enabled: bool,
+    pub count: usize,
+    pub length: usize,
+}
+
+impl Default for BackupCodesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            count: 10,
+            length: 8,
+        }
+    }
+}
+
+/// Audit configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditConfig {
+    pub enabled: bool,
+    pub storage: AuditStorageConfig,
+    pub events: Vec<AuditEventType>,
+    pub retention: Duration,
+    pub immutable: bool,
+    pub encryption: Option<AuditEncryptionConfig>,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            storage: AuditStorageConfig::default(),
+            events: vec![
+                AuditEventType::Authentication,
+                AuditEventType::Authorization,
+                AuditEventType::ConfigChange,
+                AuditEventType::ResponseAction,
+                AuditEventType::AgentManagement,
+                AuditEventType::UserManagement,
+                AuditEventType::RuleManagement,
+                AuditEventType::DataAccess,
+                AuditEventType::SystemEvent,
+            ],
+            retention: Duration::from_secs(365 * 24 * 3600), // 1 year
+            immutable: true,
+            encryption: Some(AuditEncryptionConfig::default()),
+        }
+    }
+}
+
+/// Audit storage configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditStorageConfig {
+    pub backend: AuditStorageBackend,
+    pub database_url: String,
+    pub batch_size: usize,
+    pub flush_interval: Duration,
+}
+
+impl Default for AuditStorageConfig {
+    fn default() -> Self {
+        Self {
+            backend: AuditStorageBackend::Sqlite,
+            database_url: "sqlite:///var/lib/netsword/audit.db".to_string(),
+            batch_size: 100,
+            flush_interval: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Audit storage backend
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuditStorageBackend {
+    Sqlite,
+    Postgres,
+    Elasticsearch,
+    File,
+}
+
+/// Audit event types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuditEventType {
+    Authentication,
+    Authorization,
+    ConfigChange,
+    ResponseAction,
+    AgentManagement,
+    UserManagement,
+    RuleManagement,
+    DataAccess,
+    SystemEvent,
+}
+
+/// Audit encryption configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEncryptionConfig {
+    pub enabled: bool,
+    pub key_rotation: Duration,
+    pub algorithm: String,
+}
+
+impl Default for AuditEncryptionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            key_rotation: Duration::from_secs(90 * 24 * 3600), // 90 days
+            algorithm: "AES-256-GCM".to_string(),
+        }
+    }
+}
+
+/// Config store configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigStoreConfig {
+    pub backend: ConfigStoreBackend,
+    pub database_url: String,
+    pub versioning: bool,
+    pub drift_detection: DriftDetectionConfig,
+    pub encryption: Option<ConfigEncryptionConfig>,
+}
+
+impl Default for ConfigStoreConfig {
+    fn default() -> Self {
+        Self {
+            backend: ConfigStoreBackend::Sqlite,
+            database_url: "sqlite:///var/lib/netsword/config.db".to_string(),
+            versioning: true,
+            drift_detection: DriftDetectionConfig::default(),
+            encryption: Some(ConfigEncryptionConfig::default()),
+        }
+    }
+}
+
+/// Config store backend
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfigStoreBackend {
+    Sqlite,
+    Postgres,
+    Etcd,
+    Consul,
+    File,
+}
+
+/// Drift detection configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftDetectionConfig {
+    pub enabled: bool,
+    pub interval: Duration,
+    pub notify_on_drift: bool,
+    pub auto_remediate: bool,
+}
+
+impl Default for DriftDetectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval: Duration::from_secs(300), // 5 minutes
+            notify_on_drift: true,
+            auto_remediate: false,
+        }
+    }
+}
+
+/// Config encryption configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigEncryptionConfig {
+    pub enabled: bool,
+    pub key_rotation: Duration,
+    pub algorithm: String,
+}
+
+impl Default for ConfigEncryptionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            key_rotation: Duration::from_secs(90 * 24 * 3600),
+            algorithm: "AES-256-GCM".to_string(),
+        }
+    }
+}
+
+/// Recovery configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryConfig {
+    pub backup: BackupConfig,
+    pub disaster_recovery: DisasterRecoveryConfig,
+    pub rto: Duration, // Recovery Time Objective
+    pub rpo: Duration, // Recovery Point Objective
+}
+
+impl Default for RecoveryConfig {
+    fn default() -> Self {
+        Self {
+            backup: BackupConfig::default(),
+            disaster_recovery: DisasterRecoveryConfig::default(),
+            rto: Duration::from_secs(4 * 3600), // 4 hours
+            rpo: Duration::from_secs(3600),     // 1 hour
+        }
+    }
+}
+
+/// Backup configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupConfig {
+    pub enabled: bool,
+    pub schedule: String, // cron expression
+    pub retention: Duration,
+    pub storage: BackupStorageConfig,
+    pub encryption: Option<BackupEncryptionConfig>,
+    pub verify: bool,
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            schedule: "0 2 * * *".to_string(), // Daily at 2 AM
+            retention: Duration::from_secs(30 * 24 * 3600), // 30 days
+            storage: BackupStorageConfig::default(),
+            encryption: Some(BackupEncryptionConfig::default()),
+            verify: true,
+        }
+    }
+}
+
+/// Backup storage configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupStorageConfig {
+    pub backend: BackupStorageBackend,
+    pub path: String,
+    pub credentials: Option<String>,
+}
+
+impl Default for BackupStorageConfig {
+    fn default() -> Self {
+        Self {
+            backend: BackupStorageBackend::Local,
+            path: "/var/lib/netsword/backups".to_string(),
+            credentials: None,
+        }
+    }
+}
+
+/// Backup storage backend
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupStorageBackend {
+    Local,
+    S3,
+    GCS,
+    AzureBlob,
+    SFTP,
+}
+
+/// Backup encryption configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupEncryptionConfig {
+    pub enabled: bool,
+    pub algorithm: String,
+    pub key_management: String,
+}
+
+impl Default for BackupEncryptionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            algorithm: "AES-256-GCM".to_string(),
+            key_management: "local".to_string(),
+        }
+    }
+}
+
+/// Disaster recovery configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisasterRecoveryConfig {
+    pub enabled: bool,
+    pub test_schedule: Option<String>, // cron expression
+    pub procedures: Vec<RecoveryProcedure>,
+    pub contacts: Vec<String>,
+}
+
+impl Default for DisasterRecoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            test_schedule: Some("0 3 * * 0".to_string()), // Weekly on Sunday at 3 AM
+            procedures: vec![
+                RecoveryProcedure {
+                    name: "Full Restore".to_string(),
+                    description: "Restore from latest backup".to_string(),
+                    steps: vec![
+                        "Stop services".to_string(),
+                        "Restore database".to_string(),
+                        "Restore config".to_string(),
+                        "Restore certificates".to_string(),
+                        "Start services".to_string(),
+                        "Verify health".to_string(),
+                    ],
+                    estimated_duration: Duration::from_secs(30 * 60), // 30 minutes
+                },
+                RecoveryProcedure {
+                    name: "Config Only Restore".to_string(),
+                    description: "Restore configuration only".to_string(),
+                    steps: vec![
+                        "Stop services".to_string(),
+                        "Restore config".to_string(),
+                        "Start services".to_string(),
+                        "Verify health".to_string(),
+                    ],
+                    estimated_duration: Duration::from_secs(10 * 60), // 10 minutes
+                },
+            ],
+            contacts: vec!["admin@netsword.local".to_string()],
+        }
+    }
+}
+
+/// Recovery procedure
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecoveryProcedure {
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<String>,
+    pub estimated_duration: Duration,
+}
+
+/// Simulation configuration (dry-run mode)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationConfig {
+    pub enabled: bool,
+    pub default_mode: SimulationMode,
+    pub log_results: bool,
+    pub max_simulation_time: Duration,
+}
+
+impl Default for SimulationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_mode: SimulationMode::DryRun,
+            log_results: true,
+            max_simulation_time: Duration::from_secs(300), // 5 minutes
+        }
+    }
+}
+
+/// Simulation mode
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SimulationMode {
+    Disabled,
+    DryRun,
+    Shadow,
+}
+
+/// User representation
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: Uuid,
+    pub username: String,
+    pub email: String,
+    pub roles: Vec<String>,
+    pub mfa_enabled: bool,
+    pub totp_secret: Option<String>,
+    pub backup_codes: Vec<String>,
+    pub created_at: SystemTime,
+    pub updated_at: SystemTime,
+    pub last_login: Option<SystemTime>,
+    pub active: bool,
+}
+
+/// Agent representation
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: Uuid,
+    pub name: String,
+    pub spiffe_id: String,
+    pub status: AgentStatus,
+    pub version: String,
+    pub platform: String,
+    pub labels: HashMap<String, String>,
+    pub last_heartbeat: SystemTime,
+    pub registered_at: SystemTime,
+    pub config_version: u64,
+    pub approved: bool,
+}
+
+/// Agent status
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentStatus {
+    Unknown,
+    Healthy,
+    Degraded,
+    Unhealthy,
+    Offline,
+    Compromised,
+}
+
+/// Audit log entry
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: Uuid,
+    pub timestamp: SystemTime,
+    pub event_type: AuditEventType,
+    pub user_id: Option<Uuid>,
+    pub agent_id: Option<Uuid>,
+    pub resource: String,
+    pub action: String,
+    pub result: AuditResult,
+    pub details: HashMap<String, serde_json::Value>,
+    pub ip_address: Option<IpAddr>,
+    pub user_agent: Option<String>,
+    pub correlation_id: Option<String>,
+}
+
+/// Audit result
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuditResult {
+    Success,
+    Failure,
+    Denied,
+    Error,
+}
+
+/// Configuration version
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigVersion {
+    pub version: u64,
+    pub config: serde_json::Value,
+    pub author: Uuid,
+    pub description: String,
+    pub created_at: SystemTime,
+    pub deployed: bool,
+    pub deployed_at: Option<SystemTime>,
+    pub hash: String,
+}
+
+/// Simulation result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulationResult {
+    pub id: Uuid,
+    pub simulation_id: String,
+    pub mode: SimulationMode,
+    pub actions: Vec<SimulatedAction>,
+    pub started_at: SystemTime,
+    pub completed_at: Option<SystemTime>,
+    pub status: SimulationStatus,
+    pub estimated_impact: ImpactEstimate,
+}
+
+/// Simulated action
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimulatedAction {
+    pub action_type: String,
+    pub target: String,
+    pub would_execute: bool,
+    pub reason: Option<String>,
+    pub estimated_effect: String,
+}
+
+/// Simulation status
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SimulationStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Impact estimate
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpactEstimate {
+    pub affected_flows: u64,
+    pub affected_hosts: u64,
+    pub estimated_downtime: Duration,
+    pub risk_level: RiskLevel,
+}
+
+/// Risk level
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RiskLevel {
+    None,
+    Low,
+    Medium,
+    High,
+    Critical,
+}

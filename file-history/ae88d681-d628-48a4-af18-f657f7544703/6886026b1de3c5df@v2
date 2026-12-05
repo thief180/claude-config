@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""
+Auto-Apply Pipeline - Phase 5: Fully Autonomous Job Application.
+
+Orchestrates: BrowserManager → AutoLogin → JobApplier
+End-to-end autonomous application with evidence capture.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import random
+import signal
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+# Add scripts directory to path for imports
+sys.path.insert(0, str(Path(__file__).parent))
+
+from browser_manager import BrowserManager, BrowserConfig  # type: ignore[import-not-found]
+from auto_login import ensure_logged_in, LoginConfig  # type: ignore[import-not-found]
+from job_applier import (  # type: ignore[import-not-found]
+    apply_to_job,
+    load_job_queue,
+    count_applied_today,
+    load_daily_limits,
+    is_job_already_applied,
+    log_application,
+    human_delay,
+)
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
+logger = logging.getLogger("auto_apply_pipeline")
+
+# Global state for graceful shutdown
+shutdown_requested: bool = False
+
+
+def signal_handler(signum: int, frame: Any) -> None:
+    """Handle shutdown signals gracefully."""
+    global shutdown_requested
+    logger.info(f"Received signal {signum}, initiating graceful shutdown...")
+    shutdown_requested = True
+
+
+async def run_pipeline(
+    queue_type: str = "pending",
+    max_apps: int = 10,
+    dry_run: bool = False,
+    headless: bool = False,
+) -> dict[str, Any]:
+    """Run the full application pipeline."""
+    global shutdown_requested
+
+    # Setup signal handlers
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+
+    # Load limits
+    limits = load_daily_limits()
+    max_daily = limits.get("max_applies_per_day", 10)
+    min_interval = limits.get("min_apply_interval_sec", 60)
+
+    # Check daily limit
+    applied_today = count_applied_today()
+    remaining_today = max_daily - applied_today
+    if remaining_today <= 0:
+        logger.error(f"Daily application limit reached ({max_daily}/day). Try again tomorrow.")
+        return {"success": False, "error": "Daily limit reached", "applied": 0}
+
+    # Determine actual max
+    actual_max = min(max_apps, remaining_today)
+    logger.info(f"Daily limit: {applied_today}/{max_daily} used. Will apply to max {actual_max} jobs.")
+
+    # Load job queue
+    jobs = load_job_queue(queue_type)
+    if not jobs:
+        logger.warning(f"No jobs in {queue_type} queue")
+        return {"success": True, "error": None, "applied": 0, "jobs_processed": 0}
+
+    logger.info(f"Loaded {len(jobs)} jobs from {queue_type} queue")
+
+    # Filter already applied
+    pending_jobs = [j for j in jobs if not is_job_already_applied(j.job_id)]
+    logger.info(f"{len(pending_jobs)} jobs not yet applied today")
+
+    if not pending_jobs:
+        logger.info("All jobs already applied today")
+        return {"success": True, "error": None, "applied": 0, "jobs_processed": len(jobs)}
+
+    # Initialize browser
+    config = BrowserConfig(headless=headless)
+    manager = BrowserManager(config)
+
+    results: dict[str, Any] = {
+        "success": True,
+        "error": None,
+        "applied": 0,
+        "failed": 0,
+        "skipped": 0,
+        "jobs_processed": 0,
+        "details": [],
+    }
+
+    try:
+        async with manager:
+            # Ensure logged in
+            page = await manager.new_page()
+            logged_in = await ensure_logged_in(page)
+            await page.close()
+
+            if not logged_in:
+                results["success"] = False
+                results["error"] = "Failed to establish LinkedIn session"
+                return results
+
+            # Save cookies after successful login
+            await manager.save_cookies(manager._context)
+
+            # Process jobs
+            for i, job in enumerate(pending_jobs[:actual_max]):
+                if shutdown_requested:
+                    logger.info("Shutdown requested, stopping...")
+                    break
+
+                logger.info(f"Processing job {i+1}/{min(actual_max, len(pending_jobs))}: {job.job_id} - {job.title}")
+
+                if dry_run:
+                    logger.info(f"[DRY RUN] Would apply to {job.job_id} - {job.title} at {job.company}")
+                    results["details"].append({
+                        "job_id": job.job_id,
+                        "title": job.title,
+                        "company": job.company,
+                        "status": "dry_run",
+                    })
+                    continue
+
+                # Apply to job
+                result = await apply_to_job(manager, job)
+                log_application(result)
+
+                results["jobs_processed"] += 1
+                results["details"].append(result.model_dump())
+
+                if result.status == "submitted":
+                    results["applied"] += 1
+                    logger.info(f"✓ Applied successfully: {job.title} at {job.company}")
+                else:
+                    results["failed"] += 1
+                    logger.warning(f"✗ Failed: {job.title} at {job.company} - {result.error}")
+
+                # Rate limiting between applications
+                if i < min(actual_max, len(pending_jobs)) - 1 and not shutdown_requested:
+                    delay = min_interval + random.uniform(10, 30)
+                    logger.info(f"Waiting {delay:.0f}s before next application...")
+                    await asyncio.sleep(delay)
+
+    except Exception as e:
+        logger.error(f"Pipeline error: {e}")
+        results["success"] = False
+        results["error"] = str(e)
+    finally:
+        # Save final cookies
+        try:
+            await manager.save_cookies(manager._context)
+        except Exception:
+            pass
+
+    return results
+
+
+def print_summary(results: dict[str, Any]) -> None:
+    """Print pipeline execution summary."""
+    print("\n" + "=" * 60)
+    print("AUTO-APPLY PIPELINE SUMMARY")
+    print("=" * 60)
+    print(f"Status: {'SUCCESS' if results['success'] else 'FAILED'}")
+    if results.get("error"):
+        print(f"Error: {results['error']}")
+    print(f"Jobs Processed: {results['jobs_processed']}")
+    print(f"Applied: {results['applied']}")
+    print(f"Failed: {results['failed']}")
+    print(f"Skipped: {results['skipped']}")
+    print("=" * 60)
+
+    if results.get("details"):
+        print("\nDetails:")
+        for detail in results["details"]:
+            status_icon = "✓" if detail.get("status") == "submitted" else "✗" if detail.get("status") in ("failed", "error") else "○"
+            print(f"  {status_icon} {detail.get('job_id', 'N/A')} - {detail.get('title', 'N/A')} at {detail.get('company', 'N/A')}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="LinkedIn Auto-Apply Pipeline - Phase 5",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python scripts/auto_apply_pipeline.py                    # Apply to pending review jobs (max 10/day)
+  python scripts/auto_apply_pipeline.py --queue auto       # Apply to auto-apply queue (score >= 70%)
+  python scripts/auto_apply_pipeline.py --max-apps 5       # Limit to 5 applications
+  python scripts/auto_apply_pipeline.py --dry-run          # Simulate without submitting
+  python scripts/auto_apply_pipeline.py --headless         # Run in headless mode
+
+Prerequisites:
+  1. Store credentials: python -c "import keyring; keyring.set_password('linkedin-auto-applier', 'linkedin_email', 'your@email.com'); keyring.set_password('linkedin-auto-applier', 'linkedin_password', 'your_password')"
+  2. Ensure tailored CVs/CLs exist in tailored/ directory
+  3. Job queues populated via Phase 3 matching
+        """
+    )
+    parser.add_argument(
+        "--queue",
+        choices=["pending", "auto"],
+        default="pending",
+        help="Job queue to process (default: pending)",
+    )
+    parser.add_argument(
+        "--max-apps",
+        type=int,
+        default=10,
+        help="Maximum applications to submit (default: 10, respects daily limit)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simulate without actually submitting applications",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run browser in headless mode",
+    )
+    parser.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        help="Verbose logging",
+    )
+
+    args = parser.parse_args()
+
+    if args.verbose:
+        logging.getLogger().setLevel(logging.DEBUG)
+
+    logger.info("=" * 60)
+    logger.info("Starting LinkedIn Auto-Apply Pipeline")
+    logger.info(f"Queue: {args.queue}, Max apps: {args.max_apps}, Dry run: {args.dry_run}, Headless: {args.headless}")
+    logger.info("=" * 60)
+
+    # Run pipeline
+    results = asyncio.run(run_pipeline(
+        queue_type=args.queue,
+        max_apps=args.max_apps,
+        dry_run=args.dry_run,
+        headless=args.headless,
+    ))
+
+    print_summary(results)
+
+    # Exit code
+    sys.exit(0 if results["success"] else 1)
+
+
+if __name__ == "__main__":
+    main()

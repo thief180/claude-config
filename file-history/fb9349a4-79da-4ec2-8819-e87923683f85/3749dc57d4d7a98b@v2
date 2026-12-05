@@ -1,0 +1,651 @@
+{
+  "project": "katana",
+  "description": "Red team toolkit for validating and evading NETSWORD network protection suite — capture evasion, detection bypass, agent subversion, control plane abuse, and full kill-chain scenarios for authorized lab testing",
+  "pipeline": [
+    "strategy-attack-surface",
+    "strategy-threat-model-red",
+    "strategy-scope-rules",
+    "validation-capture-evasion",
+    "validation-detection-bypass",
+    "validation-agent-compromise",
+    "validation-control-plane-abuse",
+    "build-core-capture-evasion",
+    "build-core-detection-evasion",
+    "build-core-agent-implant",
+    "build-core-c2-framework",
+    "build-core-control-plane-abuse",
+    "build-core-threat-feed-poison",
+    "build-core-wifi-attacks",
+    "build-scenarios-full-chain",
+    "build-scenarios-data-exfil",
+    "build-scenarios-lateral-movement",
+    "build-scenarios-persistence",
+    "validation-integration-lab",
+    "validation-regression-ci",
+    "validation-chaos-resilience",
+    "launch-docs-attack-surface",
+    "launch-docs-evasion-techniques",
+    "launch-docs-opsec-guide",
+    "launch-docs-findings-template"
+  ],
+  "stepSkills": {
+    "strategy-attack-surface": "c-level:project-planning",
+    "strategy-threat-model-red": "c-level:project-specification",
+    "strategy-scope-rules": "c-level:project-planning",
+    "validation-capture-evasion": "c-level:deep-research",
+    "validation-detection-bypass": "c-level:deep-research",
+    "validation-agent-compromise": "c-level:market-research",
+    "validation-control-plane-abuse": "c-level:competitive-intel",
+    "build-core-capture-evasion": "c-level:project-execution",
+    "build-core-detection-evasion": "c-level:project-execution",
+    "build-core-agent-implant": "c-level:project-execution",
+    "build-core-c2-framework": "c-level:project-execution",
+    "build-core-control-plane-abuse": "c-level:project-execution",
+    "build-core-threat-feed-poison": "c-level:project-execution",
+    "build-core-wifi-attacks": "c-level:project-execution",
+    "build-scenarios-full-chain": "c-level:dispatching-parallel-agents",
+    "build-scenarios-data-exfil": "c-level:dispatching-parallel-agents",
+    "build-scenarios-lateral-movement": "c-level:dispatching-parallel-agents",
+    "build-scenarios-persistence": "c-level:dispatching-parallel-agents",
+    "validation-integration-lab": "c-level:project-execution",
+    "validation-regression-ci": "c-level:project-execution",
+    "validation-chaos-resilience": "c-level:project-execution",
+    "launch-docs-attack-surface": "c-level:copywriter",
+    "launch-docs-evasion-techniques": "c-level:copywriter",
+    "launch-docs-opsec-guide": "c-level:copywriter",
+    "launch-docs-findings-template": "c-level:copywriter"
+  },
+  "models": {
+    "primary": {
+      "name": "fable",
+      "alias": "MODEL",
+      "description": "Modelo principal para tareas complejas: arquitectura de evasión, técnicas avanzadas, decisiones críticas, código core",
+      "effort": "high"
+    },
+    "subagents": {
+      "light": {
+        "name": "haiku",
+        "description": "Tareas ligeras y repetitivas: linting, formateo, extracción simple, validaciones rápidas, resúmenes",
+        "effort": "low"
+      },
+      "medium": {
+        "name": "sonnet",
+        "description": "Tareas medias: investigación web, análisis de logs, generación de tests, documentación, refactoring localizado",
+        "effort": "medium"
+      },
+      "heavy": {
+        "name": "opus",
+        "description": "Tareas complejas pero delegables: debugging profundo, análisis de seguridad, optimización de performance, review de arquitectura",
+        "effort": "medium"
+      }
+    },
+    "routing": {
+      "c-level:project-planning": "primary",
+      "c-level:project-specification": "primary",
+      "c-level:project-execution": {
+        "default": "subagents.medium",
+        "core-capture-evasion": "primary",
+        "core-detection-evasion": "primary",
+        "core-agent-implant": "primary",
+        "core-c2-framework": "primary",
+        "core-control-plane-abuse": "primary",
+        "core-threat-feed-poison": "subagents.heavy",
+        "core-wifi-attacks": "subagents.heavy",
+        "scenarios-full-chain": "subagents.heavy",
+        "scenarios-data-exfil": "subagents.heavy",
+        "scenarios-lateral-movement": "subagents.heavy",
+        "scenarios-persistence": "subagents.heavy"
+      },
+      "validation-integration-lab": "subagents.heavy",
+      "validation-regression-ci": "subagents.medium",
+      "validation-chaos-resilience": "subagents.heavy",
+      "c-level:deep-research": "subagents.heavy",
+      "c-level:market-research": "subagents.medium",
+      "c-level:competitive-intel": "subagents.medium",
+      "c-level:dispatching-parallel-agents": "subagents.medium",
+      "c-level:copywriter": "subagents.light"
+    },
+    "fallback": {
+      "on_rate_limit": "downgrade_and_wait",
+      "downgrade_path": ["primary", "subagents.heavy", "subagents.medium", "subagents.light"],
+      "max_retries_per_model": 2,
+      "backoff_ms": 5000,
+      "rate_limit_429_wait_hours": 2
+    },
+    "concurrency": {
+      "primary_max": 1,
+      "subagents_light_max": 1,
+      "subagents_medium_max": 1,
+      "subagents_heavy_max": 1,
+      "sequential_execution": true,
+      "no_parallel_subagents": true,
+      "no_repetitive_commands": true
+    },
+    "effort_policy": {
+      "high_rate_limit_tasks": "low",
+      "default": "medium"
+    }
+  },
+  "execution": {
+    "pre_start": "/graphify && /ponytail",
+    "sequential": true,
+    "rate_limit_handling": {
+      "on_429": "wait_2_hours_then_retry",
+      "max_wait_retries": 3
+    },
+    "token_optimization": {
+      "enabled": true,
+      "rtk": {
+        "enabled": true,
+        "mode": "aggressive",
+        "cache_strategy": "lru",
+        "max_cache_size_mb": 100,
+        "deduplicate_context": true,
+        "compress_history": true,
+        "strip_redundant_whitespace": true,
+        "use_references_over_inlining": true
+      },
+      "ponytail": {
+        "level": "full",
+        "auto_apply": true,
+        "strip_ai_tells": true,
+        "concise_outputs": true,
+        "minimize_explanations": true,
+        "single_pass_edits": true
+      }
+    }
+  },
+  "work_items": [
+    {
+      "id": "strategy-attack-surface",
+      "title": "Mapeo completo de superficie de ataque NETSWORD: componentes, protocolos, trust boundaries",
+      "status": "pending",
+      "step": 0,
+      "acceptance": [
+        "Inventario de todos los componentes NETSWORD: capture, detection, response, control-plane, agents, wifi, local-hardening, threat-feed",
+        "Interfaces de red expuestas: SPAN/tap ingestion, gRPC/mTLS control plane, REST API, WebSocket, TAXII/STIX",
+        "Protocolos y formatos: eBPF maps, XDP ring buffers, Sigma YAML, DSL bytecode, WASM modules, STIX/TAXII 2.1, MISP",
+        "Trust boundaries: sensor↔controller, controller↔agent, agent↔kernel, threat-feed↔detection",
+        "Supuestos de confianza a validar: integridad binaria agente, validación cert mTLS, aislamiento WASM, redaction PII",
+        "Puntos ciegos conocidos: tráfico cifrado (TLS 1.3/DoH/DoT/QUIC), roaming WiFi, redes no administradas, supply chain"
+      ],
+      "deliverables": [
+        "ATTACK_SURFACE.md",
+        "ADR/001-netsword-attack-surface.md"
+      ]
+    },
+    {
+      "id": "strategy-threat-model-red",
+      "title": "Threat modeling desde perspectiva atacante (MITRE ATT&CK, kill chain, evasión)",
+      "status": "pending",
+      "step": 1,
+      "dependsOn": ["strategy-attack-surface"],
+      "acceptance": [
+        "Mapa MITRE ATT&CK → técnicas de evasión por componente NETSWORD (T1027, T1036, T1055, T1070, T1497, T1557, T1562)",
+        "Kill chain completo: recon → weaponization → delivery → exploitation → installation → C2 → actions on objectives",
+        "Adversarios objetivo: script kiddie (automatizado), criminal organizado (evasión conocida), APT (0-day, living-off-land), insider (credenciales válidas)",
+        "Objetivos por fase: evasión captura → bypass detección → compromiso agente → abuso control plane → persistencia → exfiltración",
+        "Criterios de éxito: indetectable por >90% reglas, <5% overhead rendimiento, persiste reinicio agente/controlador",
+        "Límites éticos/legales: solo lab autorizado, scope definido, kill switch obligatorio, logging completo"
+      ],
+      "deliverables": [
+        "THREAT_MODEL_RED.md",
+        "ADR/002-red-team-threat-model.md"
+      ]
+    },
+    {
+      "id": "strategy-scope-rules",
+      "title": "Reglas de engagement, scope, safety guards y guardrails técnicos",
+      "status": "pending",
+      "step": 2,
+      "dependsOn": ["strategy-threat-model-red"],
+      "acceptance": [
+        "Scope CIDRs permitidos, VLANs, interfaces, hosts — hardcoded en config, validado en runtime",
+        "Rate limiting: max pps/bps por técnica, burst control, token bucket global",
+        "Kill switch: atomic bool, signal handler (SIGUSR1), watchdog heartbeat, auto-stop en anomalía",
+        "Human-in-the-loop: confirmación interactiva para acciones disruptivas (block, kill, quarantine)",
+        "Logging: structured JSON, todos los paquetes craftados, decisiones, errores, timestamps",
+        "Rollback: cada módulo expone undo/cleanup, estado previo guardado, restore automático en fallo"
+      ],
+      "deliverables": [
+        "SCOPE_RULES.md",
+        "crates/core/src/safety.rs"
+      ]
+    },
+    {
+      "id": "validation-capture-evasion",
+      "title": "Investigación técnicas evasión captura: fragmentación, TTL, cifrado, tunneling, saturación eBPF",
+      "status": "pending",
+      "step": 3,
+      "dependsOn": ["strategy-scope-rules"],
+      "acceptance": [
+        "Fragmentación TCP/IP: overlap attacks (favored-old vs favored-new), fragment reassembly differences",
+        "TTL manipulation: evadir colocación sensor, TTL exhaustion, asymmetric routing",
+        "Tráfico cifrado: TLS 1.3 (encrypted ClientHello), DoH/DoT, QUIC, ESNI/ECH",
+        "Protocol tunneling: DNS (TXT, NULL, CNAME), ICMP, HTTP/2 frames, WebSocket",
+        "Saturación eBPF: ring buffer fill, map exhaustion, perf event overflow, CPU starvation",
+        "XDP/TC bypass: redirect loops, clsact qdisc manipulation, tail call abuse"
+      ],
+      "deliverables": [
+        "RESEARCH_CAPTURE_EVASION.md"
+      ]
+    },
+    {
+      "id": "validation-detection-bypass",
+      "title": "Investigación bypass detección: Sigma/YARA/DSL/WASM, baseliner, FP tuner, LOLBins",
+      "status": "pending",
+      "step": 4,
+      "dependsOn": ["validation-capture-evasion"],
+      "acceptance": [
+        "Sigma evasion: field mutation, case variation, encoding, whitespace, condition reordering",
+        "YARA evasion: string obfuscation, entropy manipulation, import table masking",
+        "DSL bytecode: predicate inversion, short-circuit abuse, side-effect ordering",
+        "WASM sandbox: resource limit exhaustion, host function abuse, memory corruption",
+        "Baseliner poisoning: slow drift, seasonality injection, cold-start manipulation",
+        "FP tuner gaming: feedback loop poisoning, label manipulation, ML advisory bypass",
+        "LOLBins y living-off-land: signed binaries, WMI, PowerShell, certutil, msbuild, rundll32"
+      ],
+      "deliverables": [
+        "RESEARCH_DETECTION_BYPASS.md"
+      ]
+    },
+    {
+      "id": "validation-agent-compromise",
+      "title": "Investigación compromiso agente: heartbeat spoofing, command injection, cert theft, plugin hijack",
+      "status": "pending",
+      "step": 5,
+      "dependsOn": ["validation-detection-bypass"],
+      "acceptance": [
+        "Heartbeat spoofing: agent health falsificado, status healthy falso, métricas fabricadas",
+        "Command injection: config update malicioso, playbook injection, WASM module replacement",
+        "Certificate theft: mTLS client cert exfiltration, SPIFFE SVID extraction, CA compromise",
+        "Plugin hijacking: WASM module swap, signature bypass (cosign), supply chain injection",
+        "Fleet enrollment impersonation: agent registration forgery, duplicate IDs, ghost agents",
+        "Anti-tampering bypass: PPL/ELAM evasion, self-health spoofing, update mechanism abuse"
+      ],
+      "deliverables": [
+        "RESEARCH_AGENT_COMPROMISE.md"
+      ]
+    },
+    {
+      "id": "validation-control-plane-abuse",
+      "title": "Investigación abuso control plane: gRPC smuggling, mTLS bypass, config drift, telemetry poisoning",
+      "status": "pending",
+      "step": 6,
+      "dependsOn": ["validation-agent-compromise"],
+      "acceptance": [
+        "gRPC/HTTP/2: request smuggling, header confusion, trailers, trailers-only, priority abuse",
+        "mTLS validation: cert verification bypass, trust domain confusion, SPIFFE ID spoofing",
+        "Config drift injection: malicious config deploy, version rollback, drift detection evasion",
+        "Playbook supply chain: malicious playbook upload, STIX embedding, approval gate bypass",
+        "Telemetry poisoning: false metrics injection, alert fatigue generation, baseline corruption",
+        "RBAC/ABAC: privilege escalation, condition bypass, policy engine confusion"
+      ],
+      "deliverables": [
+        "RESEARCH_CONTROL_PLANE_ABUSE.md"
+      ]
+    },
+    {
+      "id": "build-core-capture-evasion",
+      "title": "Core capture evasion: packet crafting, fragmentación, tunneling, saturación",
+      "status": "pending",
+      "step": 7,
+      "dependsOn": ["validation-control-plane-abuse"],
+      "acceptance": [
+        "Crate: crates/capture-evasion con pnet, bytes, tokio",
+        "TCPFragmenter: overlap strategies (favored-old, favored-new, cherry-pick), segment crafting",
+        "IPFragmenter: reassembly ambiguity, offset manipulation, MF flag abuse",
+        "TTLManipulator: asymmetric routing, sensor placement evasion, TTL exhaustion",
+        "TunnelEncoder: DNS (TXT/NULL/CNAME), ICMP, HTTP/2, WebSocket, QUIC",
+        "EBPFStarver: ring buffer fill, map exhaustion, perf overflow, CPU affinity targeting",
+        "Tests: PCAP generation, replay contra netsword-capture, verificación bypass"
+      ],
+      "deliverables": [
+        "crates/capture-evasion"
+      ]
+    },
+    {
+      "id": "build-core-detection-evasion",
+      "title": "Core detection evasion: rule parser, obfuscación, LOLBins, baseliner poisoning",
+      "status": "pending",
+      "step": 8,
+      "dependsOn": ["build-core-capture-evasion"],
+      "acceptance": [
+        "Crate: crates/detection-evasion",
+        "SigmaParser: YAML parsing, AST manipulation, rule-specific obfuscation engine",
+        "YARAEncoder: string encoding, entropy preservation, import masking",
+        "DSLObfuscator: bytecode mutation, predicate inversion, dead code injection",
+        "WASMFuzzer: resource exhaustion, host function fuzzing, memory limit testing",
+        "BaselinerPoisoner: slow drift injection, seasonality spoofing, cold-start manipulation",
+        "LOLBinLauncher: catálogo firmados, command generation, argument obfuscation",
+        "Tests: contra netsword-detection rules, métricas bypass rate"
+      ],
+      "deliverables": [
+        "crates/detection-evasion"
+      ]
+    },
+    {
+      "id": "build-core-agent-implant",
+      "title": "Core agent implant: heartbeat spoof, command injection, cert theft, plugin hijack",
+      "status": "pending",
+      "step": 9,
+      "dependsOn": ["build-core-detection-evasion"],
+      "acceptance": [
+        "Crate: crates/agent-implant",
+        "HeartbeatSpoofer: agent health fabrication, metric falsification, status manipulation",
+        "CommandInjector: config update crafting, playbook injection, WASM module swap",
+        "CertThief: mTLS client cert extraction, SPIFFE SVID theft, CA key targeting",
+        "PluginHijacker: WASM replacement, signature bypass, supply chain injection",
+        "GhostAgent: enrollment forgery, duplicate ID, fleet registration abuse",
+        "AntiTamperBypass: PPL evasion, self-health spoofing, update mechanism abuse",
+        "Tests: contra netsword-agents en lab, persistencia verificada"
+      ],
+      "deliverables": [
+        "crates/agent-implant"
+      ]
+    },
+    {
+      "id": "build-core-c2-framework",
+      "title": "Core C2 framework: servidor, implante, canales encubiertos, OPSEC",
+      "status": "pending",
+      "step": 10,
+      "dependsOn": ["build-core-agent-implant"],
+      "acceptance": [
+        "Crate: crates/c2-framework",
+        "C2Server: REST/gRPC, WebSocket, DNS, HTTP/2, QUIC listeners",
+        "Implant: Rust, WASM, shellcode — staged, reflective, fileless",
+        "CovertChannels: DNS (TXT/NULL/CNAME), HTTPS (domain fronting), ICMP, WebSocket",
+        "OPSEC: traffic morphing, jitter, domain rotation, cert rotation, kill date",
+        "Tasking: command queue, result exfil, module load/unload, screenshot/keylog",
+        "Crypto: Noise protocol, TLS 1.3, domain-separated keys, forward secrecy",
+        "Tests: detección AV/EDR, throughput, latency, resilience"
+      ],
+      "deliverables": [
+        "crates/c2-framework"
+      ]
+    },
+    {
+      "id": "build-core-control-plane-abuse",
+      "title": "Core control plane abuse: gRPC fuzzing, mTLS bypass, config injection, telemetry poisoning",
+      "status": "pending",
+      "step": 11,
+      "dependsOn": ["build-core-c2-framework"],
+      "acceptance": [
+        "Crate: crates/control-plane-abuse",
+        "GRPCFuzzer: request smuggling, header confusion, trailer abuse, priority inversion",
+        "MTLSBypass: cert validation gaps, trust domain confusion, SPIFFE ID spoofing",
+        "ConfigInjector: malicious config craft, drift injection, rollback abuse",
+        "PlaybookAbuse: STIX malicious embedding, approval gate bypass, supply chain",
+        "TelemetryPoisoner: false metrics, alert fatigue, baseline corruption, histogram injection",
+        "RBACAbuser: condition bypass, privilege escalation, policy confusion",
+        "Tests: contra netsword-control-plane, findings documentados"
+      ],
+      "deliverables": [
+        "crates/control-plane-abuse"
+      ]
+    },
+    {
+      "id": "build-core-threat-feed-poison",
+      "title": "Core threat feed poison: STIX/TAXII injection, MISP abuse, anti-poisoning bypass",
+      "status": "pending",
+      "step": 12,
+      "dependsOn": ["build-core-control-plane-abuse"],
+      "acceptance": [
+        "Crate: crates/threat-feed-poison",
+        "STIXInjector: malicious IOCs, false attribution, campaign fabrication, relationship poisoning",
+        "TAXIIAbuser: collection pollution, manifest manipulation, pagination abuse",
+        "MISPAbuse: event injection, correlation exploitation, galaxy abuse, sharing group poisoning",
+        "AntiPoisoningBypass: source reputation gaming, confidence manipulation, expiry evasion, revocation bypass",
+        "ProvenanceForgery: timestamp manipulation, source spoofing, confidence inflation",
+        "Tests: contra netsword-threat-feed pipeline, métricas ingestion"
+      ],
+      "deliverables": [
+        "crates/threat-feed-poison"
+      ]
+    },
+    {
+      "id": "build-core-wifi-attacks",
+      "title": "Core WiFi attacks: deauth, evil twin, KRACK, PMKID, fingerprinting evasion",
+      "status": "pending",
+      "step": 13,
+      "dependsOn": ["build-core-threat-feed-poison"],
+      "acceptance": [
+        "Crate: crates/wifi-attacks",
+        "DeauthFlooder: broadcast/unicast, reason codes, rate control, regulatory compliance",
+        "EvilTwin: BSSID/SSID cloning, signal optimization, captive portal, client steering",
+        "KRACKExploit: replay counter reset, nonce reuse, key reinstallation, downgrade",
+        "PMKIDCapture: roaming exploitation, hash extraction, offline cracking integration",
+        "FingerprintEvasion: MAC randomization, probe request crafting, IE manipulation, entropy control",
+        "SAEDowngrade: dragonfly side-channels, group downgrade, reflection attacks",
+        "Tests: contra netsword-wifi module, hardware-in-loop"
+      ],
+      "deliverables": [
+        "crates/wifi-attacks"
+      ]
+    },
+    {
+      "id": "build-scenarios-full-chain",
+      "title": "Escenarios full kill chain: recon → weaponization → delivery → exploitation → C2 → objectives",
+      "status": "pending",
+      "step": 14,
+      "dependsOn": ["build-core-wifi-attacks"],
+      "acceptance": [
+        "Crate: crates/scenarios/full-chain",
+        "Scenario 1: External → WiFi evil twin → credential harvest → agent enrollment → C2",
+        "Scenario 2: Phishing → LOLBin execution → detection bypass → lateral → persistence",
+        "Scenario 3: Supply chain → WASM plugin → control plane → config drift → fleet compromise",
+        "Scenario 4: Insider → cert theft → mTLS bypass → telemetry poisoning → data exfil",
+        "Cada escenario: automatizado, parametrizado, logging completo, kill switch integrado",
+        "Métricas: time-to-detect, time-to-respond, blast radius, persistence survival"
+      ],
+      "deliverables": [
+        "crates/scenarios/full-chain"
+      ]
+    },
+    {
+      "id": "build-scenarios-data-exfil",
+      "title": "Escenarios exfiltración: DNS, HTTPS, ICMP, covert channels, anti-forensics",
+      "status": "pending",
+      "step": 15,
+      "dependsOn": ["build-scenarios-full-chain"],
+      "acceptance": [
+        "Crate: crates/scenarios/data-exfil",
+        "DNSExfil: TXT/NULL/CNAME, chunking, compression, encryption, domain rotation",
+        "HTTPSExfil: domain fronting, CDN abuse, cert pinning bypass, traffic morphing",
+        "ICMPExfil: echo request/reply, timestamp, sequence, payload encoding",
+        "CovertChannels: HTTP/2 frames, WebSocket, QUIC streams, TLS records",
+        "AntiForensics: timestomp, log wiping, artifact removal, memory-only execution",
+        "Tests: contra netsword-detection + threat-feed, verificación stealth"
+      ],
+      "deliverables": [
+        "crates/scenarios/data-exfil"
+      ]
+    },
+    {
+      "id": "build-scenarios-lateral-movement",
+      "title": "Escenarios movimiento lateral: PtH, DCOM, WMI, SMB, Kerberos, container escape",
+      "status": "pending",
+      "step": 16,
+      "dependsOn": ["build-scenarios-data-exfil"],
+      "acceptance": [
+        "Crate: crates/scenarios/lateral-movement",
+        "PassTheHash: NTLM relay, hash reuse, credential dumping (lsass, SAM, DIT)",
+        "DCOMWMI: remote activation, lateral tool transfer, command execution, output retrieval",
+        "SMBAdmin: IPC$/ADMIN$/C$ access, PsExec, WMIExec, SMBExec, atexec",
+        "Kerberos: delegation abuse (unconstrained/constrained), ticket extraction (TGT/TGS), silver/golden ticket",
+        "ContainerEscape: cgroup escape, kernel exploit, runtime socket, privileged pod",
+        "AgentPivot: compromised agent → fleet → control plane → other agents",
+        "Tests: contra netsword-local-hardening + agents, lateral detection rate"
+      ],
+      "deliverables": [
+        "crates/scenarios/lateral-movement"
+      ]
+    },
+    {
+      "id": "build-scenarios-persistence",
+      "title": "Escenarios persistencia: agent survive, firmware, bootkit, scheduled, cloud",
+      "status": "pending",
+      "step": 17,
+      "dependsOn": ["build-scenarios-lateral-movement"],
+      "acceptance": [
+        "Crate: crates/scenarios/persistence",
+        "AgentSurvival: service registration, WMI event subscription, scheduled tasks, registry run keys",
+        "FirmwareBootkit: UEFI variable, bootloader, option ROM, SPI flash",
+        "CloudPersistence: IAM keys, container images, serverless functions, managed identities",
+        "SupplyChain: WASM plugin backdoor, config drift, threat feed poison, cert renewal",
+        "AntiRemediation: tamper detection evasion, self-healing, watchdog subversion",
+        "Tests: reinicio agente/controlador/host, verificación supervivencia"
+      ],
+      "deliverables": [
+        "crates/scenarios/persistence"
+      ]
+    },
+    {
+      "id": "validation-integration-lab",
+      "title": "Validación integración lab: NETSWORD sensor + katana red team + victim network",
+      "status": "pending",
+      "step": 18,
+      "dependsOn": ["build-scenarios-persistence"],
+      "acceptance": [
+        "Docker Compose: netsword-sensor (capture/detection/response), katana-attacker, victim-network",
+        "SPAN port simulation: tc mirror, network namespace, veth pairs",
+        "PCAP capture: tcpdump en SPAN, attacker, victim — correlación temporal",
+        "Métricas automáticas: detection rate, bypass rate, false positive, latency, throughput",
+        "Reportes: HTML/JSON/STIX, hallazgos por técnica MITRE, evidencia PCAP, timeline"
+      ],
+      "deliverables": [
+        "docker/lab/docker-compose.yml",
+        "validation/lab"
+      ]
+    },
+    {
+      "id": "validation-regression-ci",
+      "title": "Validación regresión CI: corpus PCAP versionado, gate detection, benchmarks performance",
+      "status": "pending",
+      "step": 19,
+      "dependsOn": ["validation-integration-lab"],
+      "acceptance": [
+        "Corpus PCAP: normal + adversarial, taggeado por técnica MITRE, escenario, entorno",
+        "CI Gate: cada PR ejecuta katana scenarios contra NETSWORD, alertas vs baseline",
+        "Benchmarks: throughput, latencia p50/p95/p99, CPU, memoria, FP/FN",
+        "Fail criteria: regresión detection >5%, degradación perf >10%, nuevo FP introducido",
+        "Artefactos: flamegraphs, perf.data, PCAP diff, reporte comparativo"
+      ],
+      "deliverables": [
+        "validation/regression",
+        ".github/workflows/redteam-regression.yml"
+      ]
+    },
+    {
+      "id": "validation-chaos-resilience",
+      "title": "Validación chaos resilience: agent crash, controller down, partition, feed corruption",
+      "status": "pending",
+      "step": 20,
+      "dependsOn": ["validation-regression-ci"],
+      "acceptance": [
+        "Escenarios: agent crash/restart, controller HA failover, network partition, feed corruption",
+        "Verificación recuperación: integridad datos, continuidad alertas, sync config, RTO/RPO",
+        "Automatización: runs programados, grabación resultados, análisis tendencias",
+        "Métricas: MTTR, data loss, alert gaps, persistence survival, mejora continua",
+        "Integración: runbooks NETSWORD validados contra katana chaos"
+      ],
+      "deliverables": [
+        "validation/chaos"
+      ]
+    },
+    {
+      "id": "launch-docs-attack-surface",
+      "title": "Documentación: attack surface NETSWORD (sanitizada), trust boundaries, blind spots",
+      "status": "pending",
+      "step": 21,
+      "dependsOn": ["validation-chaos-resilience"],
+      "acceptance": [
+        "Attack surface map: componentes, interfaces, protocolos, trust boundaries",
+        "Blind spots documentados: TLS 1.3, DoH/DoT/QUIC, roaming, redes no administradas",
+        "Supuestos de confianza: integridad binaria, mTLS, WASM sandbox, redaction",
+        "Formato: Markdown + Mermaid diagrams, MkDocs Material, CI validation"
+      ],
+      "deliverables": [
+        "docs/attack_surface"
+      ]
+    },
+    {
+      "id": "launch-docs-evasion-techniques",
+      "title": "Documentación: técnicas evasión por componente, MITRE mapping, OPSEC guidance",
+      "status": "pending",
+      "step": 22,
+      "dependsOn": ["launch-docs-attack-surface"],
+      "acceptance": [
+        "Por componente: capture, detection, agent, control-plane, threat-feed, wifi, local-hardening",
+        "MITRE ATT&CK mapping: technique → evasión → detection gap → mitigation sugerida",
+        "OPSEC guidance: traffic morphing, jitter, domain rotation, cert hygiene, kill dates",
+        "Code examples: snippets seguros, safety guards, rollback patterns"
+      ],
+      "deliverables": [
+        "docs/evasion_techniques"
+      ]
+    },
+    {
+      "id": "launch-docs-opsec-guide",
+      "title": "Documentación: OPSEC guide para red teaming autorizado, safety, legal",
+      "status": "pending",
+      "step": 23,
+      "dependsOn": ["launch-docs-evasion-techniques"],
+      "acceptance": [
+        "Scope definition: CIDRs, VLANs, hosts, interfaces — hardcoded, runtime validated",
+        "Rate limiting: pps/bps, burst, token bucket, adaptive backoff",
+        "Kill switch: signal handler, watchdog, auto-stop, cleanup garantizado",
+        "Human-in-the-loop: confirmación disruptivas, audit trail, approval gates",
+        "Legal: rules of engagement, authorization letter, data handling, retention",
+        "Logging: structured, complete, tamper-evident, exportable"
+      ],
+      "deliverables": [
+        "docs/opsec_guide"
+      ]
+    },
+    {
+      "id": "launch-docs-findings-template",
+      "title": "Documentación: findings template, reporting, remediation tracking",
+      "status": "pending",
+      "step": 24,
+      "dependsOn": ["launch-docs-opsec-guide"],
+      "acceptance": [
+        "Template: finding ID, severity, MITRE technique, component, evasión, PoC, impacto, remediation",
+        "Reporting: executive summary, technical details, evidence (PCAP, logs), timeline",
+        "Tracking: finding → ticket → fix → verification → closure, SLA por severidad",
+        "Export: STIX 2.1, MITRE Navigator layer, CSV, PDF, HTML"
+      ],
+      "deliverables": [
+        "docs/findings_template"
+      ]
+    }
+  ],
+  "settings": {
+    "indefinite": false,
+    "maxRetries": 3,
+    "tokenBudgetPerCycle": 15000,
+    "contextBudgetPercent": 50,
+    "alertOnFailure": true,
+    "githubIssueOnFailure": false,
+    "nonInteractive": true,
+    "autoApprove": false,
+    "defaultAnswers": {
+      "confirm": "yes",
+      "choice": "first",
+      "input": "default",
+      "continue": "yes"
+    },
+    "skillFlags": {
+      "c-level:project-planning": "--non-interactive --minimal --sequential",
+      "c-level:project-specification": "--auto --concise --sequential",
+      "c-level:project-execution": "--yes --concise --sequential --effort low",
+      "c-level:copywriter": "--non-interactive --concise --sequential",
+      "c-level:deep-research": "--quick --sequential --effort low",
+      "c-level:market-research": "--quick --sequential --effort low",
+      "c-level:competitive-intel": "--quick --sequential --effort low",
+      "c-level:dispatching-parallel-agents": "--non-interactive --sequential",
+      "ponytail": "--full --auto --strip-ai-tells --concise --single-pass",
+      "rtk": "--aggressive --lru --dedupe --compress --strip-whitespace --refs-over-inline"
+    }
+  }
+}

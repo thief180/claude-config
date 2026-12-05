@@ -1,0 +1,44 @@
+﻿import pino, { Logger, LevelWithSilent } from 'pino';
+import { randomUUID } from 'crypto';
+
+const isProduction = process.env.NODE_ENV === 'production';
+const logLevel = (process.env.LOG_LEVEL as LevelWithSilent) || (isProduction ? 'info' : 'debug');
+
+const logFormat = {
+  level: logLevel,
+  formatters: { level: (label: string) => ({ level: label }) },
+  timestamp: pino.stdTimeFunctions.isoTime,
+  base: { service: 'api-gateway', version: process.env.npm_package_version || '1.0.0', environment: process.env.NODE_ENV || 'development' },
+  redact: { paths: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.body.password', 'req.body.passwordHash', 'req.body.creditCard', 'req.body.ssn', 'res.headers["set-cookie"]', '*.password', '*.secret', '*.token', '*.apiKey'], censor: '[REDACTED]' },
+  serializers: {
+    req: (req: any) => ({
+      id: req.id, method: req.method, url: req.url, query: req.query, params: req.params,
+      headers: { 'user-agent': req.headers['user-agent'], 'content-type': req.headers['content-type'], 'x-forwarded-for': req.headers['x-forwarded-for'] },
+      remoteAddress: req.ip, remotePort: req.socket?.remotePort
+    }),
+    res: (res: any) => ({ statusCode: res.statusCode, headers: { 'content-type': res.getHeader('content-type') } }),
+    err: pino.stdSerializers.err
+  },
+};
+
+export const logger: Logger = isProduction ? pino(logFormat) : pino({ ...logFormat, transport: { target: 'pino-pretty', options: { colorize: true, translateTime: 'HH:MM:ss Z', ignore: 'pid,hostname' } } });
+
+export function createContextLogger(context: Record<string, any>): Logger { return logger.child(context); }
+
+export function requestLogger() { return (req: any, res: any, next: any) => { const start = Date.now(); req.id = req.id || randomUUID(); req.log = logger.child({ reqId: req.id }); res.on('finish', () => { const duration = Date.now() - start; const logData = { req, res, responseTime: duration }; if (res.statusCode >= 500) logger.error(logData, 'Server error'); else if (res.statusCode >= 400) logger.warn(logData, 'Client error'); else logger.info(logData, 'Request completed'); }); next(); }; }
+
+export const log = {
+  business: (event: string, data: Record<string, any>) => { logger.info({ event, ...data, category: 'business' }, event); },
+  security: (event: string, data: Record<string, any>, level: 'warn' | 'error' = 'warn') => { logger[level]({ event, ...data, category: 'security' }, event); },
+  audit: (action: string, resource: string, data: Record<string, any>) => { logger.info({ action, resource, ...data, category: 'audit', timestamp: new Date().toISOString() }, `AUDIT: ${action} ${resource}`); },
+  performance: (operation: string, duration: number, metadata?: Record<string, any>) => { logger.info({ operation, duration, ...metadata, category: 'performance' }, `PERF: ${operation} took ${duration}ms`); },
+  db: (query: string, duration: number, metadata?: Record<string, any>) => { logger.debug({ query: query.substring(0, 500), duration, ...metadata, category: 'database' }, 'DB Query'); },
+  external: (service: string, endpoint: string, duration: number, status: number, metadata?: Record<string, any>) => { const level = status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info'; logger[level]({ service, endpoint, duration, status, ...metadata, category: 'external' }, `EXTERNAL: ${service} ${endpoint}`); },
+  queue: (queue: string, job: string, duration: number, status: 'completed' | 'failed', metadata?: Record<string, any>) => { logger.info({ queue, job, duration, status, ...metadata, category: 'queue' }, `QUEUE: ${queue}/${job} ${status}`); },
+  cache: (operation: 'get' | 'set' | 'del' | 'miss', key: string, duration: number, metadata?: Record<string, any>) => { logger.debug({ operation, key, duration, ...metadata, category: 'cache' }, `CACHE: ${operation} ${key}`); },
+};
+
+export function logError(error: Error, context: Record<string, any> = {}) { logger.error({ err: error, ...context, timestamp: new Date().toISOString() }, error.message); }
+
+logger.info({ nodeVersion: process.version, platform: process.platform, arch: process.arch, memory: process.memoryUsage(), env: process.env.NODE_ENV }, 'Application starting');
+export default logger;

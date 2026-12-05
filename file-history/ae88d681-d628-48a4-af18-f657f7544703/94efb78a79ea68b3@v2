@@ -1,0 +1,182 @@
+"""
+Core models for multi-site job application system.
+Shared data structures used across all sites.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Optional
+import json
+
+
+class JobSource(str, Enum):
+    """Job board source."""
+    LINKEDIN = "linkedin"
+    COMPUTRABAJO = "computrabajo"
+    LABORUM = "laborum"
+
+
+class ApplyMethod(str, Enum):
+    """Application method type."""
+    EASY_APPLY = "easy_apply"          # Native platform apply (LinkedIn Easy Apply)
+    EXTERNAL_REDIRECT = "external_redirect"  # Redirect to company ATS
+    EXTERNAL_FORM = "external_form"    # Direct form on company site
+    EMAIL = "email"                    # Apply via email
+    API = "api"                        # API-based application
+
+
+class JobStatus(str, Enum):
+    """Application status."""
+    NEW = "new"
+    PENDING_REVIEW = "pending_review"
+    AUTO_APPLY = "auto_apply"
+    APPLIED = "applied"
+    VIEWED = "viewed"
+    INTERVIEWING = "interviewing"
+    OFFER = "offer"
+    REJECTED = "rejected"
+    WITHDRAWN = "withdrawn"
+    ERROR = "error"
+
+
+@dataclass
+class Job:
+    """Universal job representation across all sites."""
+    # Required fields
+    job_id: str
+    source: JobSource
+    title: str
+    company: str
+    url: str
+
+    # Optional fields
+    location: str = ""
+    country: str = ""
+    description: str = ""
+    requirements: list[str] = field(default_factory=list)
+    salary_min: Optional[int] = None
+    salary_max: Optional[int] = None
+    salary_currency: str = ""
+    salary_period: str = ""  # monthly, yearly, hourly
+    contract_type: str = ""  # full-time, part-time, contract, internship
+    experience_level: str = ""  # junior, mid, senior, lead, executive
+    work_mode: str = ""  # remote, hybrid, onsite
+    posted_date: Optional[datetime] = None
+    expires_date: Optional[datetime] = None
+
+    # Site-specific raw data
+    raw_data: dict = field(default_factory=dict)
+
+    # Matching & application
+    match_score: float = 0.0
+    cv_version: str = "v1_technical"
+    status: JobStatus = JobStatus.NEW
+    applied_date: Optional[datetime] = None
+    application_id: str = ""
+
+    def to_dict(self) -> dict:
+        """Convert to dictionary for JSON serialization."""
+        data = {}
+        for key, value in self.__dict__.items():
+            if isinstance(value, Enum):
+                data[key] = value.value
+            elif isinstance(value, datetime):
+                data[key] = value.isoformat() if value else None
+            elif isinstance(value, (list, dict)):
+                data[key] = value
+            else:
+                data[key] = value
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict) -> 'Job':
+        """Create Job from dictionary."""
+        # Convert enums
+        if 'source' in data and isinstance(data['source'], str):
+            data['source'] = JobSource(data['source'])
+        if 'status' in data and isinstance(data['status'], str):
+            data['status'] = JobStatus(data['status'])
+        # Convert datetimes
+        for dt_field in ['posted_date', 'expires_date', 'applied_date']:
+            if dt_field in data and data[dt_field] and isinstance(data[dt_field], str):
+                data[dt_field] = datetime.fromisoformat(data[dt_field])
+        return cls(**data)
+
+    def to_jsonl(self) -> str:
+        """Convert to JSONL line."""
+        return json.dumps(self.to_dict(), ensure_ascii=False)
+
+
+@dataclass
+class Application:
+    """Application record with evidence."""
+    application_id: str
+    job_id: str
+    source: JobSource
+    company: str
+    title: str
+    status: JobStatus
+    match_score: float
+    cv_version: str
+    applied_date: datetime
+    apply_method: ApplyMethod
+    apply_url: str = ""
+    confirmation_text: str = ""
+    confirmation_url: str = ""
+    screenshots: list[str] = field(default_factory=list)
+    artifacts: list[str] = field(default_factory=list)  # PDFs, HTML dumps
+    notes: str = ""
+    error: str = ""
+
+    def to_dict(self) -> dict:
+        data = {}
+        for key, value in self.__dict__.items():
+            if isinstance(value, Enum):
+                data[key] = value.value
+            elif isinstance(value, datetime):
+                data[key] = value.isoformat()
+            else:
+                data[key] = value
+        return data
+
+    def to_jsonl(self) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False)
+
+
+@dataclass
+class SiteConfig:
+    """Configuration for a job site."""
+    name: str
+    base_url: str
+    country: str
+    selectors_file: str
+    rate_limits: dict
+    anti_bot: dict
+    auth: dict
+    apply_flow: dict
+    search: dict
+    job_detail: dict
+
+    @classmethod
+    def from_json(cls, path: str) -> 'SiteConfig':
+        import json
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return cls(**data)
+
+
+@dataclass
+class SearchCriteria:
+    """Job search criteria."""
+    keywords: list[str] = field(default_factory=list)
+    locations: list[str] = field(default_factory=list)
+    countries: list[str] = field(default_factory=list)
+    sources: list[JobSource] = field(default_factory=lambda: [JobSource.COMPUTRABAJO, JobSource.LABORUM])
+    experience_levels: list[str] = field(default_factory=list)
+    work_modes: list[str] = field(default_factory=list)
+    contract_types: list[str] = field(default_factory=list)
+    salary_min: Optional[int] = None
+    posted_within_days: int = 30
+    max_pages_per_source: int = 10
+    exclude_keywords: list[str] = field(default_factory=list)
+    exclude_companies: list[str] = field(default_factory=list)

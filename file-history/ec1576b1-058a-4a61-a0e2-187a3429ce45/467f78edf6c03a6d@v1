@@ -1,0 +1,247 @@
+"""
+Tests for Instagram/Facebook models
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+import pytest
+
+from instagram.models import (
+    AdSetOptimizationGoal,
+    Audience,
+    AudienceType,
+    CampaignObjective,
+    Comment,
+    CommentType,
+    FacebookAdSet,
+    FacebookCampaign,
+    Hashtag,
+    HashtagStatus,
+    Insight,
+    InsightMetric,
+    InsightPeriod,
+    Media,
+    MediaStatus,
+    MediaType,
+    TokenData,
+    User,
+)
+
+
+class TestMediaModel:
+    """Test Media model"""
+
+    def test_media_creation_minimal(self):
+        media = Media(id="123", media_type=MediaType.IMAGE)
+        assert media.id == "123"
+        assert media.media_type == MediaType.IMAGE
+        assert media.status == MediaStatus.DRAFT
+
+    def test_media_hashtag_normalization(self):
+        media = Media(
+            id="123",
+            media_type=MediaType.IMAGE,
+            hashtags=["#perfume", "#fragrance", "rose"],
+        )
+        assert media.hashtags == ["perfume", "fragrance", "rose"]
+
+    def test_media_hashtag_string_input(self):
+        media = Media(
+            id="123",
+            media_type=MediaType.IMAGE,
+            hashtags="#perfume #fragrance",
+        )
+        assert media.hashtags == ["perfume", "fragrance"]
+
+    def test_media_ftc_disclosure_auto_detect(self):
+        media = Media(
+            id="123",
+            media_type=MediaType.IMAGE,
+            caption="Check out this amazing fragrance! Shop now via link in bio",
+            campaign_id="summer_2024",
+        )
+        assert media.ftc_disclosure == "#ad"
+
+    def test_media_no_ftc_for_non_promotional(self):
+        media = Media(
+            id="123",
+            media_type=MediaType.IMAGE,
+            caption="Beautiful sunset today 🌅",
+            campaign_id="summer_2024",
+        )
+        assert media.ftc_disclosure is None
+
+    def test_media_json_serialization(self):
+        media = Media(
+            id="123",
+            media_type=MediaType.REELS,
+            caption="Test caption #perfume",
+            hashtags=["perfume", "fragrance"],
+        )
+        json_str = media.model_dump_json()
+        data = json.loads(json_str)
+        assert data["media_type"] == "REELS"
+        assert data["hashtags"] == ["perfume", "fragrance"]
+
+
+class TestInsightModel:
+    """Test Insight model"""
+
+    def test_insight_creation(self):
+        insight = Insight(
+            media_id="123",
+            metric=InsightMetric.IMPRESSIONS,
+            period=InsightPeriod.DAY,
+            value=1000,
+        )
+        assert insight.media_id == "123"
+        assert insight.metric == InsightMetric.IMPRESSIONS
+        assert insight.value == 1000
+
+    def test_insight_with_breakdown(self):
+        insight = Insight(
+            media_id="123",
+            metric=InsightMetric.REACH,
+            period=InsightPeriod.DAY,
+            value=500,
+            breakdown={"country": {"US": 300, "UK": 200}},
+        )
+        assert insight.breakdown["country"]["US"] == 300
+
+
+class TestCommentModel:
+    """Test Comment model"""
+
+    def test_comment_creation(self):
+        user = User(id="u1", username="testuser")
+        comment = Comment(
+            media_id="m1",
+            user=user,
+            text="Great fragrance!",
+        )
+        assert comment.media_id == "m1"
+        assert comment.user.username == "testuser"
+        assert comment.type == CommentType.COMMENT
+
+    def test_reply_comment(self):
+        user = User(id="u1", username="testuser")
+        reply = Comment(
+            media_id="m1",
+            parent_id="c1",
+            user=user,
+            text="Thanks!",
+            type=CommentType.REPLY,
+        )
+        assert reply.parent_id == "c1"
+        assert reply.type == CommentType.REPLY
+
+
+class TestUserModel:
+    """Test User model"""
+
+    def test_user_creation(self):
+        user = User(
+            id="123",
+            username="perfume_lover",
+            followers_count=1000,
+            is_verified=True,
+        )
+        assert user.username == "perfume_lover"
+        assert user.followers_count == 1000
+        assert user.is_verified is True
+
+
+class TestHashtagModel:
+    """Test Hashtag model"""
+
+    def test_hashtag_creation(self):
+        tag = Hashtag(name="perfume", media_count=50000)
+        assert tag.name == "perfume"
+        assert tag.media_count == 50000
+        assert tag.status == HashtagStatus.ACTIVE
+
+
+class TestTokenData:
+    """Test TokenData model"""
+
+    def test_token_expiry_check(self):
+        # Not expired
+        token = TokenData(access_token="abc", expires_in=3600)
+        assert token.is_expired is False
+
+        # Expired
+        import time
+        old_time = time.time() - 7200  # 2 hours ago
+        token = TokenData(access_token="abc", expires_in=3600)
+        token.created_at = datetime.fromtimestamp(old_time)
+        assert token.is_expired is True
+
+    def test_token_serialization(self):
+        token = TokenData(
+            access_token="abc",
+            refresh_token="def",
+            expires_in=3600,
+        )
+        data = token.to_dict()
+        assert data["access_token"] == "abc"
+        assert data["refresh_token"] == "def"
+
+        restored = TokenData.from_dict(data)
+        assert restored.access_token == "abc"
+        assert restored.refresh_token == "def"
+
+
+class TestFacebookModels:
+    """Test Facebook Marketing models"""
+
+    def test_campaign_creation(self):
+        campaign = FacebookCampaign(
+            account_id="act_123",
+            name="Summer Sale",
+            objective=CampaignObjective.CONVERSIONS,
+            daily_budget=100.0,
+        )
+        assert campaign.objective == CampaignObjective.CONVERSIONS
+        assert campaign.daily_budget == 100.0
+
+    def test_adset_creation(self):
+        adset = FacebookAdSet(
+            campaign_id="camp_123",
+            name="US Women 25-35",
+            optimization_goal=AdSetOptimizationGoal.CONVERSIONS,
+            daily_budget=50.0,
+            targeting={"geo_locations": {"countries": ["US"]}},
+        )
+        assert adset.optimization_goal == AdSetOptimizationGoal.CONVERSIONS
+        assert adset.targeting["geo_locations"]["countries"] == ["US"]
+
+    def test_audience_creation(self):
+        audience = Audience(
+            name="Website Visitors 30d",
+            type=AudienceType.CUSTOM,
+            source_type="website",
+            retention_days=30,
+            rule={"url": {"contains": "/product/"}},
+        )
+        assert audience.type == AudienceType.CUSTOM
+        assert audience.retention_days == 30
+
+
+class TestModelHash:
+    """Test model hash computation for chain of custody"""
+
+    def test_media_hash_consistency(self):
+        media1 = Media(id="123", media_type=MediaType.IMAGE, caption="Test")
+        media2 = Media(id="123", media_type=MediaType.IMAGE, caption="Test")
+        assert media1.compute_hash() == media2.compute_hash()
+
+    def test_media_hash_different(self):
+        media1 = Media(id="123", media_type=MediaType.IMAGE, caption="Test 1")
+        media2 = Media(id="123", media_type=MediaType.IMAGE, caption="Test 2")
+        assert media1.compute_hash() != media2.compute_hash()
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

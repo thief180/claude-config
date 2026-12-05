@@ -1,0 +1,139 @@
+{
+  "version": "1.0",
+  "description": "Job search criteria for multi-site auto-applier",
+  "keywords": {
+    "required": [
+      "python",
+      "javascript",
+      "typescript",
+      "react",
+      "aws",
+      "docker",
+      "kubernetes",
+      "sql",
+      "postgresql",
+      "git"
+    ],
+    "preferred": [
+      "fastapi",
+      "django",
+      "node.js",
+      "vue",
+      "angular",
+      "graphql",
+      "terraform",
+      "ci/cd",
+      "redis",
+      "mongodb",
+      "elasticsearch",
+      "kafka",
+      "microservices",
+      "serverless",
+      "gcp",
+      "azure"
+    ],
+    "excluded": [
+      "php",
+      "wordpress",
+      "magento",
+      "shopify",
+      "salesforce",
+      "sap",
+      "oracle",
+      "cobol",
+      "mainframe",
+      "assembly",
+      "perl",
+      "vb.net",
+      "asp.net webforms"
+    ]
+  },
+  "locations": {
+    "countries": ["argentina", "chile"],
+    "cities": [
+      "buenos aires",
+      "cordoba",
+      "rosario",
+      "mendoza",
+      "la plata",
+      "santiago",
+      "valparaiso",
+      "concepcion",
+      "la serena",
+      "antofagasta"
+    ],
+    "remote_allowed": true,
+    "hybrid_allowed": true,
+    "onsite_allowed": false
+  },
+  "seniority": ["mid", "senior", "lead"],
+  "salary": {
+    "min_annual_usd": 30000,
+    "max_annual_usd": 120000,
+    "currency": "USD",
+    "period": "yearly"
+  },
+  "contract_types": ["full_time", "contract"],
+  "excluded_contract_types": ["internship", "part_time", "temporary"],
+  "industries": [
+    "technology",
+    "software",
+    "fintech",
+    "ecommerce",
+    "saas",
+    "ai",
+    "machine learning",
+    "cloud computing",
+    "cybersecurity"
+  ],
+  "excluded_industries": [
+    "gambling",
+    "betting",
+    "casino",
+    "adult entertainment",
+    "tobacco",
+    "weapons",
+    "cryptocurrency exchange",
+    "mlm"
+  ],
+  "company_size": ["startup", "smb", "enterprise"],
+  "excluded_companies": [],
+  "required_experience_years": 3,
+  "preferred_experience_years": 5,
+  "education_level": ["bachelor", "master", "self-taught"],
+  "languages": ["spanish", "english"],
+  "work_modes": ["remote", "hybrid"],
+  "sites": {
+    "computrabajo": {
+      "enabled": true,
+      "country_codes": ["ar"],
+      "search_terms": [
+        "python",
+        "javascript",
+        "typescript",
+        "react",
+        "django",
+        "fastapi",
+        "devops",
+        "backend",
+        "frontend",
+        "fullstack"
+      ],
+      "max_pages_per_search": 10
+    },
+    "laborum": {
+      "enabled": true,
+      "country_codes": ["cl"],
+      "search_terms": [
+        "desarrollador python",
+        "desarrollador javascript",
+        "desarrollador full stack",
+        "ingeniero software",
+        "backend developer",
+        "frontend developer",
+        "devops engineer"
+      ],
+      "max_pages_per_search": 10
+    }
+  }
+}

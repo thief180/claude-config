@@ -1,0 +1,117 @@
+//! AF_PACKET capture backend (fallback)
+
+use anyhow::{anyhow, Result};
+use bytes::BytesMut;
+use libc;
+use netsword_config::CaptureConfig;
+use nix::sys::socket::{socket, bind, setsockopt, AddressFamily, SockType, SockFlag, SockaddrLike, SockProtocol, sockopt};
+use nix::sys::socket::sockaddr_ll;
+use std::os::fd::{AsRawFd, OwnedFd};
+use crate::CaptureBackend;
+
+pub struct AfPacketBackend {
+    fd: Option<OwnedFd>,
+    config: CaptureConfig,
+    interface_index: u32,
+    stats: crate::CaptureStats,
+}
+
+impl AfPacketBackend {
+    pub fn new(config: &CaptureConfig) -> Result<Self> {
+        let interface_index = get_interface_index(&config.interface)?;
+
+        Ok(Self {
+            fd: None,
+            config: config.clone(),
+            interface_index,
+            stats: crate::CaptureStats::default(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl CaptureBackend for AfPacketBackend {
+    async fn start(&mut self) -> Result<()> {
+        // Create AF_PACKET socket
+        let sock = socket(
+            AddressFamily::Packet,
+            SockType::Raw,
+            SockFlag::SOCK_NONBLOCK,
+            SockProtocol::from_raw(0x0003), // ETH_P_ALL
+        )?;
+
+        // Bind to interface
+        let addr = sockaddr_ll::new(
+            self.interface_index,
+            libc::PACKET_HOST as nix::sys::packet::PacketType,
+            0x0003, // ETH_P_ALL
+        );
+        bind(sock.as_raw_fd(), &addr)?;
+
+        // Set buffer size
+        let buf_size = self.config.frame_size * self.config.num_frames;
+        setsockopt(&sock, sockopt::ReceiveBuffer, &buf_size)?;
+
+        // Enable timestamping
+        setsockopt(&sock, sockopt::Timestamp, &true)?;
+
+        self.fd = Some(sock);
+
+        tracing::info!(
+            "AF_PACKET socket bound to interface {}",
+            self.config.interface
+        );
+
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        self.fd = None;
+        Ok(())
+    }
+
+    async fn receive(&mut self, buffers: &mut [BytesMut]) -> Result<usize> {
+        let Some(fd) = &self.fd else {
+            return Ok(0);
+        };
+
+        let mut received = 0;
+        let mut buf = vec![0u8; self.config.frame_size];
+
+        while received < buffers.len() {
+            match nix::sys::socket::recv(fd.as_raw_fd(), &mut buf, nix::sys::socket::MsgFlags::empty()) {
+                Ok(len) if len > 0 => {
+                    buffers[received].extend_from_slice(&buf[..len]);
+                    received += 1;
+                }
+                Ok(0) => break, // EOF
+                Err(nix::errno::Errno::EAGAIN) | Err(nix::errno::Errno::EWOULDBLOCK) => break,
+                Err(e) => return Err(anyhow!("recv failed: {}", e)),
+            }
+        }
+
+        if received > 0 {
+            self.stats.packets_received += received as u64;
+            self.stats.bytes_received += buffers.iter().take(received).map(|b| b.len()).sum::<usize>() as u64;
+        }
+
+        Ok(received)
+    }
+
+    fn stats(&self) -> crate::CaptureStats {
+        self.stats
+    }
+
+    fn interface_index(&self) -> u32 {
+        self.interface_index
+    }
+}
+
+fn get_interface_index(name: &str) -> Result<u32> {
+    use std::fs;
+    let path = format!("/sys/class/net/{}/ifindex", name);
+    let content = fs::read_to_string(path)
+        .map_err(|_| anyhow!("Interface {} not found", name))?;
+    content.trim().parse()
+        .map_err(|_| anyhow!("Invalid ifindex for {}", name))
+}

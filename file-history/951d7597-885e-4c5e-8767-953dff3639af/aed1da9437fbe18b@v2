@@ -1,0 +1,251 @@
+//! TCP parser
+
+use anyhow::Result;
+use bitflags::bitflags;
+use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
+
+/// TCP header
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TcpHeader {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub seq_num: u32,
+    pub ack_num: u32,
+    pub data_offset: u8,
+    pub flags: TcpFlags,
+    pub window_size: u16,
+    pub checksum: u16,
+    pub urgent_ptr: u16,
+    pub options: Vec<TcpOption>,
+    pub payload: Vec<u8>,
+}
+
+bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TcpFlags: u16 {
+        const FIN = 0x01;
+        const SYN = 0x02;
+        const RST = 0x04;
+        const PSH = 0x08;
+        const ACK = 0x10;
+        const URG = 0x20;
+        const ECE = 0x40;
+        const CWR = 0x80;
+        const NS = 0x100;
+    }
+}
+
+/// TCP options
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum TcpOption {
+    EndOfOptions,
+    NoOperation,
+    MaximumSegmentSize(u16),
+    WindowScale(u8),
+    SelectiveAckPermitted,
+    SelectiveAck(Vec<(u32, u32)>),
+    Timestamp { ts_val: u32, ts_ecr: u32 },
+    Unknown { kind: u8, data: Vec<u8> },
+}
+
+/// Parse TCP header
+pub fn parse(data: &[u8], offset: usize) -> Result<(TcpHeader, usize)> {
+    if data.len() < offset + 20 {
+        anyhow::bail!("TCP header too short");
+    }
+
+    let src_port = u16::from_be_bytes([data[offset], data[offset + 1]]);
+    let dst_port = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+    let seq_num = u32::from_be_bytes([
+        data[offset + 4], data[offset + 5],
+        data[offset + 6], data[offset + 7],
+    ]);
+    let ack_num = u32::from_be_bytes([
+        data[offset + 8], data[offset + 9],
+        data[offset + 10], data[offset + 11],
+    ]);
+    let data_offset_flags = data[offset + 12];
+    let data_offset = data_offset_flags >> 4;
+    let flags = TcpFlags::from_bits_retain(u16::from_be_bytes([
+        data_offset_flags & 0x0F, data[offset + 13],
+    ]));
+    let window_size = u16::from_be_bytes([data[offset + 14], data[offset + 15]]);
+    let checksum = u16::from_be_bytes([data[offset + 16], data[offset + 17]]);
+    let urgent_ptr = u16::from_be_bytes([data[offset + 18], data[offset + 19]]);
+
+    if data_offset < 5 {
+        anyhow::bail!("Invalid TCP data offset: {}", data_offset);
+    }
+
+    let header_len = (data_offset as usize) * 4;
+    if data.len() < offset + header_len {
+        anyhow::bail!("TCP header truncated");
+    }
+
+    let options = parse_options(&data[offset + 20..offset + header_len]);
+    let payload_start = offset + header_len;
+    let payload = data[payload_start..].to_vec();
+
+    let new_offset = offset + header_len;
+
+    Ok((TcpHeader {
+        src_port,
+        dst_port,
+        seq_num,
+        ack_num,
+        data_offset,
+        flags,
+        window_size,
+        checksum,
+        urgent_ptr,
+        options,
+        payload,
+    }, new_offset))
+}
+
+fn parse_options(data: &[u8]) -> Vec<TcpOption> {
+    let mut options = Vec::new();
+    let mut i = 0;
+
+    while i < data.len() {
+        let kind = data[i];
+        match kind {
+            0 => { // End of options
+                options.push(TcpOption::EndOfOptions);
+                break;
+            }
+            1 => { // NOP
+                options.push(TcpOption::NoOperation);
+                i += 1;
+            }
+            2 => { // MSS
+                if i + 4 <= data.len() {
+                    let mss = u16::from_be_bytes([data[i + 2], data[i + 3]]);
+                    options.push(TcpOption::MaximumSegmentSize(mss));
+                }
+                i += 4;
+            }
+            3 => { // Window Scale
+                if i + 3 <= data.len() {
+                    options.push(TcpOption::WindowScale(data[i + 2]));
+                }
+                i += 3;
+            }
+            4 => { // SACK Permitted
+                options.push(TcpOption::SelectiveAckPermitted);
+                i += 2;
+            }
+            5 => { // SACK
+                if i + 2 <= data.len() {
+                    let len = data[i + 1] as usize;
+                    if i + 2 + len <= data.len() {
+                        let mut blocks = Vec::new();
+                        for j in 0..len / 8 {
+                            let start = u32::from_be_bytes([
+                                data[i + 2 + j * 8], data[i + 3 + j * 8],
+                                data[i + 4 + j * 8], data[i + 5 + j * 8],
+                            ]);
+                            let end = u32::from_be_bytes([
+                                data[i + 6 + j * 8], data[i + 7 + j * 8],
+                                data[i + 8 + j * 8], data[i + 9 + j * 8],
+                            ]);
+                            blocks.push((start, end));
+                        }
+                        options.push(TcpOption::SelectiveAck(blocks));
+                    }
+                }
+                i += 2 + data[i + 1] as usize;
+            }
+            8 => { // Timestamp
+                if i + 10 <= data.len() {
+                    let ts_val = u32::from_be_bytes([
+                        data[i + 2], data[i + 3], data[i + 4], data[i + 5],
+                    ]);
+                    let ts_ecr = u32::from_be_bytes([
+                        data[i + 6], data[i + 7], data[i + 8], data[i + 9],
+                    ]);
+                    options.push(TcpOption::Timestamp { ts_val, ts_ecr });
+                }
+                i += 10;
+            }
+            _ => { // Unknown option
+                if i + 2 <= data.len() {
+                    let len = data[i + 1] as usize;
+                    let opt_data = data[i + 2..i + 2 + len.min(data.len() - i - 2)].to_vec();
+                    options.push(TcpOption::Unknown { kind, data: opt_data });
+                    i += 2 + len;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    options
+}
+
+/// Check if this is a SYN packet
+pub fn is_syn(header: &TcpHeader) -> bool {
+    header.flags.contains(TcpFlags::SYN) && !header.flags.contains(TcpFlags::ACK)
+}
+
+/// Check if this is a SYN-ACK packet
+pub fn is_syn_ack(header: &TcpHeader) -> bool {
+    header.flags.contains(TcpFlags::SYN) && header.flags.contains(TcpFlags::ACK)
+}
+
+/// Check if this is a RST packet
+pub fn is_rst(header: &TcpHeader) -> bool {
+    header.flags.contains(TcpFlags::RST)
+}
+
+/// Check if this is a FIN packet
+pub fn is_fin(header: &TcpHeader) -> bool {
+    header.flags.contains(TcpFlags::FIN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_tcp_syn() {
+        let packet = [
+            0x00, 0x50, // src port 80
+            0x12, 0x34, // dst port 4660
+            0x00, 0x00, 0x00, 0x01, // seq
+            0x00, 0x00, 0x00, 0x00, // ack
+            0x50, 0x02, // data_offset=5, flags=SYN
+            0x20, 0x00, // window
+            0x00, 0x00, // checksum
+            0x00, 0x00, // urgent
+        ];
+        let (tcp, offset) = parse(&packet, 0).unwrap();
+        assert_eq!(tcp.src_port, 80);
+        assert_eq!(tcp.dst_port, 4660);
+        assert!(is_syn(&tcp));
+        assert!(!is_syn_ack(&tcp));
+        assert_eq!(offset, 20);
+    }
+
+    #[test]
+    fn test_parse_tcp_with_options() {
+        let packet = [
+            0x00, 0x50, 0x12, 0x34,
+            0x00, 0x00, 0x00, 0x01,
+            0x00, 0x00, 0x00, 0x00,
+            0x60, 0x02, // data_offset=6, flags=SYN
+            0x20, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x02, 0x04, 0x05, 0xb4, // MSS=1460
+        ];
+        let (tcp, offset) = parse(&packet, 0).unwrap();
+        assert_eq!(tcp.data_offset, 6);
+        assert!(is_syn(&tcp));
+        assert_eq!(tcp.options.len(), 1);
+        if let TcpOption::MaximumSegmentSize(mss) = tcp.options[0] {
+            assert_eq!(mss, 1460);
+        }
+        assert_eq!(offset, 24);
+    }
+}

@@ -1,0 +1,299 @@
+"""
+Instagram/Facebook OAuth 2.0 Authentication
+Handles token exchange, refresh, and long-lived token management.
+"""
+import asyncio
+import json
+import logging
+import os
+import secrets
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Dict, Optional
+from urllib.parse import urlencode, parse_qs
+
+import aiohttp
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+GRAPH_API_VERSION = "v20.0"
+BASE_URL = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+OAUTH_BASE = "https://www.facebook.com"
+
+class OAuthConfig(BaseModel):
+    app_id: str = Field(..., env="IG_APP_ID")
+    app_secret: str = Field(..., env="IG_APP_SECRET")
+    redirect_uri: str = Field(..., env="IG_REDIRECT_URI")
+    scopes: list[str] = Field(
+        default=[
+            "instagram_basic",
+            "instagram_content_publish",
+            "instagram_manage_insights",
+            "instagram_manage_comments",
+            "pages_show_list",
+            "pages_read_engagement",
+            "pages_manage_metadata",
+            "business_management",
+        ]
+    )
+
+    @classmethod
+    def from_env(cls) -> "OAuthConfig":
+        return cls(
+            app_id=os.getenv("IG_APP_ID", ""),
+            app_secret=os.getenv("IG_APP_SECRET", ""),
+            redirect_uri=os.getenv("IG_REDIRECT_URI", "http://localhost:8000/callback"),
+        )
+
+@dataclass
+class TokenResponse:
+    access_token: str
+    token_type: str
+    expires_in: int
+    refresh_token: Optional[str] = None
+    scope: Optional[str] = None
+    granted_scopes: Optional[list[str]] = None
+
+    @property
+    def expires_at(self) -> datetime:
+        return datetime.utcnow() + timedelta(seconds=self.expires_in)
+
+    def is_expired(self, buffer_seconds: int = 300) -> bool:
+        return datetime.utcnow() >= (self.expires_at - timedelta(seconds=buffer_seconds))
+
+class TokenStore:
+    def __init__(self, store_path: Path):
+        self.store_path = store_path
+        self.store_path.parent.mkdir(parents=True, exist_ok=True)
+        self._tokens: Dict[str, TokenResponse] = {}
+        self._load()
+
+    def _load(self):
+        if self.store_path.exists():
+            try:
+                data = json.loads(self.store_path.read_text())
+                for k, v in data.items():
+                    self._tokens[k] = TokenResponse(**v)
+            except Exception as e:
+                logger.warning(f"Failed to load token store: {e}")
+
+    def _save(self):
+        data = {k: v.__dict__ for k, v in self._tokens.items()}
+        self.store_path.write_text(json.dumps(data, indent=2, default=str))
+
+    def get(self, key: str) -> Optional[TokenResponse]:
+        return self._tokens.get(key)
+
+    def set(self, key: str, token: TokenResponse):
+        self._tokens[key] = token
+        self._save()
+
+    def delete(self, key: str):
+        self._tokens.pop(key, None)
+        self._save()
+
+class InstagramAuth:
+    def __init__(self, config: Optional[OAuthConfig] = None, token_store: Optional[TokenStore] = None):
+        self.config = config or OAuthConfig.from_env()
+        self.token_store = token_store or TokenStore(Path("config/tokens.json"))
+        self._session: Optional[aiohttp.ClientSession] = None
+
+    async def __aenter__(self):
+        self._session = aiohttp.ClientSession()
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if self._session:
+            await self._session.close()
+
+    def get_authorization_url(self, state: Optional[str] = None) -> tuple[str, str]:
+        """Generate OAuth authorization URL. Returns (url, state)"""
+        if state is None:
+            state = secrets.token_urlsafe(32)
+
+        params = {
+            "client_id": self.config.app_id,
+            "redirect_uri": self.config.redirect_uri,
+            "scope": ",".join(self.config.scopes),
+            "response_type": "code",
+            "state": state,
+            "auth_type": "rerequest",
+        }
+        url = f"{OAUTH_BASE}/{GRAPH_API_VERSION}/dialog/oauth?{urlencode(params)}"
+        return url, state
+
+    async def exchange_code(self, code: str, state: str) -> TokenResponse:
+        """Exchange authorization code for short-lived access token"""
+        if not self._session:
+            raise RuntimeError("Session not initialized")
+
+        data = {
+            "client_id": self.config.app_id,
+            "client_secret": self.config.app_secret,
+            "redirect_uri": self.config.redirect_uri,
+            "code": code,
+        }
+
+        async with self._session.post(f"{BASE_URL}/oauth/access_token", data=data) as resp:
+            result = await resp.json()
+            if resp.status >= 400:
+                raise Exception(f"Token exchange failed: {result}")
+
+        token = TokenResponse(**result)
+        self.token_store.set("short_lived", token)
+        return token
+
+    async def get_long_lived_token(self, short_lived_token: Optional[str] = None) -> TokenResponse:
+        """Exchange short-lived token for long-lived (60 days)"""
+        if not self._session:
+            raise RuntimeError("Session not initialized")
+
+        token = short_lived_token or self.token_store.get("short_lived")
+        if not token:
+            raise Exception("No short-lived token available")
+
+        params = {
+            "grant_type": "fb_exchange_token",
+            "client_id": self.config.app_id,
+            "client_secret": self.config.app_secret,
+            "fb_exchange_token": token.access_token,
+        }
+
+        async with self._session.get(f"{BASE_URL}/oauth/access_token", params=params) as resp:
+            result = await resp.json()
+            if resp.status >= 400:
+                raise Exception(f"Long-lived token exchange failed: {result}")
+
+        long_token = TokenResponse(**result)
+        self.token_store.set("long_lived", long_token)
+        return long_token
+
+    async def refresh_long_lived_token(self, long_lived_token: Optional[str] = None) -> TokenResponse:
+        """Refresh long-lived token (extends by 60 days from refresh date)"""
+        if not self._session:
+            raise RuntimeError("Session not initialized")
+
+        token = long_lived_token or self.token_store.get("long_lived")
+        if not token:
+            raise Exception("No long-lived token available")
+
+        params = {
+            "grant_type": "fb_refresh_token",
+            "client_id": self.config.app_id,
+            "client_secret": self.config.app_secret,
+            "fb_refresh_token": token.refresh_token or token.access_token,
+        }
+
+        async with self._session.get(f"{BASE_URL}/oauth/access_token", params=params) as resp:
+            result = await resp.json()
+            if resp.status >= 400:
+                raise Exception(f"Token refresh failed: {result}")
+
+        new_token = TokenResponse(**result)
+        self.token_store.set("long_lived", new_token)
+        return new_token
+
+    async def get_page_access_token(self, page_id: str, user_token: str) -> str:
+        """Get page access token for Instagram Business account"""
+        if not self._session:
+            raise RuntimeError("Session not initialized")
+
+        async with self._session.get(
+            f"{BASE_URL}/{page_id}",
+            params={"fields": "access_token,instagram_business_account", "access_token": user_token}
+        ) as resp:
+            result = await resp.json()
+            if resp.status >= 400:
+                raise Exception(f"Page token fetch failed: {result}")
+
+        return result.get("access_token", "")
+
+    async def get_instagram_business_account(self, page_id: str, user_token: str) -> str:
+        """Get Instagram Business Account ID from Page"""
+        if not self._session:
+            raise RuntimeError("Session not initialized")
+
+        async with self._session.get(
+            f"{BASE_URL}/{page_id}",
+            params={"fields": "instagram_business_account", "access_token": user_token}
+        ) as resp:
+            result = await resp.json()
+            if resp.status >= 400:
+                raise Exception(f"IG Business Account fetch failed: {result}")
+
+        ig_account = result.get("instagram_business_account")
+        if ig_account:
+            return ig_account["id"]
+        raise Exception("No Instagram Business Account linked to this Page")
+
+    async def debug_token(self, token: str) -> Dict:
+        """Debug token info (scopes, expiration, validity)"""
+        if not self._session:
+            raise RuntimeError("Session not initialized")
+
+        async with self._session.get(
+            f"{BASE_URL}/debug_token",
+            params={"input_token": token, "access_token": f"{self.config.app_id}|{self.config.app_secret}"}
+        ) as resp:
+            result = await resp.json()
+            if resp.status >= 400:
+                raise Exception(f"Token debug failed: {result}")
+        return result.get("data", {})
+
+    def get_valid_token(self, prefer_long: bool = True) -> Optional[str]:
+        """Get valid token from store, refreshing if needed"""
+        if prefer_long:
+            token = self.token_store.get("long_lived")
+            if token and not token.is_expired():
+                return token.access_token
+            # Try refresh
+            if token and token.refresh_token:
+                try:
+                    asyncio.run(self.refresh_long_lived_token(token))
+                    return self.token_store.get("long_lived").access_token
+                except Exception:
+                    pass
+
+        # Fallback to short-lived
+        token = self.token_store.get("short_lived")
+        if token and not token.is_expired():
+            return token.access_token
+
+        return None
+
+    async def ensure_valid_token(self) -> str:
+        """Ensure we have a valid long-lived token, refresh if needed"""
+        token = self.token_store.get("long_lived")
+        if token and not token.is_expired():
+            return token.access_token
+
+        if token:
+            try:
+                new_token = await self.refresh_long_lived_token(token)
+                return new_token.access_token
+            except Exception as e:
+                logger.warning(f"Token refresh failed: {e}")
+
+        # Need full re-auth
+        raise Exception("No valid token available. Run OAuth flow.")
+
+async def main():
+    async with InstagramAuth() as auth:
+        url, state = auth.get_authorization_url()
+        print(f"Authorization URL: {url}")
+        print(f"State: {state}")
+        print("Visit URL, authorize, then paste the 'code' parameter from callback:")
+
+        code = input("Code: ").strip()
+        token = await auth.exchange_code(code, state)
+        print(f"Short-lived token: {token.access_token[:20]}...")
+
+        long_token = await auth.get_long_lived_token(token)
+        print(f"Long-lived token: {long_token.access_token[:20]}...")
+        print(f"Expires: {long_token.expires_at}")
+
+if __name__ == "__main__":
+    asyncio.run(main())

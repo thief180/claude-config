@@ -1,0 +1,91 @@
+import json
+import re
+from pathlib import Path
+
+# Read the chunk file list
+chunk_data = json.loads(Path('graphify-out/.graphify_chunk_01.json').read_text(encoding="utf-8"))
+files = chunk_data['files']
+
+all_nodes = []
+all_edges = []
+all_hyperedges = []
+coverage = {}
+
+for f in files:
+    p = Path(f)
+    if not p.is_file():
+        print(f"File not found: {f}")
+        coverage[f] = 0
+        continue
+
+    try:
+        content = p.read_text(encoding="utf-8", errors='replace')
+        lines = content.split('\n')
+        coverage[f] = len(lines)
+
+        # Extract nodes from markdown headings
+        for i, line in enumerate(lines):
+            # Match markdown headings
+            heading_match = re.match(r'^(#{1,6})\s+(.+)$', line)
+            if heading_match:
+                level = len(heading_match.group(1))
+                title = heading_match.group(2).strip()
+                node_id = f"doc:{f}#L{i+1}"
+                all_nodes.append({
+                    'id': node_id,
+                    'label': title,
+                    'type': 'doc-section',
+                    'confidence': 'HIGH',
+                    'source_location': f'{f}:L{i+1}',
+                    'properties': {'heading_level': level}
+                })
+
+            # Match code blocks
+            if line.strip().startswith('```'):
+                # Find end of code block
+                lang = line.strip()[3:].strip()
+                node_id = f"doc:{f}#codeblock-L{i+1}"
+                all_nodes.append({
+                    'id': node_id,
+                    'label': f'Code block ({lang})' if lang else 'Code block',
+                    'type': 'config',
+                    'confidence': 'MEDIUM',
+                    'source_location': f'{f}:L{i+1}',
+                    'properties': {'language': lang}
+                })
+
+        # Extract links as references
+        for i, line in enumerate(lines):
+            # Markdown links [text](url)
+            for match in re.finditer(r'\[([^\]]+)\]\(([^)]+)\)', line):
+                all_edges.append({
+                    'source': f"doc:{f}#L{i+1}",
+                    'target': match.group(2),
+                    'type': 'references',
+                    'confidence': 'MEDIUM',
+                    'source_location': f'{f}:L{i+1}'
+                })
+
+    except Exception as e:
+        print(f"Error processing {f}: {e}")
+        coverage[f] = 0
+
+# Deduplicate nodes by id
+seen = set()
+deduped_nodes = []
+for n in all_nodes:
+    if n['id'] not in seen:
+        seen.add(n['id'])
+        deduped_nodes.append(n)
+
+result = {
+    'nodes': deduped_nodes,
+    'edges': all_edges,
+    'hyperedges': all_hyperedges,
+    'input_tokens': 0,
+    'output_tokens': 0,
+    'coverage': coverage
+}
+
+Path('graphify-out/.graphify_chunk_01.json').write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+print(f"Extracted {len(deduped_nodes)} nodes, {len(all_edges)} edges from {len(files)} files")

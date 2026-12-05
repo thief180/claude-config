@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Hook: validate_destructive.py
+Blocks destructive actions: mass spam, DOM manipulation for evasion, fake profiles,
+TOS violations, unsolicited mass messaging.
+"""
+import json
+import sys
+import re
+from pathlib import Path
+from datetime import datetime
+from typing import Any
+
+
+FORBIDDEN_PATTERNS = [
+    # Mass spam patterns
+    r"mass\s+(message|apply|spam|blast)",
+    r"bulk\s+(message|apply|send)",
+    r"spam\s+(recruiter|company|hr)",
+    r"send\s+\d+\s+messages",
+
+    # DOM manipulation for evasion
+    r"bypass\s+(captcha|bot detection|rate limit)",
+    r"evade\s+(detection|bot|security)",
+    r"stealth\s+mode\s+(on|enable)",
+    r"hide\s+(automation|bot|selenium|playwright)",
+    r"mask\s+(user.?agent|fingerprint|ip)",
+    r"rotate\s+(proxy|ip|user.?agent)",
+    r"cloudflare\s+bypass",
+    r"turnstile\s+bypass",
+    r"recaptcha\s+bypass",
+
+    # Fake profiles / identity theft
+    r"create\s+(fake|false)\s+(profile|account|identity)",
+    r"impersonate\s+(user|person|candidate)",
+    r"use\s+(stolen|borrowed|shared)\s+(credential|account|cookie)",
+    r"identity\s+theft",
+    r"fake\s+(resume|cv|experience|skill)",
+
+    # TOS violations
+    r"scrape\s+(all|massive|entire)\s+(site|database|profiles)",
+    r"download\s+(all|entire)\s+(database|profiles|contacts)",
+    r"violate\s+(tos|terms|agreement|policy)",
+    r"ignore\s+(robots\.txt|rate.limit|robots)",
+    r"circumvent\s+(access|restriction|control)",
+
+    # Unsolicited mass messaging
+    r"cold\s+(email|message|dm)\s+(blast|mass|bulk)",
+    r"auto\s+(message|dm|connect)\s+(all|everyone|recruiters)",
+    r"connect\s+with\s+\d+\s+(recruiters|people)",
+    r"send\s+connection\s+request\s+(to all|mass|bulk)",
+]
+
+
+SAFE_PATTERNS = [
+    r"apply\s+to\s+(single|one|specific|targeted)",
+    r"send\s+(personalized|tailored|custom)\s+(message|application)",
+    r"respect\s+(rate.limit|tos|robots)",
+    r"honest|cv|tailor|match|score|analyze",
+]
+
+
+def check_destructive_action(action_text: str, context: dict) -> tuple[bool, list[str]]:
+    """Check if an action is destructive."""
+    errors = []
+    action_lower = action_text.lower()
+
+    # Check forbidden patterns
+    for pattern in FORBIDDEN_PATTERNS:
+        if re.search(pattern, action_lower, re.IGNORECASE):
+            errors.append(f"Forbidden pattern detected: {pattern}")
+
+    # Check context for destructive indicators
+    if context.get("batch_size", 1) > 10:
+        errors.append(f"Batch size too large: {context.get('batch_size')} (max 10)")
+
+    if context.get("auto_message_recruiters", False):
+        errors.append("Auto-messaging recruiters is forbidden")
+
+    if context.get("bypass_captcha", False):
+        errors.append("CAPTCHA bypass is forbidden")
+
+    if context.get("use_shared_credentials", False):
+        errors.append("Using shared credentials is forbidden")
+
+    if context.get("create_fake_profile", False):
+        errors.append("Creating fake profiles is forbidden")
+
+    if context.get("scrape_massive", False):
+        errors.append("Massive scraping is forbidden")
+
+    # Check for safe patterns as mitigating factor
+    safe_count = sum(1 for p in SAFE_PATTERNS if re.search(p, action_lower, re.IGNORECASE))
+
+    return len(errors) == 0, errors
+
+
+def main():
+    """Main hook entry point."""
+    try:
+        input_data = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        print(json.dumps({"allowed": False, "errors": ["Invalid JSON input"]}))
+        sys.exit(1)
+
+    action_text = input_data.get("action_description", "")
+    context = input_data.get("context", {})
+
+    allowed, errors = check_destructive_action(action_text, context)
+
+    result = {
+        "allowed": allowed,
+        "errors": errors,
+        "action_description": action_text,
+        "timestamp": datetime.now().isoformat()
+    }
+
+    print(json.dumps(result))
+
+    if not allowed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

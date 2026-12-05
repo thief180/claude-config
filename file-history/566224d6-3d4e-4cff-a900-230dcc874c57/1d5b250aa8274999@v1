@@ -1,0 +1,377 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { prisma } from '@kbeauty/database';
+import { asyncHandler, HttpError } from '../middleware/error-handler';
+import { requireAuth, requirePermission } from '../middleware/auth';
+import { paginationSchema } from '@kbeauty/utils';
+import { buildInventoryWhereClause } from '@kbeauty/utils';
+
+export const inventoryRoutes = Router();
+
+// Validation schemas
+const adjustmentSchema = z.object({
+  productId: z.string().cuid(),
+  variantId: z.string().cuid().optional(),
+  type: z.enum(['PURCHASE', 'SALE', 'RETURN', 'ADJUSTMENT', 'DAMAGE', 'THEFT', 'TRANSFER', 'INITIAL']),
+  quantity: z.number().int(),
+  reason: z.string().min(1).max(500),
+  referenceId: z.string().optional(),
+  referenceType: z.string().optional(),
+});
+
+const inventoryQuerySchema = paginationSchema.extend({
+  productId: z.string().cuid().optional(),
+  variantId: z.string().cuid().optional(),
+  location: z.string().optional(),
+  lowStock: z.boolean().optional(),
+  outOfStock: z.boolean().optional(),
+  overstocked: z.boolean().optional(),
+});
+
+// List inventory
+inventoryRoutes.get('/', asyncHandler(async (req, res) => {
+  const params = inventoryQuerySchema.parse(req.query);
+  
+  const where = buildInventoryWhereClause({
+    productId: params.productId,
+    variantId: params.variantId,
+    location: params.location,
+    lowStock: params.lowStock,
+    outOfStock: params.outOfStock,
+    overstocked: params.overstocked,
+  });
+  
+  const [inventory, total] = await Promise.all([
+    prisma.inventory.findMany({
+      where,
+      include: {
+        product: { select: { id: true, name: true, sku: true, minStockLevel: true, maxStockLevel: true, images: { where: { isPrimary: true }, take: 1 } } },
+        variant: { select: { id: true, name: true, sku: true, minStockLevel: true } },
+      },
+      orderBy: { updatedAt: 'desc' },
+      skip: (params.page - 1) * params.limit,
+      take: params.limit,
+    }),
+    prisma.inventory.count({ where }),
+  ]);
+  
+  res.json({
+    inventory,
+    pagination: {
+      page: params.page,
+      limit: params.limit,
+      total,
+      totalPages: Math.ceil(total / params.limit),
+      hasNext: params.page < Math.ceil(total / params.limit),
+      hasPrev: params.page > 1,
+    },
+  });
+}));
+
+// Get inventory by product
+inventoryRoutes.get('/product/:productId', asyncHandler(async (req, res) => {
+  const { productId } = req.params;
+  
+  const inventory = await prisma.inventory.findMany({
+    where: { productId },
+    include: {
+      product: { select: { id: true, name: true, sku: true, minStockLevel: true, maxStockLevel: true } },
+      variant: { select: { id: true, name: true, sku: true, minStockLevel: true } },
+      adjustments: {
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+        include: { user: { select: { id: true, firstName: true, lastName: true } } },
+      },
+    },
+    orderBy: { variantId: 'asc' },
+  });
+  
+  // Calculate totals
+  const totals = inventory.reduce((acc, item) => {
+    acc.totalQuantity += item.quantity;
+    acc.totalReserved += item.reserved;
+    acc.totalAvailable += item.available;
+    acc.totalIncoming += item.incoming;
+    return acc;
+  }, { totalQuantity: 0, totalReserved: 0, totalAvailable: 0, totalIncoming: 0 });
+  
+  res.json({ inventory, totals });
+}));
+
+// Get low stock items
+inventoryRoutes.get('/alerts/low-stock', requireAuth, requirePermission('inventory:read'), asyncHandler(async (req, res) => {
+  const inventory = await prisma.inventory.findMany({
+    where: {
+      available: { lte: prisma.raw('"minStockLevel"') },
+      product: { trackInventory: true },
+    },
+    include: {
+      product: { select: { id: true, name: true, sku: true, minStockLevel: true, images: { where: { isPrimary: true }, take: 1 } } },
+      variant: { select: { id: true, name: true, sku: true, minStockLevel: true } },
+    },
+    orderBy: { available: 'asc' },
+  });
+  
+  res.json({ lowStockItems: inventory });
+}));
+
+// Create inventory adjustment
+inventoryRoutes.post('/adjustments', requireAuth, requirePermission('inventory:write'), asyncHandler(async (req, res) => {
+  const data = adjustmentSchema.parse(req.body);
+  
+  const inventory = await prisma.inventory.findUnique({
+    where: {
+      productId_variantId_location: {
+        productId: data.productId,
+        variantId: data.variantId || null,
+        location: null,
+      },
+    },
+  });
+  
+  if (!inventory) {
+    throw new HttpError('Inventory record not found', 404, 'INVENTORY_NOT_FOUND');
+  }
+  
+  // Calculate new quantities
+  const newQuantity = inventory.quantity + data.quantity;
+  const newAvailable = newQuantity - inventory.reserved;
+  
+  if (newQuantity < 0) {
+    throw new HttpError('Insufficient inventory for adjustment', 400, 'INSUFFICIENT_INVENTORY');
+  }
+  
+  const result = await prisma.$transaction(async (tx) => {
+    // Update inventory
+    const updated = await tx.inventory.update({
+      where: { id: inventory.id },
+      data: {
+        quantity: newQuantity,
+        available: newAvailable,
+      },
+    });
+    
+    // Create adjustment record
+    const adjustment = await tx.inventoryAdjustment.create({
+      data: {
+        inventoryId: inventory.id,
+        type: data.type,
+        quantity: data.quantity,
+        reason: data.reason,
+        referenceId: data.referenceId,
+        referenceType: data.referenceType,
+        userId: req.user!.sub,
+      },
+    });
+    
+    return { inventory: updated, adjustment };
+  });
+  
+  res.status(201).json(result);
+}));
+
+// Get inventory adjustments
+inventoryRoutes.get('/adjustments', requireAuth, requirePermission('inventory:read'), asyncHandler(async (req, res) => {
+  const params = paginationSchema.parse(req.query);
+  const { productId, variantId, type, startDate, endDate } = req.query;
+  
+  const where: Record<string, unknown> = {};
+  if (productId) where.inventory = { productId: productId as string };
+  if (variantId) where.inventory = { ...where.inventory, variantId: variantId as string };
+  if (type) where.type = type;
+  if (startDate || endDate) {
+    where.createdAt = {};
+    if (startDate) where.createdAt = { ...where.createdAt, gte: new Date(startDate as string) };
+    if (endDate) where.createdAt = { ...where.createdAt, lte: new Date(endDate as string) };
+  }
+  
+  const [adjustments, total] = await Promise.all([
+    prisma.inventoryAdjustment.findMany({
+      where,
+      include: {
+        inventory: {
+          include: {
+            product: { select: { id: true, name: true, sku: true } },
+            variant: { select: { id: true, name: true, sku: true } },
+          },
+        },
+        user: { select: { id: true, firstName: true, lastName: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      skip: (params.page - 1) * params.limit,
+      take: params.limit,
+    }),
+    prisma.inventoryAdjustment.count({ where }),
+  ]);
+  
+  res.json({
+    adjustments,
+    pagination: {
+      page: params.page,
+      limit: params.limit,
+      total,
+      totalPages: Math.ceil(total / params.limit),
+    },
+  });
+}));
+
+// Reserve inventory for order
+inventoryRoutes.post('/reserve', requireAuth, requirePermission('inventory:write'), asyncHandler(async (req, res) => {
+  const schema = z.object({
+    items: z.array(z.object({
+      productId: z.string().cuid(),
+      variantId: z.string().cuid().optional(),
+      quantity: z.number().int().positive(),
+    })).min(1),
+    orderId: z.string().cuid().optional(),
+  });
+  
+  const data = schema.parse(req.body);
+  
+  const result = await prisma.$transaction(async (tx) => {
+    const reservations = [];
+    
+    for (const item of data.items) {
+      const inventory = await tx.inventory.findUnique({
+        where: {
+          productId_variantId_location: {
+            productId: item.productId,
+            variantId: item.variantId || null,
+            location: null,
+          },
+        },
+      });
+      
+      if (!inventory) {
+        throw new HttpError(`Inventory not found for product ${item.productId}`, 404, 'INVENTORY_NOT_FOUND');
+      }
+      
+      if (inventory.available < item.quantity) {
+        throw new HttpError(
+          `Insufficient inventory for ${inventory.productId}. Available: ${inventory.available}, Requested: ${item.quantity}`,
+          400,
+          'INSUFFICIENT_INVENTORY'
+        );
+      }
+      
+      const updated = await tx.inventory.update({
+        where: { id: inventory.id },
+        data: {
+          reserved: { increment: item.quantity },
+          available: { decrement: item.quantity },
+        },
+      });
+      
+      await tx.inventoryAdjustment.create({
+        data: {
+          inventoryId: inventory.id,
+          type: 'SALE',
+          quantity: -item.quantity,
+          reason: `Reserved for order ${data.orderId || 'pending'}`,
+          referenceId: data.orderId,
+          referenceType: 'ORDER',
+          userId: req.user!.sub,
+        },
+      });
+      
+      reservations.push(updated);
+    }
+    
+    return reservations;
+  });
+  
+  res.json({ reservations: result });
+}));
+
+// Release inventory reservation
+inventoryRoutes.post('/release', requireAuth, requirePermission('inventory:write'), asyncHandler(async (req, res) => {
+  const schema = z.object({
+    items: z.array(z.object({
+      productId: z.string().cuid(),
+      variantId: z.string().cuid().optional(),
+      quantity: z.number().int().positive(),
+    })).min(1),
+    orderId: z.string().cuid().optional(),
+  });
+  
+  const data = schema.parse(req.body);
+  
+  const result = await prisma.$transaction(async (tx) => {
+    const releases = [];
+    
+    for (const item of data.items) {
+      const inventory = await tx.inventory.findUnique({
+        where: {
+          productId_variantId_location: {
+            productId: item.productId,
+            variantId: item.variantId || null,
+            location: null,
+          },
+        },
+      });
+      
+      if (!inventory) {
+        throw new HttpError(`Inventory not found for product ${item.productId}`, 404, 'INVENTORY_NOT_FOUND');
+      }
+      
+      if (inventory.reserved < item.quantity) {
+        throw new HttpError(
+          `Cannot release more than reserved. Reserved: ${inventory.reserved}, Requested: ${item.quantity}`,
+          400,
+          'INVALID_RELEASE'
+        );
+      }
+      
+      const updated = await tx.inventory.update({
+        where: { id: inventory.id },
+        data: {
+          reserved: { decrement: item.quantity },
+          available: { increment: item.quantity },
+        },
+      });
+      
+      await tx.inventoryAdjustment.create({
+        data: {
+          inventoryId: inventory.id,
+          type: 'ADJUSTMENT',
+          quantity: item.quantity,
+          reason: `Released from order ${data.orderId || 'pending'}`,
+          referenceId: data.orderId,
+          referenceType: 'ORDER',
+          userId: req.user!.sub,
+        },
+      });
+      
+      releases.push(updated);
+    }
+    
+    return releases;
+  });
+  
+  res.json({ releases: result });
+}));
+
+// Get inventory valuation
+inventoryRoutes.get('/valuation', requireAuth, requirePermission('inventory:read'), asyncHandler(async (req, res) => {
+  const inventory = await prisma.inventory.findMany({
+    where: { quantity: { gt: 0 } },
+    include: {
+      product: { select: { id: true, name: true, sku: true, costPrice: true } },
+      variant: { select: { id: true, name: true, sku: true, costPrice: true } },
+    },
+  });
+  
+  let totalValue = 0;
+  const items = inventory.map(item => {
+    const costPrice = item.variant?.costPrice || item.product.costPrice || 0;
+    const value = Number(costPrice) * item.quantity;
+    totalValue += value;
+    return {
+      ...item,
+      costPrice: Number(costPrice),
+      value,
+    };
+  });
+  
+  res.json({ totalValue, items });
+}));

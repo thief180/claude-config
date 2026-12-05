@@ -1,0 +1,33 @@
+[package]
+name = "netsword-response"
+version = "0.1.0"
+edition = "2021"
+description = "Response engine with approval-gated disruptive actions"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/netsword/netsword"
+categories = ["security", "network", "response"]
+keywords = ["ids", "ips", "response", "block", "quarantine"]
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+tokio = { version = "1.0", features = ["sync", "time", "macros", "fs"] }
+tracing = "0.1"
+dashmap = "5.5"
+parking_lot = "0.12"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+# eBPF for kernel-level responses
+aya = { version = "0.13", features = ["bpf"] }
+aya-log = "0.13"
+# Network packet crafting
+pnet = "0.37"
+# Firewall integration
+nftables = { version = "0.5", features = ["async"] }
+iptables = "0.5"
+
+[dev-dependencies]
+tempfile = "3.0"
+mockall = "0.13"

@@ -1,0 +1,61 @@
+# LinkedIn Job Auto-Applier
+
+Automatización ética de búsqueda y aplicación a empleos en LinkedIn basada en tu CV real.
+
+## Estructura del Proyecto
+
+```
+linkedin-job-applier/
+├── .claude/
+│   ├── agents/           # 11 subagentes especializados
+│   ├── hooks/            # 4 hooks deterministas
+│   ├── settings.json     # Configuración hooks + MCP
+│   └── CLAUDE.md         # Reglas de engagement, ética, estándares
+├── scope/
+│   ├── job_criteria.json     # Criterios de búsqueda (fuente de verdad)
+│   └── linkedin_selectors.json  # Selectores DOM estables
+├── docs/
+│   ├── architecture.md
+│   ├── methodology.md
+│   ├── threat_model.md
+│   └── runbook.md
+├── cv/
+│   ├── original/           # CV original (CV_LSthioulNov2026.docx)
+│   └── structured_cv.json  # CV parseado estructurado
+├── evidence/               # WORM - solo append, hash SHA-256
+│   ├── raw/                # HTML crudo, responses API
+│   ├── processed/          # Parseado, enriquecido
+│   ├── screenshots/        # Evidencia visual con EXIF
+│   └── chain_of_custody.log
+├── findings/
+│   ├── findings.db         # SQLite con schema estricto
+│   ├── findings.jsonl      # Exportación para reporting
+│   └── mitre_mapping/      # Mapeo a técnicas (adaptado)
+├── logs/
+│   ├── operations.log      # Log de todas las acciones
+│   ├── scope_violations.log
+│   └── opsec.log
+├── reports/
+│   ├── weekly/
+│   ├── monthly/
+│   └── evidence_package/
+├── tailored/               # CVs y cover letters adaptados
+├── templates/
+│   ├── cv_template.md
+│   ├── cover_letter_template.md
+│   └── application_finding.md
+├── schemas/
+│   ├── job.json
+│   ├── cv.json
+│   ├── application.json
+│   └── scope.json
+└── scripts/
+    ├── parse_cv.py
+    ├── scrape_jobs.py
+    ├── analyze_job.py
+    ├── match_score.py
+    ├── tailor_cv.py
+    ├── write_cover_letter.py
+    ├── submit_application.py
+    └── track_application.py
+```

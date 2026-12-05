@@ -1,0 +1,145 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: kbeauty-postgres
+    environment:
+      POSTGRES_DB: kbeauty_dev
+      POSTGRES_USER: kbeauty
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kbeauty_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kbeauty -d kbeauty_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kbeauty-network
+
+  # Redis Cache & Queue
+  redis:
+    image: redis:7-alpine
+    container_name: kbeauty-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kbeauty-network
+
+  # MinIO (S3-compatible storage) - COMMENTED OUT due to Docker Hub rate limiting
+  # minio:
+  #   image: minio/minio:RELEASE.2023-09-30T18-21-39Z
+  #   container_name: kbeauty-minio
+  #   environment:
+  #     MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+  #     MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+  #   ports:
+  #     - "9000:9000"
+  #     - "9001:9001"
+  #   volumes:
+  #     - minio_data:/data
+  #   command: server /data --console-address ":9001"
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+  #     interval: 30s
+  #     timeout: 20s
+  #     retries: 3
+  #   networks:
+  #     - kbeauty-network
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.api-gateway
+    container_name: kbeauty-api-gateway
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@postgres:5432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-secret-change-in-production}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev-access-secret}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev-refresh-secret}
+      CORS_ORIGIN: http://localhost:3001
+      PORT: 3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+
+  # Admin Dashboard
+  admin-dashboard:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.admin-dashboard
+      args:
+        NEXT_PUBLIC_API_URL: http://api-gateway:3000
+    container_name: kbeauty-admin-dashboard
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@postgres:5432/kbeauty_dev
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-secret-change-in-production}
+      NEXTAUTH_URL: http://localhost:3001
+      NEXT_PUBLIC_API_URL: http://api-gateway:3000
+      PORT: 3000
+    ports:
+      - "3001:3000"
+    depends_on:
+      - api-gateway
+    networks:
+      - kbeauty-network
+
+  # Worker for background jobs
+  worker:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.worker
+    container_name: kbeauty-worker
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@postgres:5432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+
+  # Mailhog for email testing - COMMENTED OUT for minimal setup
+  # mailhog:
+  #   image: mailhog/mailhog:latest
+  #   container_name: kbeauty-mailhog
+  #   ports:
+  #     - "1025:1025"  # SMTP
+  #     - "8025:8025"  # Web UI
+  #   networks:
+  #     - kbeauty-network
+
+volumes:
+  postgres_data:
+  redis_data:
+  # minio_data:
+
+networks:
+  kbeauty-network:
+    driver: bridge

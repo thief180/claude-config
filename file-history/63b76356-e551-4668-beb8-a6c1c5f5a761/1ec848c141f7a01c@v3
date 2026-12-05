@@ -1,0 +1,187 @@
+import { useState } from 'react';
+import { X, Loader2, Image as ImgIcon, Copy, Check, Download } from 'lucide-react';
+import { useImages } from '../hooks/useImages';
+import { ImageModelInfo } from '../api';
+
+interface ImageGeneratorProps {
+  onClose: () => void;
+  sessionId: string | null;
+  onImageGenerated?: (url: string, prompt: string) => void;
+}
+
+const DEFAULT_MODELS: ImageModelInfo[] = [
+  { id: 'gptimage', modelId: 'gpt-image-1', name: 'GPT-Image-1 (Pollinations)', description: 'Máxima calidad, sigue bien los prompts', speed: 'medium', quality: 'excellent' },
+  { id: 'minimax', modelId: 'MiniMax/H3', name: 'MiniMax H3 (Pollinations)', description: 'Alta calidad, detalles precisos', speed: 'medium', quality: 'excellent' },
+  { id: 'flux-schnell', modelId: 'black-forest-labs/FLUX.1-schnell', name: 'FLUX.1 Schnell (Pollinations)', description: 'Muy rápido, buena calidad general', speed: 'fast', quality: 'good' },
+  { id: 'flux-dev', modelId: 'black-forest-labs/FLUX.1-dev', name: 'FLUX.1 Dev (Pollinations)', description: 'Mejor calidad, más lento', speed: 'medium', quality: 'excellent' },
+  { id: 'sdxl-turbo', modelId: 'stabilityai/sdxl-turbo', name: 'SDXL Turbo (Pollinations)', description: 'Ultra rápido', speed: 'fast', quality: 'good' },
+  { id: 'sdxl', modelId: 'stabilityai/stable-diffusion-xl-base-1.0', name: 'SDXL Base (Pollinations)', description: 'Calidad artística', speed: 'slow', quality: 'great' },
+  { id: 'playground', modelId: 'playgroundai/playground-v2.5-1024px-aesthetic', name: 'Playground v2.5 (Pollinations)', description: 'Estética mejorada', speed: 'medium', quality: 'great' },
+  { id: 'sana', modelId: 'sana', name: 'Sana (Pollinations)', description: 'Modelo eficiente, buena calidad', speed: 'fast', quality: 'good' },
+];
+
+export function ImageGenerator({ onClose, sessionId, onImageGenerated }: ImageGeneratorProps) {
+  const { generateImage, loading, models: loadedModels } = useImages();
+  const models = loadedModels.length > 0 ? loadedModels : DEFAULT_MODELS;
+
+  const [prompt, setPrompt] = useState('');
+  const [model, setModel] = useState('gptimage');
+  const [width, setWidth] = useState(1024);
+  const [height, setHeight] = useState(1024);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const handleGenerate = async () => {
+    if (!prompt.trim()) return;
+    setError(null);
+    setResult(null);
+    try {
+      const image = await generateImage({ prompt, model: model as any, width, height, sessionId: sessionId || undefined });
+      setResult(image.url);
+      onImageGenerated?.(image.url, prompt);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!result) return;
+    const markdown = `![${prompt}](${result})`;
+    await navigator.clipboard.writeText(markdown);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownload = () => {
+    if (!result) return;
+    const a = document.createElement('a');
+    a.href = result;
+    a.download = `generated-${Date.now()}.png`;
+    a.click();
+  };
+
+  const selectedModel = models.find(m => m.id === model) || models[0];
+
+  return (
+    <div className="p-4 bg-gray-50 rounded-xl border animate-slide-down">
+      <div className="flex justify-between items-center mb-4">
+        <h3 className="font-medium flex items-center gap-2">
+          <ImgIcon className="w-5 h-5 text-green-600" />
+          Generar imagen
+        </h3>
+        <button onClick={onClose} className="p-1 hover:bg-gray-200 rounded-lg text-gray-500">
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <textarea
+        value={prompt}
+        onChange={e => setPrompt(e.target.value)}
+        placeholder="Describe la imagen que quieres generar..."
+        className="w-full p-3 border border-gray-300 rounded-lg mb-4 min-h-[90px] resize-y focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+        rows={4}
+      />
+
+      <div className="grid grid-cols-2 gap-3 mb-4">
+        <div>
+          <label className="block text-xs text-gray-600 mb-1">Modelo</label>
+          <select
+            value={model}
+            onChange={e => setModel(e.target.value)}
+            className="w-full p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+          >
+            {models.map(m => (
+              <option key={m.id} value={m.id}>
+                {m.name} ({m.speed === 'fast' ? 'rápido' : m.speed === 'medium' ? 'medio' : 'lento'})
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-gray-500 mt-1">{selectedModel.description}</p>
+        </div>
+
+        <div>
+          <label className="block text-xs text-gray-600 mb-1">Tamaño</label>
+          <div className="flex gap-2">
+            <select
+              value={width}
+              onChange={e => setWidth(Number(e.target.value))}
+              className="flex-1 p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+            >
+              <option value={512}>512</option>
+              <option value={768}>768</option>
+              <option value={1024}>1024</option>
+              <option value={1280}>1280</option>
+              <option value={1536}>1536</option>
+            </select>
+            <span className="flex items-center text-gray-400">×</span>
+            <select
+              value={height}
+              onChange={e => setHeight(Number(e.target.value))}
+              className="flex-1 p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+            >
+              <option value={512}>512</option>
+              <option value={768}>768</option>
+              <option value={1024}>1024</option>
+              <option value={1280}>1280</option>
+              <option value={1536}>1536</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <button
+        onClick={handleGenerate}
+        disabled={loading || !prompt.trim()}
+        className="w-full py-3 bg-green-600 text-white rounded-lg font-medium hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+      >
+        {loading ? (
+          <>
+            <Loader2 className="w-5 h-5 animate-spin" />
+            Generando...
+          </>
+        ) : (
+          'Generar imagen'
+        )}
+      </button>
+
+      {error && (
+        <p className="text-red-500 text-sm mt-3 flex items-center gap-1">
+          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
+          {error}
+        </p>
+      )}
+
+      {result && (
+        <div className="mt-4 space-y-3 animate-fade-in">
+          <div className="relative">
+            <img
+              src={result}
+              alt={prompt}
+              className="w-full max-h-96 object-contain rounded-lg border border-gray-200"
+            />
+            <div className="absolute top-2 right-2 flex gap-1">
+              <button
+                onClick={handleCopyMarkdown}
+                className="p-2 bg-white/90 rounded-lg hover:bg-white shadow text-gray-600"
+                title="Copiar markdown"
+              >
+                {copied ? <Check className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4" />}
+              </button>
+              <button
+                onClick={handleDownload}
+                className="p-2 bg-white/90 rounded-lg hover:bg-white shadow text-gray-600"
+                title="Descargar"
+              >
+                <Download className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-gray-500 text-center">
+            Prompt: "{prompt}" • Modelo: {selectedModel.name} • {width}×{height}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

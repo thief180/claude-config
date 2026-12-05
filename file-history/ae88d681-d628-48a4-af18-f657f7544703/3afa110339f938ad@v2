@@ -1,0 +1,133 @@
+# Proyecto: LinkedIn Job Auto-Applier — <FECHA>
+
+## Stack & Entorno
+- SO Base: Windows 10/11 + WSL2 (Ubuntu 22.04) — **nunca host directo sin aislamiento**
+- Lenguajes: Python 3.11+ (tipado estricto `typing`, `pydantic`), TypeScript/Node.js 20+ (Playwright)
+- Browser Automation: Playwright (Chromium/Firefox) con perfiles persistentes
+- Base de datos: SQLite (local) → export JSONL para reporting
+- Versionado: Git (rama por fase: `recon`, `matching`, `application`, `tracking`, `reporting`)
+- Secrets: 1Password CLI / Bitwarden CLI / OS keyring — **nunca en repo**
+
+---
+
+## REGLAS CRÍTICAS DE ENGAGEMENT (Inquebrantables)
+
+### 1. STRICT SCOPE — Solo interactuar con LinkedIn dentro de parámetros definidos
+- Prohibido: scrappear masivamente, exceder rate limits, evadir bot detection
+- Prohibido: aplicar a empleos fuera de `scope/job_criteria.json`
+- Prohibido: usar credenciales de terceros, cuentas compartidas, bots farm
+- El hook `validate_scope.py` bloquea **antes** de ejecutar acciones fuera de criterios
+
+### 2. NO DESTRUCTIVE ACTIONS — Prohibido ejecutar:
+- Spam masivo a recruiters o companies
+- Manipulación de DOM para evadir controles (captcha bypass, etc.)
+- Creación de perfiles falsos, identity theft
+- Acciones que violen TOS de LinkedIn (User Agreement, Professional Community Policies)
+- Envío de mensajes no solicitados en masa (spam)
+
+### 3. ÉTICA & TRANSPARENCIA — Todo script/herramienta debe:
+- Registrar timestamp ISO8601, acción exacta, resultado en `logs/operations.log`
+- **NUNCA** mentir en aplicaciones: solo skills/experiencia reales del CV
+- Adaptar CV **honestamente**: reordenar, destacar, reformular — **nunca inventar**
+- Respetar `robots.txt` y rate limits razonables (mín 30s entre requests)
+- Identificarse como automatización si se contacta humanos (recruiters)
+
+### 4. CADENA DE CUSTODIA — Evidencia en `evidence/`:
+- Solo append, nunca modificar/sobrescribir/borrar
+- Hash SHA-256 verificado al ingreso y al cierre
+- Copias de trabajo en `evidence/processed/` — originales intocables en `evidence/raw/`
+- Screenshots de cada aplicación con metadatos EXIF (timestamp, URL, job ID)
+
+### 5. CALIDAD SOBRE CANTIDAD — Priorizar match real sobre volumen
+- Score de compatibilidad ≥ 70% para auto-aplicar
+- Score 50-70% → revisión manual (cola `pending_review`)
+- Score < 50% → rechazar automáticamente con log
+
+---
+
+## ESTÁNDARES DE CÓDIGO
+- Python: `pyproject.toml` + `ruff` + `mypy --strict` + `pytest`
+- TypeScript: `tsconfig.json` strict, `eslint`, `prettier`, `vitest`
+- Salida estructurada: JSON Lines (`jsonl`) o JSON Schema validado
+- Argumentos: `argparse` / `clap` / `commander` — **nunca** `sys.argv` raw
+- Config: `pydantic-settings` / `zod` — validación estricta
+
+---
+
+## FLUJO DE TRABAJO DIARIO
+1. `/clear` al iniciar fase nueva — contexto limpio
+2. Especificar en `docs/` antes de ejecutar (job criteria, matching strategy)
+3. Subagente especializado por fase — no chat monolítico
+4. Commit atómico por feature/fix: `feat/<phase>/<feature>`
+5. Validación automática: hooks ejecutan `mypy`, `ruff`, `pytest` en cada Write/Edit
+6. Documentar aplicación **inmediatamente** via `application-tracker` — evidencia fresca
+
+---
+
+## ARQUITECTURA DE SUBAGENTES (11 especializados)
+
+| Agente | Modelo | Misión |
+|--------|--------|--------|
+| `cv-parser` | Sonnet | Parsear CV (docx/pdf/txt) → structured JSON: skills, experience, education, projects |
+| `job-scraper` | Sonnet | Buscar empleos en LinkedIn (API no oficial + Playwright), filtros, paginación, anti-detection |
+| `job-analyzer` | Opus | Analizar JD: extraer requirements (hard/soft), keywords, seniority, tech stack, culture signals |
+| `matching-engine` | Opus | Calcular match score CV↔JD: skills overlap, experience relevance, keyword density, semantic similarity |
+| `cv-tailor` | Opus | Adaptar CV honesto: reordenar skills, destacar projects relevantes, rewrite bullets para JD keywords |
+| `cover-letter-writer` | Sonnet | Generar cover letter personalizada: hook, match evidence, motivation, call-to-action |
+| `application-submitter` | Sonnet | Automatizar apply: Easy Apply, external redirect, form filling, file upload, confirmation capture |
+| `application-tracker` | Sonnet | Registrar aplicación: job_id, company, role, date, status, match_score, artifacts (screenshots, PDFs) |
+| `recruiter-responder` | Opus | Responder mensajes de recruiters: templates contextuales, scheduling, negotiation prep |
+| `ats-optimizer` | Sonnet | Validar CV vs ATS: keyword density, format parsing, section headers, file type compatibility |
+| `opsec-validator` | Opus | Validar ética/legal: rate limits, TOS compliance, no false claims, data privacy, audit trail |
+
+---
+
+## FASES DEL PROYECTO (Metodología adaptada)
+
+### Fase 0: Setup & CV Ingestion
+- Parsear CV → `cv/structured_cv.json`
+- Definir `scope/job_criteria.json` (keywords, locations, seniority, salary, remote, industries, exclusions)
+- Configurar browser profile (Playwright persistent context)
+- Validar hooks y schemas
+
+### Fase 1: Recon — Job Discovery
+- `job-scraper`: búsqueda programática con filtros
+- Output: `recon/jobs_raw.jsonl`, `recon/jobs_deduped.jsonl`
+- Criterio salida: 0 jobs nuevos en 2h (steady state)
+
+### Fase 2: Analysis — JD Parsing & Enrichment
+- `job-analyzer`: extraer requirements estructurados por job
+- Enriquecer: company info (Glassdoor, Crunchbase), salary estimates, tech stack detection
+- Output: `analysis/jobs_analyzed.jsonl`
+
+### Fase 3: Matching — Scoring & Filtering
+- `matching-engine`: score CV↔JD (0-100)
+- Clasificar: `auto_apply` (≥70), `pending_review` (50-69), `rejected` (<50)
+- Output: `matching/scored_jobs.jsonl`, `matching/auto_apply_queue.jsonl`
+
+### Fase 4: Tailoring — CV & Cover Letter Generation
+- `cv-tailor`: generar CV adaptado por job (máx 3 versiones por job)
+- `cover-letter-writer`: generar cover letter por job
+- `ats-optimizer`: validar cada versión
+- Output: `tailored/cv_<job_id>_v<N>.pdf`, `tailored/cl_<job_id>.pdf`
+
+### Fase 5: Application — Submission & Tracking
+- `application-submitter`: procesar cola `auto_apply_queue`
+- Easy Apply nativo + external redirects + form filling
+- `application-tracker`: registrar cada aplicación con evidencia
+- Output: `applications/applications_log.jsonl`, `evidence/screenshots/`
+
+### Fase 6: Tracking & Follow-up
+- `application-tracker`: monitor status changes (viewed, rejected, interview)
+- `recruiter-responder`: responder inbound messages
+- Re-aplicar / re-tailor si rejected (max 1 retry con CV mejorado)
+
+### Fase 7: Reporting & Analytics
+- Dashboard: applications/week, response rate, interview rate, top keywords, matched skills
+- Weekly report: `reports/weekly/week_<N>.md`
+- Monthly retrospective: `reports/monthly/month_<YYYY-MM>.md`
+
+### Fase 8: Continuous Improvement
+- `opsec-validator`: auditoría ética/legal mensual
+- A/B testing: CV versions, cover letter templates, apply timing
+- Feedback loop: rejected reasons → improve matching/tailoring

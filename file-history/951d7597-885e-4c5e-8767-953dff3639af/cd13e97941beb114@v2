@@ -1,0 +1,204 @@
+//! Fuzzing harness for response engine
+
+use anyhow::Result;
+use libfuzzer_sys::fuzz_target;
+use netsword_response::types::*;
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::SystemTime;
+
+// Fuzz target for action execution
+fuzz_target!(|data: &[u8]| {
+    if data.len() < 20 {
+        return;
+    }
+
+    let action = ResponseAction {
+        id: "fuzz".to_string(),
+        action_type: match data[0] % 20 {
+            0 => ActionType::Log,
+            1 => ActionType::Alert,
+            2 => ActionType::Tag,
+            3 => ActionType::Enrich,
+            4 => ActionType::BlockIp,
+            5 => ActionType::BlockFlow,
+            6 => ActionType::BlockDomain,
+            7 => ActionType::BlockUrl,
+            8 => ActionType::QuarantineHost,
+            9 => ActionType::QuarantineNetwork,
+            10 => ActionType::ResetConnection,
+            11 => ActionType::RateLimit,
+            12 => ActionType::ModifyFirewall,
+            13 => ActionType::ModifyRoute,
+            14 => ActionType::IsolateVlan,
+            15 => ActionType::CapturePacket,
+            16 => ActionType::ExecuteScript,
+            17 => ActionType::Rollback,
+            18 => ActionType::Restore,
+            _ => ActionType::Log,
+        },
+        target: match data[1] % 8 {
+            0 => ActionTarget::Ip(IpAddr::V4(Ipv4Addr::from([
+                data[2], data[3], data[4], data[5],
+            ]))),
+            1 => ActionTarget::Flow(FlowKey {
+                src_ip: IpAddr::V4(Ipv4Addr::from([data[2], data[3], data[4], data[5]])),
+                dst_ip: IpAddr::V4(Ipv4Addr::from([data[6], data[7], data[8], data[9]])),
+                src_port: u16::from_be_bytes([data[10], data[11]]),
+                dst_port: u16::from_be_bytes([data[12], data[13]]),
+                protocol: data[14],
+            }),
+            2 => ActionTarget::Domain("example.com".to_string()),
+            3 => ActionTarget::Url("http://example.com".to_string()),
+            4 => ActionTarget::Host("host.example.com".to_string()),
+            5 => ActionTarget::Network("192.168.1.0/24".to_string()),
+            6 => ActionTarget::Interface("eth0".to_string()),
+            _ => ActionTarget::Vlan(u16::from_be_bytes([data[15], data[16]])),
+        },
+        parameters: std::collections::HashMap::new(),
+        status: ActionStatus::Pending,
+        created_at: SystemTime::now(),
+        expires_at: None,
+        approval_id: None,
+        rollback_info: None,
+    };
+
+    // Test serialization
+    let _ = serde_json::to_string(&action);
+});
+
+// Fuzz target for approval request
+fuzz_target!(|data: &[u8]| {
+    let action = ResponseAction {
+        id: "fuzz".to_string(),
+        action_type: ActionType::BlockIp,
+        target: ActionTarget::Ip(IpAddr::V4(Ipv4Addr::from([
+            data.get(0).copied().unwrap_or(192),
+            data.get(1).copied().unwrap_or(168),
+            data.get(2).copied().unwrap_or(1),
+            data.get(3).copied().unwrap_or(100),
+        ]))),
+        parameters: std::collections::HashMap::new(),
+        status: ActionStatus::PendingApproval,
+        created_at: SystemTime::now(),
+        expires_at: None,
+        approval_id: None,
+        rollback_info: None,
+    };
+
+    let config = ApprovalConfig::default();
+    let request = ApprovalRequest::new(action, &config);
+
+    let _ = serde_json::to_string(&request);
+});
+
+// Fuzz target for approval decision
+fuzz_target!(|data: &[u8]| {
+    let mut approval = Approval {
+        approver: "admin".to_string(),
+        approved: data.get(0).copied().unwrap_or(0) != 0,
+        reason: if data.len() > 1 {
+            Some(String::from_utf8_lossy(&data[1..]).to_string())
+        } else {
+            None
+        },
+        timestamp: SystemTime::now(),
+    };
+
+    let _ = serde_json::to_string(&approval);
+});
+
+// Fuzz target for firewall rule
+fuzz_target!(|data: &[u8]| {
+    if data.len() < 10 {
+        return;
+    }
+
+    let rule = FirewallRule {
+        action: match data[0] % 4 {
+            0 => FirewallAction::Accept,
+            1 => FirewallAction::Drop,
+            2 => FirewallAction::Reject,
+            _ => FirewallAction::Log,
+        },
+        protocol: Some(data[1]),
+        src_ip: Some(IpAddr::V4(Ipv4Addr::from([
+            data[2], data[3], data[4], data[5],
+        ]))),
+        dst_ip: Some(IpAddr::V4(Ipv4Addr::from([
+            data[6], data[7], data[8], data[9],
+        ]))),
+        src_port: Some(u16::from_be_bytes([
+            data.get(10).copied().unwrap_or(0),
+            data.get(11).copied().unwrap_or(0),
+        ])),
+        dst_port: Some(u16::from_be_bytes([
+            data.get(12).copied().unwrap_or(0),
+            data.get(13).copied().unwrap_or(0),
+        ])),
+        interface: None,
+        direction: FirewallDirection::Both,
+    };
+
+    let _ = serde_json::to_string(&rule);
+});
+
+// Fuzz target for quarantine handle
+fuzz_target!(|data: &[u8]| {
+    let handle = QuarantineHandle {
+        host_ip: IpAddr::V4(Ipv4Addr::from([
+            data.get(0).copied().unwrap_or(192),
+            data.get(1).copied().unwrap_or(168),
+            data.get(2).copied().unwrap_or(1),
+            data.get(3).copied().unwrap_or(100),
+        ])),
+        original_vlan: Some(u16::from_be_bytes([
+            data.get(4).copied().unwrap_or(0),
+            data.get(5).copied().unwrap_or(10),
+        ])),
+        quarantine_vlan: u16::from_be_bytes([
+            data.get(6).copied().unwrap_or(0),
+            data.get(7).copied().unwrap_or(254),
+        ]),
+        dhcp_lease_id: if data.len() > 8 {
+            Some(String::from_utf8_lossy(&data[8..]).to_string())
+        } else {
+            None
+        },
+    };
+
+    let _ = serde_json::to_string(&handle);
+});
+
+// Fuzz target for response event
+fuzz_target!(|data: &[u8]| {
+    if data.len() < 15 {
+        return;
+    }
+
+    let event = ResponseEvent {
+        id: "fuzz".to_string(),
+        detection_id: "det-fuzz".to_string(),
+        timestamp: SystemTime::now(),
+        severity: match data[0] % 5 {
+            0 => Severity::Info,
+            1 => Severity::Low,
+            2 => Severity::Medium,
+            3 => Severity::High,
+            _ => Severity::Critical,
+        },
+        rule_id: "rule-fuzz".to_string(),
+        rule_type: "sigma".to_string(),
+        flow_key: FlowKey {
+            src_ip: IpAddr::V4(Ipv4Addr::from([data[1], data[2], data[3], data[4]])),
+            dst_ip: IpAddr::V4(Ipv4Addr::from([data[5], data[6], data[7], data[8]])),
+            src_port: u16::from_be_bytes([data[9], data[10]]),
+            dst_port: u16::from_be_bytes([data[11], data[12]]),
+            protocol: data[13],
+        },
+        protocol: Protocol::Tcp,
+        mitre_techniques: vec!["T1021".to_string()],
+        metadata: std::collections::HashMap::new(),
+    };
+
+    let _ = serde_json::to_string(&event);
+});

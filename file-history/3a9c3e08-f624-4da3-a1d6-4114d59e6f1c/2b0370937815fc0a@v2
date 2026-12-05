@@ -1,0 +1,103 @@
+<#
+.SYNOPSIS
+    Launch all 14 agents overnight - fully automated, no manual intervention needed.
+    Runs via WSL tmux, auto-accepts permission prompts.
+
+.DESCRIPTION
+    This script launches the complete agent swarm for the Korean Skincare Dropshipping platform.
+    It uses WSL to run tmux sessions with Claude Code agents.
+    The launch script auto-accepts the initial permission prompts.
+
+.EXAMPLE
+    .\launch-agents-nightly.ps1
+    .\launch-agents-nightly.ps1 -AgentGroup core
+    .\launch-agents-nightly.ps1 -AgentGroup marketing
+#>
+
+param(
+    [ValidateSet('all', 'core', 'marketing')]
+    [string]$AgentGroup = 'all',
+
+    [switch]$KillExisting,
+
+    [switch]$ShowStatus,
+
+    [switch]$ShowLogs,
+
+    [string]$LogSession = 'kbeauty-planner'
+)
+
+# Check if WSL is available
+if (-not (Get-Command wsl -ErrorAction SilentlyContinue)) {
+    Write-Error "WSL not found. Install with: wsl --install"
+    exit 1
+}
+
+$ProjectRoot = "C:\Users\Luciano\korean-skincare-dropshipping"
+$WslPath = "/mnt/c/Users/Luciano/korean-skincare-dropshipping"
+
+# Convert Windows path to WSL path
+$ScriptPath = "$WslPath/.claude/agents/launch-agents.sh"
+
+if ($KillExisting) {
+    Write-Host "🛑 Killing all existing agent sessions..." -ForegroundColor Yellow
+    wsl --exec bash -c "cd '$WslPath' && .claude/agents/launch-agents.sh kill"
+    exit 0
+}
+
+if ($ShowStatus) {
+    Write-Host "📊 Agent Session Status:" -ForegroundColor Cyan
+    wsl --exec bash -c "tmux list-sessions 2>/dev/null | grep kbeauty || echo '  (none running)'"
+    exit 0
+}
+
+if ($ShowLogs) {
+    Write-Host "📜 Logs for $LogSession:" -ForegroundColor Cyan
+    wsl --exec bash -c "tmux capture-pane -t '$LogSession' -p -S -200"
+    exit 0
+}
+
+Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host "  KBeauty Agent Launcher - Overnight Mode" -ForegroundColor Green
+Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host ""
+Write-Host "Project: $ProjectRoot" -ForegroundColor Cyan
+Write-Host "Agent Group: $AgentGroup" -ForegroundColor Cyan
+Write-Host "Mode: Fully automated (auto-accepts permission prompts)" -ForegroundColor Cyan
+Write-Host ""
+
+# Verify Docker stack is running
+Write-Host "🔍 Checking Docker stack..." -ForegroundColor Yellow
+$DockerStatus = wsl --exec bash -c "cd '$WslPath' && docker compose -f packages/devops/docker/docker-compose.max.yml ps --format 'table {{.Service}}\t{{.Status}}' 2>/dev/null"
+if ($LASTEXITCODE -ne 0 -or $DockerStatus -notmatch 'Healthy|Running') {
+    Write-Warning "Docker stack may not be fully healthy. Starting anyway..."
+    $DockerStatus
+} else {
+    Write-Host "✅ Docker stack running" -ForegroundColor Green
+}
+
+Write-Host ""
+Write-Host "🚀 Launching agents via WSL tmux..." -ForegroundColor Green
+Write-Host "   (This will create 14 tmux sessions, each running a Claude agent)" -ForegroundColor Gray
+Write-Host ""
+
+# Launch agents
+wsl --exec bash -c "cd '$WslPath' && .claude/agents/launch-agents.sh $AgentGroup"
+
+Write-Host ""
+Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host "  ✅ Agents launched! They will run overnight automatically." -ForegroundColor Green
+Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host ""
+Write-Host "📋 Monitoring commands (run tomorrow):" -ForegroundColor Cyan
+Write-Host "   .\launch-agents-nightly.ps1 -ShowStatus" -ForegroundColor Gray
+Write-Host "   .\launch-agents-nightly.ps1 -ShowLogs -LogSession kbeauty-planner" -ForegroundColor Gray
+Write-Host "   .\launch-agents-nightly.ps1 -KillExisting" -ForegroundColor Gray
+Write-Host ""
+Write-Host "🌐 Access points:" -ForegroundColor Cyan
+Write-Host "   Admin Dashboard:  http://localhost:3001" -ForegroundColor Gray
+Write-Host "   Customer Storefront: http://localhost:3002" -ForegroundColor Gray
+Write-Host "   Grafana:          http://localhost:3030 (admin/admin123)" -ForegroundColor Gray
+Write-Host "   Redis Commander:  http://localhost:8081 (admin/admin123)" -ForegroundColor Gray
+Write-Host ""
+Write-Host "💤 Sleep well - agents are working!" -ForegroundColor Green

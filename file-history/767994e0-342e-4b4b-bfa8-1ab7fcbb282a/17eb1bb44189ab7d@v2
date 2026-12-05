@@ -1,0 +1,269 @@
+{
+  "version": "14.23.1",
+  "patch": "14.23",
+  "timestamp": "2026-11-21T00:00:00Z",
+  "runes": {
+    "precision": {
+      "id": 8000,
+      "name": "Precision",
+      "icon": "precision.png",
+      "keystones": [
+        {
+          "id": 8005,
+          "name": "Press the Attack",
+          "description": "Damaging an enemy champion with 3 consecutive basic attacks exposes them, dealing 40-180 bonus adaptive damage and making them take 8-12% more damage from all sources for 6s.",
+          "bestOn": ["ADC", "Top", "Jungle"],
+          "playstyle": "Extended trades, auto-attack reliant champions"
+        },
+        {
+          "id": 8008,
+          "name": "Lethal Tempo",
+          "description": "Damaging a champion grants 40-110% Attack Speed (based on level) for 6s, allowing you to temporarily exceed the attack speed cap. 6s cooldown.",
+          "bestOn": ["ADC", "Top", "Jungle"],
+          "playstyle": "Extended fights, on-hit builds, attack speed scalers"
+        },
+        {
+          "id": 8021,
+          "name": "Fleet Footwork",
+          "description": "Energized attacks heal for 20-60% of damage dealt (30% vs minions) and grant 20% Movement Speed for 1s.",
+          "bestOn": ["ADC", "Mid"],
+          "playstyle": "Kiting, sustain in lane, poke matchups"
+        },
+        {
+          "id": 8010,
+          "name": "Conqueror",
+          "description": "Damaging enemy champions grants 2-6 stacks of Conqueror for 6s (max 12 stacks). Each stack grants 1.2-2.7% Adaptive Force. At 12 stacks, heal for 9% of post-mitigation damage dealt.",
+          "bestOn": ["Top", "Jungle", "Mid"],
+          "playstyle": "Extended fights, bruisers, melee carries"
+        }
+      ],
+      "minor": [
+        {"id": 9111, "name": "Overheal", "description": "Excess healing converts to a shield. Gain 1% Life Steal per 1% missing health."},
+        {"id": 9101, "name": "Triumph", "description": "Takedowns restore 12% missing health and grant 20 gold."},
+        {"id": 9104, "name": "Presence of Mind", "description": "Takedowns restore 15% maximum mana. Basic attacks vs champions restore mana."},
+        {"id": 9105, "name": "Coup de Grace", "description": "Deal 8% more damage to champions below 40% health."},
+        {"id": 9103, "name": "Cut Down", "description": "Deal up to 15% more damage to champions with higher max health than you."},
+        {"id": 9102, "name": "Last Stand", "description": "Deal up to 12% more damage the lower your health."}
+      ]
+    },
+    "domination": {
+      "id": 8100,
+      "name": "Domination",
+      "icon": "domination.png",
+      "keystones": [
+        {
+          "id": 8128,
+          "name": "Electrocute",
+          "description": "Hitting a champion with 3 separate attacks or abilities within 3s deals 30-220 bonus adaptive damage. 25s cooldown.",
+          "bestOn": ["Mid", "Jungle", "Support"],
+          "playstyle": "Burst combo, assassins, poke mages"
+        },
+        {
+          "id": 8124,
+          "name": "Predator",
+          "description": "Active: Channel 1.5s to gain 45% Movement Speed for 10s. Next basic attack or ability deals 60-160 bonus adaptive damage and slows by 75% for 1s. 90s cooldown.",
+          "bestOn": ["Jungle", "Support", "Top"],
+          "playstyle": "Ganking, roaming, engage supports"
+        },
+        {
+          "id": 8105,
+          "name": "Dark Harvest",
+          "description": "Damaging champions below 50% health harvests their soul, dealing 20-60 bonus adaptive damage and permanently gaining 3 ability power / 2 attack damage. Max 300 stacks.",
+          "bestOn": ["Mid", "Jungle", "ADC"],
+          "playstyle": "Scaling, execute damage, poke champs"
+        },
+        {
+          "id": 8106,
+          "name": "Hail of Blades",
+          "description": "Basic attacks vs champions grant 110% Attack Speed for 3 attacks. 10s cooldown.",
+          "bestOn": ["ADC", "Jungle", "Support"],
+          "playstyle": "Short trades, 3-hit combos, assassins"
+        }
+      ],
+      "minor": [
+        {"id": 9114, "name": "Cheap Shot", "description": "Deal 12-36 bonus true damage to impaired enemies. 4s cooldown."},
+        {"id": 9113, "name": "Taste of Blood", "description": "Damaging a champion heals for 18-70. 20s cooldown."},
+        {"id": 9112, "name": "Sudden Impact", "description": "After using a dash, blink, or teleport, gain 9 Lethality and 7 Magic Penetration for 5s."},
+        {"id": 9124, "name": "Ravenous Hunter", "description": "Heal for 2.5% of damage dealt. 5 stacks from takedowns."},
+        {"id": 9125, "name": "Ingenious Hunter", "description": "10% Item Haste per stack. 5 stacks from takedowns."},
+        {"id": 9126, "name": "Relentless Hunter", "description": "7% Movement Speed out of combat per stack. 5 stacks from takedowns."},
+        {"id": 9127, "name": "Ultimate Hunter", "description": "6% Ultimate Haste per stack. 5 stacks from takedowns."}
+      ]
+    },
+    "sorcery": {
+      "id": 8200,
+      "name": "Sorcery",
+      "icon": "sorcery.png",
+      "keystones": [
+        {
+          "id": 8214,
+          "name": "Summon Aery",
+          "description": "Your attacks and abilities against champions send Aery to deal 20-80 bonus adaptive damage or shield an ally for 30-100. 2s cooldown.",
+          "bestOn": ["Support", "Mid", "Top"],
+          "playstyle": "Poke, shielding, utility mages"
+        },
+        {
+          "id": 8229,
+          "name": "Arcane Comet",
+          "description": "Damaging an ability deals 30-100 bonus adaptive damage. Cooldown reduced by 20% on ability hit. 20-10s cooldown.",
+          "bestOn": ["Mid", "Support"],
+          "playstyle": "Poke mages, long-range abilities"
+        },
+        {
+          "id": 8230,
+          "name": "Phase Rush",
+          "description": "Hitting a champion with 3 separate attacks or abilities grants 75% Movement Speed and 75% Slow Resistance for 3s. 20s cooldown.",
+          "bestOn": ["Top", "Mid", "Jungle"],
+          "playstyle": "Kiting, engage/disengage, battle mages"
+        },
+        {
+          "id": 8236,
+          "name": "Storm Surge",
+          "description": "After dealing damage 3 times within 4s, next ability deals 35-100 bonus magic damage and grants 20% Movement Speed for 2s.",
+          "bestOn": ["Mid", "ADC"],
+          "playstyle": "Rapid spell casters, combo mages"
+        }
+      ],
+      "minor": [
+        {"id": 8224, "name": "Nullifying Orb", "description": "Gain a magic shield when below 30% HP. 90s cooldown."},
+        {"id": 8226, "name": "Manaflow Band", "description": "Hitting champions with abilities grants 25 max mana. Max 250 mana."},
+        {"id": 8275, "name": "Nimbus Cloak", "description": "Casting summoner spell grants 15% MS and 100-200 decaying MS. 60s cooldown."},
+        {"id": 8210, "name": "Transcendence", "description": "Gain 10% Ability Haste at level 10. Takedowns refund 20% ultimate CD."},
+        {"id": 8234, "name": "Celerity", "description": "Gain 3% bonus Movement Speed. Gain 6% more if you have MS bonuses."},
+        {"id": 8233, "name": "Absolute Focus", "description": "Deal 6% more damage while above 70% health."},
+        {"id": 8237, "name": "Scorch", "description": "Damaging champions burns them for 15-30 adaptive damage. 10s cooldown."},
+        {"id": 8232, "name": "Waterwalking", "description": "Gain 15-55 MS and 10-30 AP/AD in river."}
+      ]
+    },
+    "resolve": {
+      "id": 8400,
+      "name": "Resolve",
+      "icon": "resolve.png",
+      "keystones": [
+        {
+          "id": 8437,
+          "name": "Grasp of the Undying",
+          "description": "Every 4s in combat, next attack deals 3% max HP bonus magic damage and heals for 1.5% max HP. Grants 5 permanent max HP on hit vs champions.",
+          "bestOn": ["Top", "Jungle", "Support"],
+          "playstyle": "Tank, extended trades, scaling HP"
+        },
+        {
+          "id": 8439,
+          "name": "Aftershock",
+          "description": "Immobilizing an enemy champion grants 80-160 Armor and MR for 2.5s. After 2.5s, deal 55-185 magic damage to nearby enemies.",
+          "bestOn": ["Support", "Top", "Jungle"],
+          "playstyle": "CC tanks, engage supports"
+        },
+        {
+          "id": 8465,
+          "name": "Guardian",
+          "description": "Healing/shielding an ally or being healed/shielded grants 40-120 Armor and MR to both for 2.5s. 15s cooldown.",
+          "bestOn": ["Support"],
+          "playstyle": "Protect allies, enchanters"
+        }
+      ],
+      "minor": [
+        {"id": 8446, "name": "Demolish", "description": "Basic attack vs turret deals 120% AD + 25% max HP bonus. 4s charge."},
+        {"id": 8463, "name": "Font of Life", "description": "Impaired enemies marked. Allies attacking them heal for 1-3% max HP."},
+        {"id": 8401, "name": "Shield Bash", "description": "Gain 15-30 Armor/MR while shielded. Next attack deals 8-18% shield as bonus damage."},
+        {"id": 8429, "name": "Conditioning", "description": "After 12 minutes, gain 9% Armor and MR."},
+        {"id": 8444, "name": "Second Wind", "description": "Regenerate 3% missing HP over 10s after taking champion damage."},
+        {"id": 8473, "name": "Bone Plating", "description": "After taking champion damage, next 3 spells deal 30-60 less damage. 45s cooldown."},
+        {"id": 8475, "name": "Overgrowth", "description": "Gain 0.2% max HP per minion death. Max 150 HP."},
+        {"id": 8451, "name": "Revitalize", "description": "Heals/shields increased by 5%. 10% more on targets below 40% HP."},
+        {"id": 8453, "name": "Unflinching", "description": "Gain 10-30% Tenacity and Slow Resistance. 20% more when below 50% HP."}
+      ]
+    },
+    "inspiration": {
+      "id": 8300,
+      "name": "Inspiration",
+      "icon": "inspiration.png",
+      "keystones": [
+        {
+          "id": 8351,
+          "name": "Glacial Augment",
+          "description": "Basic attacks vs champions apply 30% slow for 1s. Immobilized enemies take 15% more damage. 8s cooldown per target.",
+          "bestOn": ["Support", "Top", "ADC"],
+          "playstyle": "Utility, kiting, engage/disengage"
+        },
+        {
+          "id": 8360,
+          "name": "Unsealed Spellbook",
+          "description": "Swap summoner spells while out of combat. Swaps have 15-25s cooldown. Gain 15% Summoner Spell Haste.",
+          "bestOn": ["Mid", "Top", "Support"],
+          "playstyle": "Flexibility, adaptive summoners"
+        },
+        {
+          "id": 8369,
+          "name": "First Strike",
+          "description": "Dealing damage before combat grants 12% bonus gold from damage dealt for 3s. 25s cooldown.",
+          "bestOn": ["ADC", "Mid", "Top"],
+          "playstyle": "Poke, gold scaling, ranged champs"
+        }
+      ],
+      "minor": [
+        {"id": 8306, "name": "Hextech Flashtraption", "description": "Gain Hexflash: Channel to blink to a new location. 20s cooldown."},
+        {"id": 8304, "name": "Magical Footwear", "description": "Free boots at 12 minutes. Gain 10 MS per takedown."},
+        {"id": 8313, "name": "Perfect Timing", "description": "Gain free Stopwatch. Stopwatch upgrades grant 5% Item Haste."},
+        {"id": 8321, "name": "Futures Market", "description": "Can go into debt up to 250 gold. 50 gold fee."},
+        {"id": 8316, "name": "Minion Dematerializer", "description": "Execute minion for gold. Cannons grant more."},
+        {"id": 8345, "name": "Biscuit Delivery", "description": "Receive a biscuit every 2:30. Max 6 biscuits."},
+        {"id": 8347, "name": "Cosmic Insight", "description": "18% Summoner Spell Haste, 10% Item Haste, 25% Trinket CD reduction."},
+        {"id": 8352, "name": "Time Warp Tonic", "description": "Potions/elixirs grant 5% MS. Instant health/mana restoration."},
+        {"id": 8410, "name": "Approach Velocity", "description": "Gain 15% MS toward impaired enemies."}
+      ]
+    },
+    "statShards": {
+      "offense": [
+        {"id": 5008, "name": "Adaptive Force", "description": "+9 Adaptive Force"},
+        {"id": 5005, "name": "Attack Speed", "description": "+10% Attack Speed"},
+        {"id": 5007, "name": "Ability Haste", "description": "+8 Ability Haste"}
+      ],
+      "flex": [
+        {"id": 5008, "name": "Adaptive Force", "description": "+9 Adaptive Force"},
+        {"id": 5002, "name": "Armor", "description": "+6 Armor"},
+        {"id": 5003, "name": "Magic Resist", "description": "+8 Magic Resist"},
+        {"id": 5004, "name": "Health", "description": "+15-140 Health (scales with level)"},
+        {"id": 5005, "name": "Attack Speed", "description": "+10% Attack Speed"},
+        {"id": 5007, "name": "Ability Haste", "description": "+8 Ability Haste"}
+      ],
+      "defense": [
+        {"id": 5001, "name": "Health", "description": "+15-140 Health (scales with level)"},
+        {"id": 5002, "name": "Armor", "description": "+6 Armor"},
+        {"id": 5003, "name": "Magic Resist", "description": "+8 Magic Resist"}
+      ]
+    }
+  },
+  "recommendedPages": {
+    "ADC": {
+      "primary": "Precision",
+      "secondary": "Domination",
+      "keystones": ["Press the Attack", "Lethal Tempo", "Fleet Footwork"],
+      "statShards": ["Adaptive Force", "Attack Speed", "Armor"]
+    },
+    "Mid": {
+      "primary": "Sorcery",
+      "secondary": "Domination",
+      "keystones": ["Electrocute", "Arcane Comet", "Summon Aery", "Phase Rush"],
+      "statShards": ["Adaptive Force", "Adaptive Force", "Armor"]
+    },
+    "Top": {
+      "primary": "Resolve",
+      "secondary": "Precision",
+      "keystones": ["Grasp of the Undying", "Conqueror", "Phase Rush", "Aftershock"],
+      "statShards": ["Adaptive Force", "Armor", "Magic Resist"]
+    },
+    "Jungle": {
+      "primary": "Precision",
+      "secondary": "Domination",
+      "keystones": ["Conqueror", "Electrocute", "Predator", "Dark Harvest"],
+      "statShards": ["Adaptive Force", "Attack Speed", "Armor"]
+    },
+    "Support": {
+      "primary": "Resolve",
+      "secondary": "Inspiration",
+      "keystones": ["Guardian", "Aftershock", "Summon Aery", "Glacial Augment"],
+      "statShards": ["Adaptive Force", "Armor", "Magic Resist"]
+    }
+  }
+}

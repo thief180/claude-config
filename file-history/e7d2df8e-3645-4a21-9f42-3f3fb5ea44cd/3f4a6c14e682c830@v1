@@ -1,0 +1,77 @@
+# Build stage
+FROM node:20-slim AS builder
+
+WORKDIR /app
+
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+# Copy all package.json files and lockfiles
+COPY package*.json ./
+COPY turbo.json ./
+COPY tsconfig.json ./
+COPY packages/admin-dashboard/package*.json ./packages/admin-dashboard/
+COPY packages/ui-components/package*.json ./packages/ui-components/
+COPY packages/utils/package*.json ./packages/utils/
+COPY packages/database/package*.json ./packages/database/
+COPY packages/auth/package*.json ./packages/auth/
+COPY packages/rate-limiter/package*.json ./packages/rate-limiter/
+COPY packages/social-worker/package*.json ./packages/social-worker/
+COPY packages/customer-storefront/package*.json ./packages/customer-storefront/
+COPY packages/api-gateway/package*.json ./packages/api-gateway/
+
+# Install dependencies at root (includes tailwindcss)
+RUN npm install --workspaces --include-workspace-root --legacy-peer-deps
+
+# Copy source files
+COPY packages/admin-dashboard/src ./packages/admin-dashboard/src
+COPY packages/admin-dashboard/public ./packages/admin-dashboard/public
+COPY packages/admin-dashboard/tsconfig.json ./packages/admin-dashboard/
+COPY packages/admin-dashboard/next.config.js ./packages/admin-dashboard/
+COPY packages/admin-dashboard/tailwind.config.ts ./packages/admin-dashboard/
+COPY packages/ui-components/src ./packages/ui-components/src
+COPY packages/ui-components/tsconfig.json ./packages/ui-components/
+COPY packages/utils/src ./packages/utils/src
+COPY packages/utils/tsconfig.json ./packages/utils/
+COPY packages/database/src ./packages/database/src
+COPY packages/database/tsconfig.json ./packages/database/
+COPY packages/database/prisma ./packages/database/prisma
+COPY packages/auth/src ./packages/auth/src
+COPY packages/auth/tsconfig.json ./packages/auth/
+COPY packages/customer-storefront/src ./packages/customer-storefront/src
+COPY packages/customer-storefront/public ./packages/customer-storefront/public
+COPY packages/customer-storefront/tsconfig.json ./packages/customer-storefront/
+COPY packages/customer-storefront/next.config.js ./packages/customer-storefront/
+COPY packages/customer-storefront/tailwind.config.ts ./packages/customer-storefront/
+
+# Generate Prisma client
+RUN npx prisma generate --schema=./packages/database/prisma/schema.prisma
+
+# Build packages in dependency order
+WORKDIR /app
+RUN cd packages/utils && npm run build
+RUN cd packages/database && npm run build
+RUN cd packages/ui-components && npm run build
+RUN cd packages/admin-dashboard && npm run build
+
+# Production stage
+FROM node:20-slim AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 1001 nodejs
+RUN useradd --system --uid 1001 --gid 1001 --no-create-home --shell /bin/bash nextjs
+
+# Copy standalone output
+COPY --from=builder /app/packages/admin-dashboard/.next/standalone /app/
+COPY --from=builder /app/packages/admin-dashboard/.next/static /app/packages/admin-dashboard/.next/static
+COPY --from=builder /app/packages/admin-dashboard/public /app/public
+
+USER nextjs
+
+EXPOSE 3001
+
+CMD ["node", "/app/packages/admin-dashboard/server.js"]

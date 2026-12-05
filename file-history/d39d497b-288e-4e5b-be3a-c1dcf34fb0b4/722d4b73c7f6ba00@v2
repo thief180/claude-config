@@ -1,0 +1,672 @@
+//! Client fingerprinting: client profiling, MAC randomization detection
+
+use anyhow::Result;
+use macaddr::MacAddr6;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info};
+
+use crate::monitor::{WifiFrame, RadiotapParsed};
+
+/// Client fingerprinter
+pub struct ClientFingerprinter {
+    config: FingerprintingConfig,
+    client_profiles: Arc<RwLock<HashMap<String, ClientProfile>>>,
+    probe_cache: Arc<RwLock<HashMap<String, ProbeCacheEntry>>>,
+    oui_database: Arc<HashMap<u32, String>>,
+}
+
+/// Client profile
+#[derive(Debug, Clone)]
+struct ClientProfile {
+    mac: String,
+    hashed_mac: Option<String>,
+    first_seen: SystemTime,
+    last_seen: SystemTime,
+    ssids: HashSet<String>,
+    vendor_ies: Vec<VendorIE>,
+    capabilities: ClientCapabilities,
+    device_type: Option<DeviceType>,
+    os_fingerprint: Option<String>,
+    mac_randomized: bool,
+    sequence_numbers: Vec<u16>,
+    probe_count: u64,
+    channels_seen: HashSet<u32>,
+    supported_rates: Vec<f32>,
+    ht_capabilities: Option<HtCapabilities>,
+    vht_capabilities: Option<VhtCapabilities>,
+    he_capabilities: Option<HeCapabilities>,
+}
+
+/// Vendor-specific Information Element
+#[derive(Debug, Clone)]
+struct VendorIE {
+    oui: [u8; 3],
+    data: Vec<u8>,
+}
+
+/// Client capabilities
+#[derive(Debug, Clone, Default)]
+struct ClientCapabilities {
+    ht_capabilities: bool,
+    vht_capabilities: bool,
+    he_capabilities: bool,
+    wmm: bool,
+    power_save: bool,
+    rx_stbc: u8,
+    tx_stbc: bool,
+    max_amsdu: u8,
+    max_ampdu: u8,
+    supported_channels: Vec<u32>,
+}
+
+/// HT capabilities
+#[derive(Debug, Clone)]
+struct HtCapabilities {
+    ldpc: bool,
+    channel_width: bool,
+    sm_power_save: u8,
+    greenfield: bool,
+    short_gi_20: bool,
+    short_gi_40: bool,
+    tx_stbc: bool,
+    rx_stbc: u8,
+    ht_delayed_block_ack: bool,
+    max_amsdu: bool,
+    dsss_cck_40: bool,
+    psmp: bool,
+    forty_mhz_intolerant: bool,
+    lsig_txop_protection: bool,
+}
+
+/// VHT capabilities
+#[derive(Debug, Clone)]
+struct VhtCapabilities {
+    max_mpdu: u16,
+    supported_channel_width: u8,
+    rx_ldpc: bool,
+    short_gi_80: bool,
+    short_gi_160: bool,
+    tx_stbc: bool,
+    rx_stbc: u8,
+    su_beamformer: bool,
+    su_beamformee: bool,
+    mu_beamformer: bool,
+    mu_beamformee: bool,
+    vht_txop_ps: bool,
+    htc_vht: bool,
+    max_ampdu_len: u8,
+    vht_link_adapt: u8,
+    rx_ant_pattern: bool,
+    tx_ant_pattern: bool,
+}
+
+/// HE capabilities
+#[derive(Debug, Clone)]
+struct HeCapabilities {
+    he_mac_cap: [u8; 6],
+    he_phy_cap: [u8; 11],
+    rx_mcs_nss: Vec<u16>,
+    tx_mcs_nss: Vec<u16>,
+    ppe_thresholds: Option<Vec<u8>>,
+}
+
+/// Device type classification
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DeviceType {
+    Smartphone,
+    Laptop,
+    Tablet,
+    IoT,
+    AccessPoint,
+    Printer,
+    SmartTV,
+    GamingConsole,
+    Wearable,
+    Unknown,
+}
+
+/// Probe request cache entry
+#[derive(Debug, Clone)]
+struct ProbeCacheEntry {
+    ssid: String,
+    seen_count: u32,
+    first_seen: SystemTime,
+    last_seen: SystemTime,
+    signal_dbm: i32,
+    directed: bool,
+    channel: u32,
+}
+
+/// Client fingerprinting configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FingerprintingConfig {
+    pub enabled: bool,
+    pub mac_randomization_detection: bool,
+    pub probe_analysis: bool,
+    pub mac_hashing: bool,
+    pub retention_secs: u64,
+    pub device_classification: bool,
+    pub track_sequence_numbers: bool,
+    pub entropy_threshold: f64,
+}
+
+impl Default for FingerprintingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mac_randomization_detection: true,
+            probe_analysis: true,
+            mac_hashing: false,
+            retention_secs: 3600,
+            device_classification: true,
+            track_sequence_numbers: true,
+            entropy_threshold: 3.5,
+        }
+    }
+}
+
+impl ClientFingerprinter {
+    /// Create a new client fingerprinter
+    pub fn new(config: FingerprintingConfig) -> Self {
+        info!("Initializing client fingerprinter");
+
+        // Build OUI database
+        let mut oui_db = HashMap::new();
+        oui_db.insert(0x000C29, "VMware".to_string());
+        oui_db.insert(0x00163E, "Xensource".to_string());
+        oui_db.insert(0x005056, "VMware".to_string());
+        oui_db.insert(0x080027, "PCS Systemtechnik/Oracle".to_string());
+        oui_db.insert(0x000569, "VMware".to_string());
+        // Apple
+        oui_db.insert(0x000393, "Apple".to_string());
+        oui_db.insert(0x000A95, "Apple".to_string());
+        oui_db.insert(0x0017F2, "Apple".to_string());
+        oui_db.insert(0x001B63, "Apple".to_string());
+        oui_db.insert(0x001CB3, "Apple".to_string());
+        oui_db.insert(0x001EC9, "Apple".to_string());
+        oui_db.insert(0x0021E9, "Apple".to_string());
+        oui_db.insert(0x002312, "Apple".to_string());
+        oui_db.insert(0x002332, "Apple".to_string());
+        oui_db.insert(0x00236C, "Apple".to_string());
+        oui_db.insert(0x0023DF, "Apple".to_string());
+        oui_db.insert(0x002500, "Apple".to_string());
+        oui_db.insert(0x00254B, "Apple".to_string());
+        oui_db.insert(0x0025BC, "Apple".to_string());
+        oui_db.insert(0x002608, "Apple".to_string());
+        oui_db.insert(0x00264A, "Apple".to_string());
+        oui_db.insert(0x0026B0, "Apple".to_string());
+        // Add more common OUIs...
+
+        Self {
+            config,
+            client_profiles: Arc::new(RwLock::new(HashMap::new())),
+            probe_cache: Arc::new(RwLock::new(HashMap::new())),
+            oui_database: Arc::new(oui_db),
+        }
+    }
+
+    /// Process a WiFi frame for client fingerprinting
+    pub async fn process_frame(&self, frame: &WifiFrame) -> Result<Vec<FingerprintingAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled {
+            return Ok(alerts);
+        }
+
+        // Process probe requests for fingerprinting
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(4) {
+            alerts.extend(self.process_probe_request(frame).await?);
+        }
+
+        // Process association requests for capability fingerprinting
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(0) {
+            alerts.extend(self.process_assoc_request(frame).await?);
+        }
+
+        // Process reassociation requests
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(2) {
+            alerts.extend(self.process_reassoc_request(frame).await?);
+        }
+
+        // Process data frames for tracking
+        if frame.frame_type == Some(2) {
+            self.update_client_profile(frame).await;
+        }
+
+        // Cleanup old entries periodically
+        self.cleanup_old_entries().await;
+
+        Ok(alerts)
+    }
+
+    /// Process probe request frame
+    async fn process_probe_request(&self, frame: &WifiFrame) -> Result<Vec<FingerprintingAlert>> {
+        let mut alerts = Vec::new();
+
+        let src_mac = frame.src_mac.as_ref().map(|m| m.to_string()).unwrap_or_default();
+
+        // MAC randomization detection
+        if self.config.mac_randomization_detection {
+            if self.is_mac_randomized(&src_mac) {
+                alerts.push(FingerprintingAlert {
+                    alert_type: FingerprintingAlertType::MacRandomizationDetected,
+                    client_mac: src_mac.clone(),
+                    channel: frame.channel,
+                    timestamp: SystemTime::now(),
+                    details: format!("MAC randomization detected for {}", src_mac),
+                    confidence: 0.8,
+                    mitre_technique: Some("T1027".to_string()), // Obfuscated/Stored Files
+                });
+            }
+        }
+
+        // Probe request analysis
+        if self.config.probe_analysis {
+            let ssids = self.extract_ssids(&frame.frame);
+            for ssid in ssids {
+                self.update_probe_cache(&src_mac, &ssid, frame.signal_dbm.unwrap_or(0), frame.channel).await;
+            }
+        }
+
+        // Track sequence numbers
+        if self.config.track_sequence_numbers {
+            self.track_sequence_number(&src_mac, frame).await;
+        }
+
+        // Update client profile
+        self.update_client_profile(frame).await;
+
+        // Device classification
+        if self.config.device_classification {
+            if let Some(device_type) = self.classify_device(&src_mac).await {
+                alerts.push(FingerprintingAlert {
+                    alert_type: FingerprintingAlertType::NewDeviceProfile,
+                    client_mac: src_mac.clone(),
+                    channel: frame.channel,
+                    timestamp: SystemTime::now(),
+                    details: format!("Device classified as {:?}", device_type),
+                    confidence: 0.7,
+                    mitre_technique: None,
+                });
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process association request frame
+    async fn process_assoc_request(&self, frame: &WifiFrame) -> Result<Vec<FingerprintingAlert>> {
+        let mut alerts = Vec::new();
+
+        // Extract capabilities from association request
+        if let Some(src) = &frame.src_mac {
+            self.extract_capabilities(src, &frame.frame).await;
+        }
+
+        self.update_client_profile(frame).await;
+
+        Ok(alerts)
+    }
+
+    /// Process reassociation request frame
+    async fn process_reassoc_request(&self, frame: &WifiFrame) -> Result<Vec<FingerprintingAlert>> {
+        // Similar to assoc request but includes current AP address
+        self.process_assoc_request(frame).await
+    }
+
+    /// Check if MAC address is randomized (locally administered bit set)
+    fn is_mac_randomized(&self, mac: &str) -> bool {
+        if let Ok(bytes) = mac.parse::<MacAddr6>() {
+            let octets = bytes.as_bytes();
+            // Locally administered bit is bit 1 of first octet
+            (octets[0] & 0x02) != 0
+        } else {
+            false
+        }
+    }
+
+    /// Extract SSIDs from probe request
+    fn extract_ssids(&self, frame: &[u8]) -> Vec<String> {
+        let mut ssids = Vec::new();
+        if frame.len() < 24 { return ssids; }
+
+        // Skip 802.11 header (24 bytes) and look for SSID IE (element ID 0)
+        let mut offset = 24;
+        while offset + 1 < frame.len() {
+            let element_id = frame[offset];
+            let element_len = frame[offset + 1] as usize;
+            if element_id == 0 && element_len > 0 && offset + 2 + element_len <= frame.len() {
+                let ssid = String::from_utf8_lossy(&frame[offset + 2..offset + 2 + element_len]).to_string();
+                if !ssid.is_empty() {
+                    ssids.push(ssid);
+                }
+            } else if element_id == 0 && element_len == 0 {
+                // Broadcast probe (wildcard SSID)
+                ssids.push("(broadcast)".to_string());
+            }
+            offset += 2 + element_len;
+        }
+        ssids
+    }
+
+    /// Update probe cache
+    async fn update_probe_cache(&self, mac: &str, ssid: &str, signal: i32, channel: u32) {
+        let mut cache = self.probe_cache.write().await;
+        let key = format!("{}:{}", mac, ssid);
+        let entry = cache.entry(key).or_insert_with(|| ProbeCacheEntry {
+            ssid: ssid.to_string(),
+            seen_count: 0,
+            first_seen: SystemTime::now(),
+            last_seen: SystemTime::now(),
+            signal_dbm: signal,
+            directed: !ssid.is_empty() && ssid != "(broadcast)",
+            channel,
+        });
+        entry.seen_count += 1;
+        entry.last_seen = SystemTime::now();
+        entry.signal_dbm = signal;
+        entry.channel = channel;
+    }
+
+    /// Track sequence numbers for MAC randomization detection
+    async fn track_sequence_number(&self, mac: &str, frame: &WifiFrame) {
+        if let Some(radiotap) = &frame.radiotap_parsed {
+            // Sequence number is in the 802.11 header
+            // In real implementation, extract from frame
+        }
+    }
+
+    /// Update client profile
+    async fn update_client_profile(&self, frame: &WifiFrame) {
+        let src_mac = frame.src_mac.as_ref().map(|m| m.to_string()).unwrap_or_default();
+
+        let mut profiles = self.client_profiles.write().await;
+        let profile = profiles.entry(src_mac.clone()).or_insert_with(|| ClientProfile {
+            mac: src_mac.clone(),
+            hashed_mac: None,
+            first_seen: SystemTime::now(),
+            last_seen: SystemTime::now(),
+            ssids: HashSet::new(),
+            vendor_ies: Vec::new(),
+            capabilities: ClientCapabilities::default(),
+            device_type: None,
+            os_fingerprint: None,
+            mac_randomized: false,
+            sequence_numbers: Vec::new(),
+            probe_count: 0,
+            channels_seen: HashSet::new(),
+            supported_rates: Vec::new(),
+            ht_capabilities: None,
+            vht_capabilities: None,
+            he_capabilities: None,
+        });
+
+        profile.last_seen = SystemTime::now();
+        profile.channels_seen.insert(frame.channel);
+
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(4) {
+            profile.probe_count += 1;
+        }
+
+        // Extract SSIDs
+        let ssids = self.extract_ssids(&frame.frame);
+        for ssid in ssids {
+            if ssid != "(broadcast)" {
+                profile.ssids.insert(ssid);
+            }
+        }
+
+        // Detect MAC randomization
+        if self.config.mac_randomization_detection {
+            profile.mac_randomized = self.is_mac_randomized(&src_mac);
+        }
+
+        // Hash MAC if privacy mode enabled
+        if self.config.mac_hashing && profile.hashed_mac.is_none() {
+            let mut hasher = Sha256::new();
+            hasher.update(src_mac.as_bytes());
+            profile.hashed_mac = Some(format!("{:x}", hasher.finalize())[..16].to_string());
+        }
+    }
+
+    /// Extract capabilities from association request
+    async fn extract_capabilities(&self, mac: &MacAddr6, frame: &[u8]) {
+        let mut profiles = self.client_profiles.write().await;
+        if let Some(profile) = profiles.get_mut(&mac.to_string()) {
+            // Parse tagged parameters for HT/VHT/HE capabilities
+            if frame.len() < 24 { return; }
+            let mut offset = 24 + 4; // Skip header + capability info + listen interval
+
+            // Current AP address (6 bytes) for reassoc
+            // Then tagged parameters
+            while offset + 1 < frame.len() {
+                let eid = frame[offset];
+                let elen = frame[offset + 1] as usize;
+                if offset + 2 + elen > frame.len() { break; }
+
+                match eid {
+                    45 => { // HT Capabilities
+                        if elen >= 26 {
+                            profile.ht_capabilities = Some(self.parse_ht_capabilities(&frame[offset + 2..offset + 2 + elen]));
+                            profile.capabilities.ht_capabilities = true;
+                        }
+                    }
+                    191 => { // VHT Capabilities
+                        if elen >= 12 {
+                            profile.vht_capabilities = Some(self.parse_vht_capabilities(&frame[offset + 2..offset + 2 + elen]));
+                            profile.capabilities.vht_capabilities = true;
+                        }
+                    }
+                    255 => { // HE Capabilities
+                        if elen >= 20 {
+                            profile.he_capabilities = Some(self.parse_he_capabilities(&frame[offset + 2..offset + 2 + elen]));
+                            profile.capabilities.he_capabilities = true;
+                        }
+                    }
+                    221 => { // Vendor Specific
+                        if elen >= 4 {
+                            let mut oui = [0u8; 3];
+                            oui.copy_from_slice(&frame[offset + 2..offset + 5]);
+                            profile.vendor_ies.push(VendorIE {
+                                oui,
+                                data: frame[offset + 5..offset + 2 + elen].to_vec(),
+                            });
+                        }
+                    }
+                    1 => { // Supported Rates
+                        for i in 0..elen {
+                            let rate = frame[offset + 2 + i] & 0x7F;
+                            profile.supported_rates.push(rate as f32 * 0.5);
+                        }
+                    }
+                    _ => {}
+                }
+                offset += 2 + elen;
+            }
+        }
+    }
+
+    /// Parse HT capabilities
+    fn parse_ht_capabilities(&self, data: &[u8]) -> HtCapabilities {
+        let ht_cap = u16::from_le_bytes([data[0], data[1]]);
+        HtCapabilities {
+            ldpc: (ht_cap & 0x0001) != 0,
+            channel_width: (ht_cap & 0x0002) != 0,
+            sm_power_save: ((ht_cap >> 2) & 0x03) as u8,
+            greenfield: (ht_cap & 0x0010) != 0,
+            short_gi_20: (ht_cap & 0x0020) != 0,
+            short_gi_40: (ht_cap & 0x0040) != 0,
+            tx_stbc: (ht_cap & 0x0080) != 0,
+            rx_stbc: ((ht_cap >> 8) & 0x03) as u8,
+            ht_delayed_block_ack: (ht_cap & 0x0400) != 0,
+            max_amsdu: (ht_cap & 0x0800) != 0,
+            dsss_cck_40: (ht_cap & 0x1000) != 0,
+            psmp: (ht_cap & 0x2000) != 0,
+            forty_mhz_intolerant: (ht_cap & 0x4000) != 0,
+            lsig_txop_protection: (ht_cap & 0x8000) != 0,
+        }
+    }
+
+    /// Parse VHT capabilities
+    fn parse_vht_capabilities(&self, data: &[u8]) -> VhtCapabilities {
+        let vht_cap = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        VhtCapabilities {
+            max_mpdu: (vht_cap & 0x3) as u16,
+            supported_channel_width: ((vht_cap >> 2) & 0x7) as u8,
+            rx_ldpc: (vht_cap & 0x10) != 0,
+            short_gi_80: (vht_cap & 0x20) != 0,
+            short_gi_160: (vht_cap & 0x40) != 0,
+            tx_stbc: (vht_cap & 0x80) != 0,
+            rx_stbc: ((vht_cap >> 8) & 0x7) as u8,
+            su_beamformer: (vht_cap & 0x800) != 0,
+            su_beamformee: (vht_cap & 0x1000) != 0,
+            mu_beamformer: (vht_cap & 0x20000) != 0,
+            mu_beamformee: (vht_cap & 0x40000) != 0,
+            vht_txop_ps: (vht_cap & 0x80000) != 0,
+            htc_vht: (vht_cap & 0x100000) != 0,
+            max_ampdu_len: ((vht_cap >> 21) & 0x7) as u8,
+            vht_link_adapt: ((vht_cap >> 24) & 0x7) as u8,
+            rx_ant_pattern: (vht_cap & 0x8000000) != 0,
+            tx_ant_pattern: (vht_cap & 0x10000000) != 0,
+        }
+    }
+
+    /// Parse HE capabilities
+    fn parse_he_capabilities(&self, data: &[u8]) -> HeCapabilities {
+        let mut he_mac_cap = [0u8; 6];
+        let mut he_phy_cap = [0u8; 11];
+        he_mac_cap.copy_from_slice(&data[..6]);
+        he_phy_cap.copy_from_slice(&data[6..17]);
+
+        HeCapabilities {
+            he_mac_cap,
+            he_phy_cap,
+            rx_mcs_nss: Vec::new(),
+            tx_mcs_nss: Vec::new(),
+            ppe_thresholds: None,
+        }
+    }
+
+    /// Classify device type based on profile
+    async fn classify_device(&self, mac: &str) -> Option<DeviceType> {
+        let profiles = self.client_profiles.read().await;
+        if let Some(profile) = profiles.get(mac) {
+            // OUI-based classification
+            if let Ok(bytes) = mac.parse::<MacAddr6>() {
+                let octets = bytes.as_bytes();
+                let oui = ((octets[0] as u32) << 16) | ((octets[1] as u32) << 8) | (octets[2] as u32);
+                if let Some(vendor) = self.oui_database.get(&oui) {
+                    match vendor.as_str() {
+                        "Apple" => {
+                            // Check capabilities to differentiate iPhone/Mac/iPad
+                            if profile.capabilities.he_capabilities {
+                                return Some(DeviceType::Smartphone);
+                            }
+                            return Some(DeviceType::Laptop);
+                        }
+                        "VMware" | "Xensource" | "PCS Systemtechnik/Oracle" => {
+                            return Some(DeviceType::IoT);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // Capability-based classification
+            if profile.capabilities.he_capabilities && profile.probe_count > 10 {
+                return Some(DeviceType::Smartphone);
+            }
+            if profile.capabilities.vht_capabilities && profile.ssids.len() > 5 {
+                return Some(DeviceType::Laptop);
+            }
+            if profile.ssids.is_empty() && profile.probe_count == 0 {
+                return Some(DeviceType::IoT);
+            }
+
+            Some(DeviceType::Unknown)
+        } else {
+            None
+        }
+    }
+
+    /// Cleanup old entries
+    async fn cleanup_old_entries(&self) {
+        let now = SystemTime::now();
+        let retention = Duration::from_secs(self.config.retention_secs);
+
+        let mut profiles = self.client_profiles.write().await;
+        profiles.retain(|_, p| now.duration_since(p.last_seen).unwrap_or(Duration::MAX) < retention);
+
+        let mut cache = self.probe_cache.write().await;
+        cache.retain(|_, e| now.duration_since(e.last_seen).unwrap_or(Duration::MAX) < retention);
+    }
+}
+
+/// Fingerprinting alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FingerprintingAlertType {
+    MacRandomizationDetected,
+    NewDeviceProfile,
+    DeviceTypeChanged,
+    SuspiciousProbePattern,
+    CrossRandomizationTracking,
+}
+
+/// Fingerprinting alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FingerprintingAlert {
+    pub alert_type: FingerprintingAlertType,
+    pub client_mac: String,
+    pub channel: u32,
+    pub timestamp: SystemTime,
+    pub details: String,
+    pub confidence: f32,
+    pub mitre_technique: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_client_fingerprinter_creation() {
+        let config = FingerprintingConfig::default();
+        let fingerprinter = ClientFingerprinter::new(config);
+        assert!(fingerprinter.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_mac_randomization_detection() {
+        let config = FingerprintingConfig::default();
+        let fingerprinter = ClientFingerprinter::new(config);
+
+        // Locally administered MAC (randomized)
+        assert!(fingerprinter.is_mac_randomized("02:00:00:00:00:00"));
+        assert!(fingerprinter.is_mac_randomized("06:00:00:00:00:00"));
+        assert!(fingerprinter.is_mac_randomized("aa:bb:cc:dd:ee:ff")); // Locally administered
+
+        // Globally administered MAC (not randomized)
+        assert!(!fingerprinter.is_mac_randomized("00:11:22:33:44:55"));
+        assert!(!fingerprinter.is_mac_randomized("00:50:56:ab:cd:ef"));
+    }
+
+    #[tokio::test]
+    async fn test_ssid_extraction() {
+        let config = FingerprintingConfig::default();
+        let fingerprinter = ClientFingerprinter::new(config);
+
+        // Build probe request with SSID
+        let mut frame = vec![0u8; 24 + 2 + 5]; // Header + SSID IE
+        frame[24] = 0; // Element ID: SSID
+        frame[25] = 5; // Length
+        frame[26..31].copy_from_slice(b"Test1");
+
+        let ssids = fingerprinter.extract_ssids(&frame);
+        assert_eq!(ssids, vec!["Test1"]);
+    }
+}

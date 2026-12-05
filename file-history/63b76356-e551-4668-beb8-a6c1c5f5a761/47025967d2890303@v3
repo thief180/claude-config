@@ -1,0 +1,86 @@
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import { createServer } from 'http';
+import { fileURLToPath } from 'url';
+import { join, dirname } from 'path';
+
+import { initSchema } from './db.js';
+import { authRouter, requireAuth } from './routes/auth.js';
+import { chatRouter } from './routes/chat.js';
+import { imagesRouter } from './routes/images.js';
+import { setupWebSocket } from './ws/handler.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+
+const app = express();
+const httpServer = createServer(app);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Permitir localhost en cualquier puerto (dev 5173, prod 3000) y same-origin
+    if (!origin || /^https?:\/\/localhost(:\d+)?$/.test(origin)) {
+      callback(null, true);
+    } else {
+      callback(new Error('No permitido por CORS'));
+    }
+  },
+  credentials: true
+}));
+app.use(express.json({ limit: '10mb' }));
+app.use(cookieParser());
+
+app.use(express.static(join(__dirname, '../../public')));
+app.use(express.static(join(__dirname, '../../client/dist')));
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, timestamp: Date.now() });
+});
+
+app.use('/api/auth', authRouter);
+app.use('/api/chat', chatRouter);
+app.use('/api/images', imagesRouter);
+
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) {
+    return next();
+  }
+  res.sendFile(join(__dirname, '../../client/dist/index.html'));
+});
+
+initSchema();
+
+setupWebSocket(httpServer);
+
+const PORT = process.env.PORT || 3000;
+
+httpServer.listen(PORT, () => {
+  console.log(`
+╔═══════════════════════════════════════════════╗
+║  🚀 Claude Web UI Server                     ║
+║  ──────────────────────────────────────────  ║
+║  HTTP:   http://localhost:${PORT}              ║
+║  WS:     ws://localhost:${PORT}/ws             ║
+║  ──────────────────────────────────────────  ║
+║  Modo: ${process.env.NODE_ENV || 'development'}                          ║
+╚═══════════════════════════════════════════════╝
+  `);
+});
+
+process.on('SIGTERM', () => {
+  console.log('\n[Server] SIGTERM recibido, cerrando...');
+  httpServer.close(() => {
+    console.log('[Server] Cerrado correctamente');
+    process.exit(0);
+  });
+});
+
+process.on('SIGINT', () => {
+  console.log('\n[Server] SIGINT recibido, cerrando...');
+  httpServer.close(() => {
+    console.log('[Server] Cerrado correctamente');
+    process.exit(0);
+  });
+});

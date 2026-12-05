@@ -1,0 +1,20 @@
+{
+  "auto_apply_min": 70,
+  "pending_review_min": 50,
+  "component_weights": {
+    "hard_skills": 0.40,
+    "experience": 0.25,
+    "education_certs": 0.10,
+    "soft_skills_culture": 0.10,
+    "semantic": 0.15
+  },
+  "hard_skill_importance_weights": {
+    "critical": 1.0,
+    "high": 0.7,
+    "medium": 0.4
+  },
+  "experience_years_tolerance": 2,
+  "semantic_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "min_keyword_coverage": 0.6,
+  "max_critical_gaps_for_auto_apply": 2
+}

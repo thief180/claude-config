@@ -1,0 +1,103 @@
+# Perfume Marketing Automation - Environment Configuration
+# Copy to .env and fill in your values
+# NEVER commit .env to version control!
+
+# =============================================================================
+# META API CREDENTIALS (Required)
+# Get from: https://developers.facebook.com/apps/
+# =============================================================================
+META_APP_ID=your_meta_app_id_here
+META_APP_SECRET=your_meta_app_secret_here
+INSTAGRAM_BUSINESS_ACCOUNT_ID=your_instagram_business_account_id_here
+FACEBOOK_PAGE_ID=your_facebook_page_id_here
+META_REDIRECT_URI=https://yourdomain.com/callback
+
+# =============================================================================
+# DATABASE (Required)
+# =============================================================================
+# PostgreSQL connection string
+# Format: postgresql://user:password@host:port/database
+DATABASE_URL=postgresql://perfume_user:perfume_pass@localhost:5432/perfume_marketing
+
+# Individual components (alternative to DATABASE_URL)
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_DB=perfume_marketing
+POSTGRES_USER=perfume_user
+POSTGRES_PASSWORD=perfume_pass
+
+# =============================================================================
+# REDIS (Required for rate limiting, caching, queues)
+# =============================================================================
+REDIS_URL=redis://localhost:6379/0
+
+# =============================================================================
+# SECURITY (Required)
+# =============================================================================
+# Generate with: python -c "import secrets; print(secrets.token_urlsafe(32))"
+SECRET_KEY=your-secret-key-min-32-characters-long
+
+# Webhook verification token (set in Meta webhook config)
+WEBHOOK_VERIFY_TOKEN=your-webhook-verify-token-here
+
+# =============================================================================
+# APPLICATION SETTINGS
+# =============================================================================
+ENVIRONMENT=development  # development, staging, production
+LOG_LEVEL=INFO  # DEBUG, INFO, WARNING, ERROR
+TIMEZONE=Europe/Madrid
+PYTHONPATH=/app
+
+# =============================================================================
+# OPTIONAL INTEGRATIONS
+# =============================================================================
+
+# Composio (for API integration management)
+# Get from: https://composio.dev/
+COMPOSIO_API_KEY=your_composio_api_key_here
+
+# Ngrok (for local webhook tunneling)
+# Get from: https://ngrok.com/
+NGROK_AUTHTOKEN=your_ngrok_authtoken_here
+
+# Grafana (for monitoring dashboards)
+GRAFANA_PASSWORD=secure_grafana_password
+
+# =============================================================================
+# EMAIL NOTIFICATIONS (Optional)
+# =============================================================================
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your_email@gmail.com
+SMTP_PASSWORD=your_app_password
+ALERT_EMAIL=alerts@yourdomain.com
+
+# =============================================================================
+# SLACK/DISCORD WEBHOOKS (Optional)
+# =============================================================================
+SLACK_WEBHOOK_URL=https://hooks.slack.com/services/XXX/XXX/XXX
+DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/XXX/XXX
+
+# =============================================================================
+# SENTRY ERROR TRACKING (Optional)
+# =============================================================================
+SENTRY_DSN=https://xxx@sentry.io/xxx
+
+# =============================================================================
+# FEATURE FLAGS
+# =============================================================================
+ENABLE_AUTO_POSTER=true
+ENABLE_ANALYTICS_SYNC=true
+ENABLE_AB_TESTING=true
+ENABLE_ATTRIBUTION=true
+ENABLE_WEBHOOK_PROCESSING=true
+
+# =============================================================================
+# RATE LIMIT OVERRIDES (Optional - defaults in code)
+# =============================================================================
+# IG_HOURLY_LIMIT=200
+# IG_DAILY_LIMIT=4800
+# IG_BURST_LIMIT=50
+# FB_HOURLY_LIMIT=200
+# FB_DAILY_LIMIT=5000
+# FB_BURST_LIMIT=30

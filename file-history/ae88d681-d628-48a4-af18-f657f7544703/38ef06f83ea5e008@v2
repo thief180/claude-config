@@ -1,0 +1,26 @@
+# LinkedIn Job Auto-Applier — Environment Variables
+# NUNCA COMITEES ESTE ARCHIVO AL REPO
+
+# === COMPOSIO (REQUERIDO) ===
+COMPOSIO_API_KEY=ck_egi-g8s__DWxBg1T-GnX
+
+# === LINKEDIN SESSION (REQUERIDO) ===
+# 1. Abre Chrome/Firefox en linkedin.com (ya logueado)
+# 2. F12 → Application → Cookies → https://www.linkedin.com
+# 3. Busca 'li_at' → copia el valor (empieza con AQEDAT...)
+# 4. Pégalo aquí:
+LI_AT_COOKIE=PEGAR_AQUI_TU_LI_AT_COOKIE
+
+# === GITHUB (OPCIONAL) ===
+GITHUB_TOKEN=
+
+# === OPTIONAL ENRICHMENT ===
+GLASSDOOR_API_KEY=
+GLASSDOOR_PARTNER_ID=
+CRUNCHBASE_API_KEY=
+
+# === CONFIG ===
+TZ=America/Santiago
+LOG_LEVEL=INFO
+PLAYWRIGHT_BROWSER=chromium
+PLAYWRIGHT_HEADED=false

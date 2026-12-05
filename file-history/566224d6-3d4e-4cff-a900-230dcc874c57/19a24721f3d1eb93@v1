@@ -1,0 +1,209 @@
+import Currency from 'currency.js';
+
+export type CurrencyCode = 'USD' | 'KRW' | 'EUR' | 'GBP' | 'JPY' | 'CNY' | 'CAD' | 'AUD';
+
+export interface ExchangeRates {
+  base: CurrencyCode;
+  rates: Record<CurrencyCode, number>;
+  timestamp: number;
+}
+
+// Default exchange rates (should be fetched from API in production)
+export const DEFAULT_EXCHANGE_RATES: Record<CurrencyCode, number> = {
+  USD: 1,
+  KRW: 1320,
+  EUR: 0.92,
+  GBP: 0.79,
+  JPY: 149,
+  CNY: 7.24,
+  CAD: 1.36,
+  AUD: 1.53,
+};
+
+let cachedRates: ExchangeRates | null = null;
+let ratesExpiry = 0;
+const CACHE_DURATION = 60 * 60 * 1000; // 1 hour
+
+/**
+ * Convert amount between currencies
+ */
+export function convertCurrency(
+  amount: number,
+  from: CurrencyCode,
+  to: CurrencyCode,
+  rates?: Record<CurrencyCode, number>
+): number {
+  const exchangeRates = rates || DEFAULT_EXCHANGE_RATES;
+  
+  if (from === to) return amount;
+  
+  // Convert to USD first, then to target currency
+  const usdAmount = amount / exchangeRates[from];
+  return usdAmount * exchangeRates[to];
+}
+
+/**
+ * Format currency with proper symbol and locale
+ */
+export function formatCurrencyAmount(
+  amount: number,
+  currency: CurrencyCode = 'USD',
+  locale: string = 'en-US'
+): string {
+  const currencyFormatter = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: currency === 'JPY' || currency === 'KRW' ? 0 : 2,
+    maximumFractionDigits: currency === 'JPY' || currency === 'KRW' ? 0 : 2,
+  });
+  
+  return currencyFormatter.format(amount);
+}
+
+/**
+ * Parse currency string to number
+ */
+export function parseCurrencyAmount(value: string, currency: CurrencyCode = 'USD'): number {
+  // Remove currency symbols and commas
+  const cleaned = value.replace(/[^\d.,-]/g, '').replace(/,/g, '');
+  const parsed = parseFloat(cleaned);
+  return isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Add two currency amounts safely
+ */
+export function addCurrency(amount1: number, amount2: number, currency: CurrencyCode = 'USD'): number {
+  const c1 = Currency(amount1, { currency, precision: 2 });
+  const c2 = Currency(amount2, { currency, precision: 2 });
+  return c1.add(c2).value;
+}
+
+/**
+ * Subtract currency amounts safely
+ */
+export function subtractCurrency(amount1: number, amount2: number, currency: CurrencyCode = 'USD'): number {
+  const c1 = Currency(amount1, { currency, precision: 2 });
+  const c2 = Currency(amount2, { currency, precision: 2 });
+  return c1.subtract(c2).value;
+}
+
+/**
+ * Multiply currency amount
+ */
+export function multiplyCurrency(amount: number, multiplier: number, currency: CurrencyCode = 'USD'): number {
+  const c = Currency(amount, { currency, precision: 2 });
+  return c.multiply(multiplier).value;
+}
+
+/**
+ * Divide currency amount
+ */
+export function divideCurrency(amount: number, divisor: number, currency: CurrencyCode = 'USD'): number {
+  const c = Currency(amount, { currency, precision: 2 });
+  return c.divide(divisor).value;
+}
+
+/**
+ * Calculate percentage of currency amount
+ */
+export function calculateCurrencyPercent(amount: number, percent: number, currency: CurrencyCode = 'USD'): number {
+  return multiplyCurrency(amount, percent / 100, currency);
+}
+
+/**
+ * Round currency to smallest unit (cents for USD, won for KRW, etc.)
+ */
+export function roundCurrency(amount: number, currency: CurrencyCode = 'USD'): number {
+  const c = Currency(amount, { currency, precision: currency === 'JPY' || currency === 'KRW' ? 0 : 2 });
+  return c.value;
+}
+
+/**
+ * Fetch live exchange rates from API
+ */
+export async function fetchExchangeRates(
+  apiKey: string,
+  base: CurrencyCode = 'USD'
+): Promise<ExchangeRates | null> {
+  try {
+    // Example using exchangerate-api.com or similar
+    const response = await fetch(
+      `https://v6.exchangerate-api.com/v6/${apiKey}/latest/${base}`
+    );
+    
+    if (!response.ok) {
+      throw new Error('Failed to fetch exchange rates');
+    }
+    
+    const data = await response.json();
+    
+    if (data.result !== 'success') {
+      throw new Error(data['error-type'] || 'Unknown error');
+    }
+    
+    const rates: ExchangeRates = {
+      base,
+      rates: data.conversion_rates as Record<CurrencyCode, number>,
+      timestamp: Date.now(),
+    };
+    
+    cachedRates = rates;
+    ratesExpiry = Date.now() + CACHE_DURATION;
+    
+    return rates;
+  } catch (error) {
+    console.error('Failed to fetch exchange rates:', error);
+    return null;
+  }
+}
+
+/**
+ * Get cached exchange rates or fetch new ones
+ */
+export async function getExchangeRates(
+  apiKey?: string,
+  base: CurrencyCode = 'USD'
+): Promise<Record<CurrencyCode, number>> {
+  // Return cached if valid
+  if (cachedRates && Date.now() < ratesExpiry) {
+    return cachedRates.rates;
+  }
+  
+  // Try to fetch if API key provided
+  if (apiKey) {
+    const rates = await fetchExchangeRates(apiKey, base);
+    if (rates) return rates.rates;
+  }
+  
+  // Fallback to defaults
+  return DEFAULT_EXCHANGE_RATES;
+}
+
+/**
+ * Get currency symbol
+ */
+export function getCurrencySymbol(currency: CurrencyCode): string {
+  const symbols: Record<CurrencyCode, string> = {
+    USD: '$',
+    KRW: '₩',
+    EUR: '€',
+    GBP: '£',
+    JPY: '¥',
+    CNY: '¥',
+    CAD: 'C$',
+    AUD: 'A$',
+  };
+  return symbols[currency] || currency;
+}
+
+/**
+ * Get currency decimal places
+ */
+export function getCurrencyDecimals(currency: CurrencyCode): number {
+  // Zero decimal currencies
+  if (['JPY', 'KRW', 'VND', 'IDR'].includes(currency)) return 0;
+  // Three decimal currencies
+  if (['BHD', 'JOD', 'KWD', 'OMR', 'TND'].includes(currency)) return 3;
+  return 2;
+}

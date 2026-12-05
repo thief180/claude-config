@@ -1,0 +1,373 @@
+'use client';
+
+import { useSession } from 'next-auth/react';
+import { useCallback } from 'react';
+
+// Use relative paths to go through Next.js proxy (/api/v1/* -> api-gateway:3000)
+const API_URL = '';
+
+interface ApiOptions extends RequestInit {
+  params?: Record<string, string | number | boolean | undefined>;
+}
+
+function buildUrl(endpoint: string, params?: Record<string, unknown>): string {
+  const url = new URL(endpoint, window.location.origin);
+  if (params) {
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') {
+        url.searchParams.append(key, String(value));
+      }
+    });
+  }
+  return url.toString();
+}
+
+// Server-side API client (for use in API routes)
+export const apiClient = {
+  async request<T>(endpoint: string, options: ApiOptions = {}): Promise<T> {
+    const { params, headers, ...fetchOptions } = options;
+    const url = buildUrl(endpoint, params);
+
+    const response = await fetch(url, {
+      ...fetchOptions,
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error?.message || 'API request failed');
+    }
+
+    return data as T;
+  },
+  get: <T>(endpoint: string, params?: Record<string, unknown>) =>
+    apiClient.request<T>(endpoint, { method: 'GET', params }),
+  post: <T>(endpoint: string, body: unknown) =>
+    apiClient.request<T>(endpoint, { method: 'POST', body: JSON.stringify(body) }),
+  put: <T>(endpoint: string, body: unknown) =>
+    apiClient.request<T>(endpoint, { method: 'PUT', body: JSON.stringify(body) }),
+  patch: <T>(endpoint: string, body: unknown) =>
+    apiClient.request<T>(endpoint, { method: 'PATCH', body: JSON.stringify(body) }),
+  delete: <T>(endpoint: string) =>
+    apiClient.request<T>(endpoint, { method: 'DELETE' }),
+};
+
+export function useApi() {
+  const { data: session } = useSession();
+  const accessToken = session?.accessToken;
+
+  const request = useCallback(
+    async <T>(endpoint: string, options: ApiOptions = {}): Promise<T> => {
+      const { params, headers, ...fetchOptions } = options;
+      const url = buildUrl(endpoint, params);
+
+      const response = await fetch(url, {
+        ...fetchOptions,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
+          ...headers,
+        },
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error?.message || 'API request failed');
+      }
+
+      return data as T;
+    },
+    [accessToken]
+  );
+
+  return {
+    get: <T>(endpoint: string, params?: Record<string, unknown>) =>
+      request<T>(endpoint, { method: 'GET', params }),
+    post: <T>(endpoint: string, body: unknown) =>
+      request<T>(endpoint, { method: 'POST', body: JSON.stringify(body) }),
+    put: <T>(endpoint: string, body: unknown) =>
+      request<T>(endpoint, { method: 'PUT', body: JSON.stringify(body) }),
+    patch: <T>(endpoint: string, body: unknown) =>
+      request<T>(endpoint, { method: 'PATCH', body: JSON.stringify(body) }),
+    delete: <T>(endpoint: string) =>
+      request<T>(endpoint, { method: 'DELETE' }),
+  };
+}
+
+// Types for API responses
+export interface PaginatedResponse<T> {
+  data: T[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasNext: boolean;
+    hasPrev: boolean;
+  };
+}
+
+export interface Product {
+  id: string;
+  sku: string;
+  slug: string;
+  name: string;
+  description?: string;
+  shortDescription?: string;
+  categoryId: string;
+  brandId?: string;
+  supplierId?: string;
+  costPrice: number;
+  retailPrice: number;
+  salePrice?: number;
+  mapPrice?: number;
+  weight?: number;
+  length?: number;
+  width?: number;
+  height?: number;
+  trackInventory: boolean;
+  minStockLevel: number;
+  maxStockLevel?: number;
+  metaTitle?: string;
+  metaDescription?: string;
+  metaKeywords?: string;
+  status: 'DRAFT' | 'ACTIVE' | 'INACTIVE' | 'ARCHIVED' | 'OUT_OF_STOCK' | 'DISCONTINUED';
+  createdAt: string;
+  updatedAt: string;
+  category?: { id: string; name: string; slug: string };
+  brand?: { id: string; name: string; slug: string };
+  supplier?: { id: string; companyName: string };
+  variants?: ProductVariant[];
+  images?: ProductImage[];
+  inventory?: { quantity: number; reserved: number; available: number };
+  _count?: { orderItems: number };
+}
+
+export interface ProductVariant {
+  id: string;
+  sku: string;
+  name: string;
+  barcode?: string;
+  costPrice?: number;
+  retailPrice?: number;
+  salePrice?: number;
+  weight?: number;
+  length?: number;
+  width?: number;
+  height?: number;
+  trackInventory: boolean;
+  minStockLevel: number;
+  attributes?: Record<string, unknown>;
+  isActive: boolean;
+  inventory?: { quantity: number; reserved: number; available: number };
+}
+
+export interface ProductImage {
+  id: string;
+  url: string;
+  altText?: string;
+  sortOrder: number;
+  isPrimary: boolean;
+}
+
+export interface Order {
+  id: string;
+  orderNumber: string;
+  status: 'PENDING' | 'CONFIRMED' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED' | 'REFUNDED';
+  paymentStatus: 'PENDING' | 'PAID' | 'PARTIAL' | 'REFUNDED' | 'FAILED';
+  fulfillmentStatus: 'UNFULFILLED' | 'PARTIAL' | 'FULFILLED';
+  channel: string;
+  customerId: string;
+  currency: string;
+  subtotal: number;
+  taxTotal: number;
+  shippingTotal: number;
+  discountTotal: number;
+  total: number;
+  items: OrderItem[];
+  payments: Payment[];
+  fulfillments: Fulfillment[];
+  customer?: Customer;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderItem {
+  id: string;
+  productId: string;
+  variantId?: string;
+  sku: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+  product?: Product;
+  variant?: ProductVariant;
+}
+
+export interface Payment {
+  id: string;
+  amount: number;
+  method: string;
+  status: string;
+  transactionId?: string;
+  createdAt: string;
+}
+
+export interface Fulfillment {
+  id: string;
+  status: 'PENDING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
+  trackingNumber?: string;
+  carrier?: string;
+  shippedAt?: string;
+  deliveredAt?: string;
+  items: FulfillmentItem[];
+}
+
+export interface FulfillmentItem {
+  id: string;
+  orderItemId: string;
+  quantity: number;
+}
+
+export interface Customer {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  phone?: string;
+  role: string;
+  isActive: boolean;
+  customerProfile?: CustomerProfile;
+  addresses?: Address[];
+  _count?: { orders: number; addresses: number; returns: number };
+}
+
+export interface CustomerProfile {
+  dateOfBirth?: string;
+  gender?: string;
+  marketingConsent: boolean;
+  smsConsent: boolean;
+}
+
+export interface Address {
+  id: string;
+  type: 'BILLING' | 'SHIPPING';
+  firstName: string;
+  lastName: string;
+  company?: string;
+  address1: string;
+  address2?: string;
+  city: string;
+  state?: string;
+  postalCode: string;
+  country: string;
+  phone?: string;
+  isDefault: boolean;
+}
+
+export interface Supplier {
+  id: string;
+  companyName: string;
+  contactName?: string;
+  email: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  country?: string;
+  integrationType: 'REST' | 'GRAPHQL' | 'CSV' | 'EDI' | 'MANUAL';
+  integrationConfig?: Record<string, unknown>;
+  verificationStatus: 'UNVERIFIED' | 'PENDING' | 'VERIFIED' | 'REJECTED';
+  paymentTerms?: string;
+  currency: string;
+  isActive: boolean;
+  rating?: number;
+  totalOrders: number;
+  fillRate?: number;
+  avgLeadTime?: number;
+  defectRate?: number;
+  createdAt: string;
+  updatedAt: string;
+  _count?: { products: number };
+}
+
+export interface InventoryItem {
+  id: string;
+  productId: string;
+  variantId?: string;
+  quantity: number;
+  reserved: number;
+  available: number;
+  incoming: number;
+  minStockLevel: number;
+  maxStockLevel?: number;
+  product?: Product;
+  variant?: ProductVariant;
+}
+
+export interface StockAdjustment {
+  id: string;
+  inventoryId: string;
+  type: 'INCREASE' | 'DECREASE' | 'SET';
+  quantity: number;
+  reason: 'DAMAGE' | 'THEFT' | 'TRANSFER' | 'RETURN' | 'COUNT' | 'OTHER';
+  note?: string;
+  userId: string;
+  createdAt: string;
+  inventory?: InventoryItem;
+}
+
+export interface AnalyticsKPIs {
+  revenue: number;
+  orders: number;
+  aov: number;
+  conversionRate: number;
+  topProducts: TopProduct[];
+  topCategories: TopCategory[];
+  salesByChannel: ChannelPerformance[];
+  recentOrders: Order[];
+}
+
+export interface TopProduct {
+  productId: string;
+  name: string;
+  sku: string;
+  revenue: number;
+  unitsSold: number;
+  margin: number;
+}
+
+export interface TopCategory {
+  categoryId: string;
+  name: string;
+  revenue: number;
+  orders: number;
+}
+
+export interface ChannelPerformance {
+  channelId: string;
+  name: string;
+  revenue: number;
+  orders: number;
+  conversionRate: number;
+}
+
+export interface SalesDataPoint {
+  date: string;
+  revenue: number;
+  orders: number;
+  aov: number;
+}
+
+export interface CohortData {
+  cohort: string;
+  size: number;
+  retention: number[];
+}

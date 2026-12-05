@@ -1,0 +1,148 @@
+//! Ethernet frame parser
+
+use anyhow::Result;
+use bitflags::bitflags;
+use bytes::BytesMut;
+use serde::{Deserialize, Serialize};
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+/// Ethernet header
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EthernetHeader {
+    pub dst_mac: [u8; 6],
+    pub src_mac: [u8; 6],
+    pub ethertype: EtherType,
+    pub vlan: Option<VlanTag>,
+}
+
+bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EtherType: u16 {
+        const IPv4 = 0x0800;
+        const IPv6 = 0x86DD;
+        const ARP = 0x0806;
+        const VLAN = 0x8100;
+        const QINQ = 0x88A8;
+        const EAPOL = 0x888E;
+        const LLDP = 0x88CC;
+        const PTP = 0x88F7;
+        const MACSEC = 0x88E5;
+    }
+}
+
+impl EtherType {
+    pub fn from_u16(val: u16) -> Self {
+        EtherType::from_bits_retain(val)
+    }
+
+    pub fn name(&self) -> &'static str {
+        match *self {
+            EtherType::IPv4 => "IPv4",
+            EtherType::IPv6 => "IPv6",
+            EtherType::ARP => "ARP",
+            EtherType::VLAN => "VLAN",
+            EtherType::QINQ => "QinQ",
+            EtherType::EAPOL => "EAPOL",
+            EtherType::LLDP => "LLDP",
+            EtherType::PTP => "PTP",
+            EtherType::MACSEC => "MACsec",
+            _ => "Unknown",
+        }
+    }
+}
+
+/// VLAN tag (802.1Q)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VlanTag {
+    pub tpid: u16,
+    pub pcp: u8,
+    pub dei: bool,
+    pub vid: u16,
+}
+
+/// Parse Ethernet header
+pub fn parse(data: &[u8], offset: usize) -> Result<(EthernetHeader, usize)> {
+    if data.len() < offset + 14 {
+        anyhow::bail!("Ethernet header too short");
+    }
+
+    let dst_mac = data[offset..offset + 6].try_into().unwrap();
+    let src_mac = data[offset + 6..offset + 12].try_into().unwrap();
+    let ethertype = EtherType::from_u16(u16::from_be_bytes([
+        data[offset + 12], data[offset + 13],
+    ]));
+
+    let mut new_offset = offset + 14;
+    let mut vlan = None;
+
+    // Handle VLAN tags (QinQ support)
+    let mut current_ethertype = ethertype;
+    while current_ethertype == EtherType::VLAN || current_ethertype == EtherType::QINQ {
+        if data.len() < new_offset + 4 {
+            anyhow::bail!("VLAN tag too short");
+        }
+        let tci = u16::from_be_bytes([data[new_offset], data[new_offset + 1]]);
+        let next_ethertype = EtherType::from_u16(u16::from_be_bytes([
+            data[new_offset + 2], data[new_offset + 3],
+        ]));
+
+        vlan = Some(VlanTag {
+            tpid: current_ethertype.bits(),
+            pcp: (tci >> 13) as u8,
+            dei: (tci & 0x1000) != 0,
+            vid: tci & 0x0FFF,
+        });
+
+        current_ethertype = next_ethertype;
+        new_offset += 4;
+    }
+
+    Ok((EthernetHeader {
+        dst_mac,
+        src_mac,
+        ethertype: current_ethertype,
+        vlan,
+    }, new_offset))
+}
+
+/// Build Ethernet header
+pub fn build(dst_mac: [u8; 6], src_mac: [u8; 6], ethertype: EtherType) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(14);
+    buf.extend_from_slice(&dst_mac);
+    buf.extend_from_slice(&src_mac);
+    buf.extend_from_slice(&ethertype.bits().to_be_bytes());
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_ipv4() {
+        let frame = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, // dst
+            0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, // src
+            0x08, 0x00, // IPv4
+        ];
+        let (eth, offset) = parse(&frame, 0).unwrap();
+        assert_eq!(eth.ethertype, EtherType::IPv4);
+        assert_eq!(offset, 14);
+    }
+
+    #[test]
+    fn test_parse_vlan() {
+        let frame = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, // dst
+            0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, // src
+            0x81, 0x00, // VLAN
+            0x10, 0x01, // PCP=2, DEI=0, VID=1
+            0x08, 0x00, // IPv4
+        ];
+        let (eth, offset) = parse(&frame, 0).unwrap();
+        assert_eq!(eth.ethertype, EtherType::IPv4);
+        assert!(eth.vlan.is_some());
+        assert_eq!(eth.vlan.unwrap().vid, 1);
+        assert_eq!(offset, 18);
+    }
+}

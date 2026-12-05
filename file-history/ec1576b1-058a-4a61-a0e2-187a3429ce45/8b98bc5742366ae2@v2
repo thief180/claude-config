@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""
+Rate Limit Validator (PreToolUse)
+Enforces API quotas via token bucket algorithm with Redis backend.
+Exit 2 = bloqueo (quota exceeded), Exit 1 = warning (near limit), Exit 0 = permitir.
+"""
+import json
+import sys
+import time
+import os
+from pathlib import Path
+from typing import Dict, Optional, Tuple
+from dataclasses import dataclass, asdict
+from datetime import datetime, timedelta
+import hashlib
+
+# Try to import redis, fallback to file-based if unavailable
+try:
+    import redis
+    REDIS_AVAILABLE = True
+except ImportError:
+    REDIS_AVAILABLE = False
+
+# Rate limit configurations (Meta API documented limits)
+RATE_LIMITS = {
+    "instagram_graph": {
+        "hourly": 200,      # calls/hour/user
+        "daily": 4800,      # calls/day/app
+        "burst": 50,        # max burst allowance
+        "window_seconds": 3600
+    },
+    "facebook_marketing": {
+        "hourly": 200,      # calls/hour/user (tiered by ad spend)
+        "daily": 5000,      # varies by tier
+        "burst": 50,
+        "window_seconds": 3600
+    },
+    "webhook": {
+        "per_second": 100,  # webhook responses/sec
+        "burst": 20,
+        "window_seconds": 1
+    }
+}
+
+# State storage
+STATE_FILE = Path(".claude/rate_limit_state.json")
+AUDIT_LOG = Path("logs/rate_limit_audit.log")
+
+@dataclass
+class BucketState:
+    tokens: float
+    last_refill: float
+    total_consumed: int = 0
+    hourly_consumed: int = 0
+    daily_consumed: int = 0
+    hour_window_start: float = 0
+    day_window_start: float = 0
+
+    def to_dict(self) -> Dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict) -> "BucketState":
+        return cls(**data)
+
+class TokenBucket:
+    """Token bucket rate limiter with hourly/daily caps"""
+
+    def __init__(self, api_name: str, config: Dict):
+        self.api_name = api_name
+        self.config = config
+        self.capacity = config.get("burst", 50)
+        self.refill_rate = config.get("hourly", 200) / 3600.0  # tokens per second
+        self.hourly_limit = config.get("hourly", 200)
+        self.daily_limit = config.get("daily", 4800)
+        self.state = self._load_state()
+
+    def _load_state(self) -> BucketState:
+        if REDIS_AVAILABLE:
+            return self._load_from_redis()
+        return self._load_from_file()
+
+    def _load_from_redis(self) -> BucketState:
+        try:
+            r = redis.Redis(host="localhost", port=6379, db=0, decode_responses=True)
+            key = f"ratelimit:{self.api_name}"
+            data = r.get(key)
+            if data:
+                return BucketState.from_dict(json.loads(data))
+        except Exception:
+            pass
+        return BucketState(tokens=self.capacity, last_refill=time.time())
+
+    def _load_from_file(self) -> BucketState:
+        if STATE_FILE.exists():
+            try:
+                all_states = json.loads(STATE_FILE.read_text())
+                if self.api_name in all_states:
+                    return BucketState.from_dict(all_states[self.api_name])
+            except Exception:
+                pass
+        return BucketState(tokens=self.capacity, last_refill=time.time())
+
+    def _save_state(self) -> None:
+        if REDIS_AVAILABLE:
+            self._save_to_redis()
+        else:
+            self._save_to_file()
+
+    def _save_to_redis(self) -> None:
+        try:
+            r = redis.Redis(host="localhost", port=6379, db=0, decode_responses=True)
+            key = f"ratelimit:{self.api_name}"
+            r.set(key, json.dumps(self.state.to_dict()), ex=86400)  # 24h TTL
+        except Exception:
+            pass
+
+    def _save_to_file(self) -> None:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        all_states = {}
+        if STATE_FILE.exists():
+            try:
+                all_states = json.loads(STATE_FILE.read_text())
+            except Exception:
+                pass
+        all_states[self.api_name] = self.state.to_dict()
+        STATE_FILE.write_text(json.dumps(all_states, indent=2))
+
+    def _refill(self) -> None:
+        now = time.time()
+        elapsed = now - self.state.last_refill
+        self.state.tokens = min(self.capacity, self.state.tokens + elapsed * self.refill_rate)
+        self.state.last_refill = now
+
+        # Reset hourly window
+        if now - self.state.hour_window_start >= 3600:
+            self.state.hourly_consumed = 0
+            self.state.hour_window_start = now
+
+        # Reset daily window
+        if now - self.state.day_window_start >= 86400:
+            self.state.daily_consumed = 0
+            self.state.day_window_start = now
+
+    def consume(self, tokens: int = 1) -> Tuple[bool, Dict[str, Any]]:
+        """Try to consume tokens. Returns (allowed, metadata)"""
+        self._refill()
+
+        # Check hourly/daily limits
+        if self.state.hourly_consumed + tokens > self.hourly_limit:
+            return False, {
+                "reason": "hourly_limit_exceeded",
+                "limit": self.hourly_limit,
+                "consumed": self.state.hourly_consumed,
+                "retry_after": 3600 - (time.time() - self.state.hour_window_start)
+            }
+
+        if self.state.daily_consumed + tokens > self.daily_limit:
+            return False, {
+                "reason": "daily_limit_exceeded",
+                "limit": self.daily_limit,
+                "consumed": self.state.daily_consumed,
+                "retry_after": 86400 - (time.time() - self.state.day_window_start)
+            }
+
+        # Check token bucket
+        if self.state.tokens < tokens:
+            return False, {
+                "reason": "burst_limit_exceeded",
+                "available_tokens": self.state.tokens,
+                "retry_after": (tokens - self.state.tokens) / self.refill_rate
+            }
+
+        # Consume
+        self.state.tokens -= tokens
+        self.state.total_consumed += tokens
+        self.state.hourly_consumed += tokens
+        self.state.daily_consumed += tokens
+        self._save_state()
+
+        return True, {
+            "remaining_tokens": self.state.tokens,
+            "hourly_remaining": self.hourly_limit - self.state.hourly_consumed,
+            "daily_remaining": self.daily_limit - self.state.daily_consumed
+        }
+
+    def get_status(self) -> Dict[str, Any]:
+        self._refill()
+        return {
+            "api": self.api_name,
+            "tokens_available": round(self.state.tokens, 2),
+            "capacity": self.capacity,
+            "hourly_used": self.state.hourly_consumed,
+            "hourly_limit": self.hourly_limit,
+            "daily_used": self.state.daily_consumed,
+            "daily_limit": self.daily_limit,
+            "hourly_remaining": self.hourly_limit - self.state.hourly_consumed,
+            "daily_remaining": self.daily_limit - self.state.daily_consumed,
+            "utilization_pct": round((self.state.hourly_consumed / self.hourly_limit) * 100, 1)
+        }
+
+def detect_api_from_command(command: str) -> Optional[str]:
+    """Detect which API a command is targeting"""
+    command_lower = command.lower()
+    if any(kw in command_lower for kw in ["instagram", "ig_", "graph.instagram", "instagram-graph"]):
+        return "instagram_graph"
+    if any(kw in command_lower for kw in ["facebook", "fb_", "graph.facebook", "facebook-marketing", "ads", "marketing"]):
+        return "facebook_marketing"
+    if any(kw in command_lower for kw in ["webhook", "callback", "verify_token"]):
+        return "webhook"
+    return None
+
+def log_audit(event: Dict[str, Any]) -> None:
+    AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    event["timestamp"] = datetime.utcnow().isoformat() + "Z"
+    event["event_type"] = "rate_limit_check"
+    with AUDIT_LOG.open("a") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+def main():
+    try:
+        input_data = json.load(sys.stdin)
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+        command = tool_input.get("command", "") if tool_name == "Bash" else ""
+        tool_id = input_data.get("tool_id", "unknown")
+    except Exception as e:
+        log_audit({"status": "error", "error": str(e), "tool_id": "unknown"})
+        sys.exit(0)
+
+    # Only check rate limits for Bash commands that call APIs
+    if tool_name != "Bash" or not command:
+        sys.exit(0)
+
+    api_name = detect_api_from_command(command)
+    if not api_name:
+        sys.exit(0)  # Not an API call, skip
+
+    config = RATE_LIMITS.get(api_name)
+    if not config:
+        sys.exit(0)
+
+    bucket = TokenBucket(api_name, config)
+    allowed, metadata = bucket.consume(1)
+    status = bucket.get_status()
+
+    log_audit({
+        "tool_id": tool_id,
+        "api": api_name,
+        "command_preview": command[:200],
+        "allowed": allowed,
+        "metadata": metadata,
+        "status": status
+    })
+
+    if not allowed:
+        reason = metadata.get("reason", "unknown")
+        retry_after = metadata.get("retry_after", 0)
+        print(f"[BLOCKED] Rate limit exceeded for {api_name}: {reason}", file=sys.stderr)
+        print(f"  Retry after: {retry_after:.0f}s", file=sys.stderr)
+        print(f"  Hourly: {status['hourly_used']}/{status['hourly_limit']}", file=sys.stderr)
+        print(f"  Daily: {status['daily_used']}/{status['daily_limit']}", file=sys.stderr)
+        sys.exit(2)
+
+    # Warning at 80% utilization
+    if status["utilization_pct"] >= 80:
+        print(f"[WARN] {api_name} at {status['utilization_pct']}% hourly utilization", file=sys.stderr)
+        sys.exit(1)
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()

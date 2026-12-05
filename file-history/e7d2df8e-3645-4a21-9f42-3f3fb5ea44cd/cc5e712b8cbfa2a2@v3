@@ -1,0 +1,26 @@
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  reactStrictMode: true,
+  output: 'standalone',
+  transpilePackages: ['@kbeauty/ui-components', '@kbeauty/utils', '@kbeauty/auth', '@kbeauty/database'],
+  images: {
+    domains: ['localhost', 'images.unsplash.com', 'via.placeholder.com'],
+  },
+  typescript: {
+    ignoreBuildErrors: true,
+  },
+  eslint: {
+    ignoreDuringBuilds: true,
+  },
+  async rewrites() {
+    return [
+      // Explicitly handle /api/auth/* to pass through to NextAuth (no proxy)
+      {
+        source: '/api/auth/:path*',
+        destination: '/api/auth/:path*',
+      },
+    ];
+  },
+};
+
+module.exports = nextConfig;

@@ -1,0 +1,47 @@
+{
+  "name": "egregore",
+  "version": "1.10.4",
+  "description": "Autonomous agent orchestrator for full development lifecycles with zero human input, session budget management, and crash recovery",
+  "skills": [
+    "./skills/summon",
+    "./skills/install-watchdog",
+    "./skills/uninstall-watchdog",
+    "./skills/quality-gate"
+  ],
+  "commands": [
+    "./commands/summon.md",
+    "./commands/dismiss.md",
+    "./commands/status.md",
+    "./commands/install-watchdog.md",
+    "./commands/uninstall-watchdog.md"
+  ],
+  "agents": [
+    "./agents/orchestrator.md",
+    "./agents/sentinel.md"
+  ],
+  "hooks": [],
+  "types": "./types/index.d.ts",
+  "keywords": [
+    "egregore",
+    "autonomous",
+    "orchestrator",
+    "pipeline",
+    "mission",
+    "watchdog",
+    "session-management",
+    "crash-recovery",
+    "notifications",
+    "ralph-wiggum"
+  ],
+  "author": {
+    "name": "Alex Thola",
+    "url": "https://github.com/athola"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/athola/claude-night-market/tree/master/plugins/egregore",
+  "repository": "https://github.com/athola/claude-night-market",
+  "dependencies": [
+    "leyline",
+    "herald"
+  ]
+}

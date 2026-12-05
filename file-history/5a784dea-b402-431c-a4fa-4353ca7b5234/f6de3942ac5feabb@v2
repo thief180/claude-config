@@ -1,0 +1,30 @@
+#!/bin/bash
+# Rate-limited wrapper for fcc-claude
+# Enforces 24 RPM (2.5s between calls) with token bucket
+
+set -euo pipefail
+
+RATE_LIMIT_RPM=24
+MIN_INTERVAL_MS=2500  # 60000/24 = 2500ms
+STATE_FILE="/tmp/fcc-claude-ratelimit.state"
+
+# Read last call time
+last_call=0
+if [ -f "$STATE_FILE" ]; then
+    last_call=$(cat "$STATE_FILE" 2>/dev/null || echo 0)
+fi
+
+now=$(date +%s%3N)  # milliseconds since epoch
+elapsed=$((now - last_call))
+
+if [ $elapsed -lt $MIN_INTERVAL_MS ]; then
+    sleep_ms=$((MIN_INTERVAL_MS - elapsed))
+    sleep_sec=$(echo "scale=3; $sleep_ms / 1000" | awk '{print $1}')
+    sleep "$sleep_sec"
+fi
+
+# Update last call time
+date +%s%3N > "$STATE_FILE"
+
+# Execute actual fcc-claude
+exec fcc-claude "$@"

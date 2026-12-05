@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["job_id", "title", "company", "overall_score", "classification", "component_scores", "gaps_analysis", "recommendation", "scored_at"],
+  "properties": {
+    "job_id": {"type": "string"},
+    "title": {"type": "string"},
+    "company": {"type": "string"},
+    "overall_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "classification": {"type": "string", "enum": ["auto_apply", "pending_review", "rejected"]},
+    "component_scores": {
+      "type": "object",
+      "required": ["hard_skills", "experience", "education_certs", "soft_skills_culture", "semantic"],
+      "properties": {
+        "hard_skills": {
+          "type": "object",
+          "required": ["score", "matched", "missing_required", "missing_preferred", "details"],
+          "properties": {
+            "score": {"type": "number", "minimum": 0, "maximum": 100},
+            "matched": {"type": "array", "items": {"type": "string"}},
+            "missing_required": {"type": "array", "items": {"type": "string"}},
+            "missing_preferred": {"type": "array", "items": {"type": "string"}},
+            "details": {"type": "string"}
+          }
+        },
+        "experience": {
+          "type": "object",
+          "required": ["score", "years_match", "role_similarity", "industry_match", "details"],
+          "properties": {
+            "score": {"type": "number", "minimum": 0, "maximum": 100},
+            "years_match": {"type": "boolean"},
+            "role_similarity": {"type": "number", "minimum": 0, "maximum": 1},
+            "industry_match": {"type": "boolean"},
+            "details": {"type": "string"}
+          }
+        },
+        "education_certs": {
+          "type": "object",
+          "required": ["score", "degree_match", "certs_matched", "certs_missing", "details"],
+          "properties": {
+            "score": {"type": "number", "minimum": 0, "maximum": 100},
+            "degree_match": {"type": "boolean"},
+            "certs_matched": {"type": "array", "items": {"type": "string"}},
+            "certs_missing": {"type": "array", "items": {"type": "string"}},
+            "details": {"type": "string"}
+          }
+        },
+        "soft_skills_culture": {
+          "type": "object",
+          "required": ["score", "matched_signals", "details"],
+          "properties": {
+            "score": {"type": "number", "minimum": 0, "maximum": 100},
+            "matched_signals": {"type": "array", "items": {"type": "string"}},
+            "details": {"type": "string"}
+          }
+        },
+        "semantic": {
+          "type": "object",
+          "required": ["score", "embedding_distance", "details"],
+          "properties": {
+            "score": {"type": "number", "minimum": 0, "maximum": 100},
+            "embedding_distance": {"type": "number", "minimum": 0, "maximum": 1},
+            "details": {"type": "string"}
+          }
+        }
+      }
+    },
+    "gaps_analysis": {
+      "type": "object",
+      "required": ["critical_gaps", "addressable_gaps", "unaddressable_gaps"],
+      "properties": {
+        "critical_gaps": {"type": "array", "items": {"type": "string"}},
+        "addressable_gaps": {"type": "array", "items": {"type": "string"}},
+        "unaddressable_gaps": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "recommendation": {"type": "string"},
+    "scored_at": {"type": "string", "format": "date-time"},
+    "scorer_version": {"type": "string"}
+  }
+}

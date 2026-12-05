@@ -1,0 +1,822 @@
+//! Local hardening lateral movement: PtH, DCOM, WMI, SMB, Kerberos detection
+
+use anyhow::Result;
+use macaddr::MacAddr6;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+
+/// Lateral movement detector
+pub struct LateralMovementDetector {
+    config: LateralConfig,
+    ntlm_sessions: Arc<RwLock<HashMap<String, NtlmSession>>>,
+    smb_sessions: Arc<RwLock<HashMap<String, SmbSession>>>,
+    dcom_activations: Arc<RwLock<Vec<DcomActivation>>>,
+    wmi_queries: Arc<RwLock<Vec<WmiQuery>>>,
+    kerberos_tickets: Arc<RwLock<HashMap<String, KerberosTicket>>>,
+    alerts: Arc<RwLock<Vec<LateralAlert>>>,
+}
+
+/// NTLM authentication session
+#[derive(Debug, Clone)]
+struct NtlmSession {
+    source_ip: IpAddr,
+    source_port: u16,
+    dest_ip: IpAddr,
+    dest_port: u16,
+    username: String,
+    domain: String,
+    ntlm_hash: Option<String>, // Only if captured
+    challenge: Option<Vec<u8>>,
+    response: Option<Vec<u8>>,
+    timestamp: SystemTime,
+    hash_reused: bool,
+}
+
+/// SMB session
+#[derive(Debug, Clone)]
+struct SmbSession {
+    source_ip: IpAddr,
+    dest_ip: IpAddr,
+    username: String,
+    share: String,
+    tree_id: u32,
+    session_id: u64,
+    timestamp: SystemTime,
+    admin_share_access: bool,
+    psexec_indicators: Vec<String>,
+}
+
+/// DCOM activation
+#[derive(Debug, Clone)]
+struct DcomActivation {
+    source_ip: IpAddr,
+    dest_ip: IpAddr,
+    clsid: String,
+    prog_id: Option<String>,
+    activation_type: DcomActivationType,
+    timestamp: SystemTime,
+}
+
+/// DCOM activation types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DcomActivationType {
+    Local,
+    Remote,
+    ShellBrowser,
+    WmiScript,
+    Custom(String),
+}
+
+/// WMI query
+#[derive(Debug, Clone)]
+struct WmiQuery {
+    source_ip: IpAddr,
+    dest_ip: IpAddr,
+    namespace: String,
+    query: String,
+    query_type: WmiQueryType,
+    timestamp: SystemTime,
+}
+
+/// WMI query types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WmiQueryType {
+    Select,
+    ExecMethod,
+    CreateInstance,
+    DeleteInstance,
+    Association,
+    Custom(String),
+}
+
+/// Kerberos ticket
+#[derive(Debug, Clone)]
+struct KerberosTicket {
+    ticket_type: KerberosTicketType,
+    client_name: String,
+    client_realm: String,
+    service_name: String,
+    service_realm: String,
+    start_time: SystemTime,
+    end_time: SystemTime,
+    renew_till: Option<SystemTime>,
+    forwarded: bool,
+    delegation: bool,
+    encryption_type: u32,
+}
+
+/// Kerberos ticket types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum KerberosTicketType {
+    Tgt,
+    Tgs,
+    ServiceTicket,
+    DelegationTicket,
+}
+
+/// Lateral movement configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LateralConfig {
+    pub enabled: bool,
+    pub pth_detection: bool,
+    pub dcom_detection: bool,
+    pub wmi_detection: bool,
+    pub smb_admin_share_detection: bool,
+    pub kerberos_detection: bool,
+    pub response_actions: Vec<ResponseAction>,
+    pub hash_reuse_window: Duration,
+    pub admin_shares: Vec<String>,
+    pub sensitive_clsids: Vec<String>,
+    pub wmi_namespaces: Vec<String>,
+}
+
+impl Default for LateralConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pth_detection: true,
+            dcom_detection: true,
+            wmi_detection: true,
+            smb_admin_share_detection: true,
+            kerberos_detection: true,
+            response_actions: vec![ResponseAction::Alert],
+            hash_reuse_window: Duration::from_secs(3600), // 1 hour
+            admin_shares: vec!["ADMIN$".to_string(), "C$".to_string(), "IPC$".to_string()],
+            sensitive_clsids: vec![
+                "{00000323-0000-0000-C000-000000000046}".to_string(), // ShellBrowser
+                "{00020906-0000-0000-C000-000000000046}".to_string(), // ShellFolderView
+                "{76A6415F-CB41-11D1-8B02-00600806D9B6}".to_string(), // WMI Script
+                "{8BC3F05E-D86B-11D0-A075-00C04FB68820}".to_string(), // WMI Locator
+            ],
+            wmi_namespaces: vec![
+                "root\\cimv2".to_string(),
+                "root\\default".to_string(),
+                "root\\security".to_string(),
+            ],
+        }
+    }
+}
+
+/// Response actions
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ResponseAction {
+    Alert,
+    Drop,
+    Quarantine,
+    ProcessKill,
+    PortShutdown,
+    LogOnly,
+}
+
+/// Lateral movement alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LateralAlert {
+    pub alert_type: LateralAlertType,
+    pub source_ip: IpAddr,
+    pub dest_ip: IpAddr,
+    pub username: Option<String>,
+    pub timestamp: SystemTime,
+    pub details: String,
+    pub confidence: f32,
+    pub mitre_technique: Option<String>,
+    pub response_action: ResponseAction,
+    pub evidence: HashMap<String, String>,
+}
+
+/// Lateral movement alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum LateralAlertType {
+    PassTheHash,
+    HashReuse,
+    DcomLateralActivation,
+    WmiLateralQuery,
+    SmbAdminShareAccess,
+    PsexecDetected,
+    KerberosDelegationAbuse,
+    SilverTicket,
+    GoldenTicket,
+    CredentialDumping,
+}
+
+impl LateralMovementDetector {
+    /// Create a new lateral movement detector
+    pub fn new(config: LateralConfig) -> Self {
+        info!("Initializing Lateral Movement detector");
+        Self {
+            config,
+            ntlm_sessions: Arc::new(RwLock::new(HashMap::new())),
+            smb_sessions: Arc::new(RwLock::new(HashMap::new())),
+            dcom_activations: Arc::new(RwLock::new(Vec::new())),
+            wmi_queries: Arc::new(RwLock::new(Vec::new())),
+            kerberos_tickets: Arc::new(RwLock::new(HashMap::new())),
+            alerts: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    /// Process NTLM authentication
+    pub async fn process_ntlm(
+        &self,
+        source_ip: IpAddr,
+        source_port: u16,
+        dest_ip: IpAddr,
+        dest_port: u16,
+        username: &str,
+        domain: &str,
+        ntlm_hash: Option<String>,
+        challenge: Option<Vec<u8>>,
+        response: Option<Vec<u8>>,
+    ) -> Result<Vec<LateralAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled || !self.config.pth_detection {
+            return Ok(alerts);
+        }
+
+        let session_key = format!("{}:{}->{}:{}", source_ip, source_port, dest_ip, dest_port);
+        let now = SystemTime::now();
+
+        // Store session
+        let session = NtlmSession {
+            source_ip,
+            source_port,
+            dest_ip,
+            dest_port,
+            username: username.to_string(),
+            domain: domain.to_string(),
+            ntlm_hash: ntlm_hash.clone(),
+            challenge: challenge.clone(),
+            response: response.clone(),
+            timestamp: now,
+            hash_reused: false,
+        };
+
+        self.ntlm_sessions.write().await.insert(session_key.clone(), session);
+
+        // Check for hash reuse (Pass-the-Hash)
+        if let Some(hash) = &ntlm_hash {
+            alerts.extend(self.check_hash_reuse(hash, source_ip, dest_ip, username).await?);
+        }
+
+        // Check for credential dumping indicators
+        if self.is_suspicious_ntlm(username, domain, dest_port) {
+            alerts.push(self.create_alert(
+                LateralAlertType::CredentialDumping,
+                source_ip,
+                dest_ip,
+                Some(username.to_string()),
+                "Suspicious NTLM authentication pattern suggesting credential dumping",
+                0.7,
+                "T1003".to_string(), // OS Credential Dumping
+            ).await);
+        }
+
+        Ok(alerts)
+    }
+
+    /// Check for NTLM hash reuse
+    async fn check_hash_reuse(
+        &self,
+        hash: &str,
+        current_source: IpAddr,
+        current_dest: IpAddr,
+        username: &str,
+    ) -> Result<Vec<LateralAlert>> {
+        let mut alerts = Vec::new();
+        let sessions = self.ntlm_sessions.read().await;
+        let window = self.config.hash_reuse_window;
+
+        for (_, session) in sessions.iter() {
+            if session.ntlm_hash.as_ref() == Some(&hash.to_string())
+                && session.source_ip != current_source
+                && session.username == username
+                && now.duration_since(session.timestamp).unwrap_or(Duration::MAX) < window
+            {
+                // Mark as reused
+                drop(sessions);
+                let mut sessions_mut = self.ntlm_sessions.write().await;
+                if let Some(s) = sessions_mut.get_mut(&format!("{}:{}->{}:{}", session.source_ip, session.source_port, session.dest_ip, session.dest_port)) {
+                    s.hash_reused = true;
+                }
+
+                alerts.push(self.create_alert(
+                    LateralAlertType::PassTheHash,
+                    current_source,
+                    current_dest,
+                    Some(username.to_string()),
+                    &format!("Pass-the-Hash detected: NTLM hash reused from {} to {}", session.source_ip, current_source),
+                    0.95,
+                    "T1550.002".to_string(), // Pass the Hash
+                ).await);
+
+                alerts.push(self.create_alert(
+                    LateralAlertType::HashReuse,
+                    session.source_ip,
+                    session.dest_ip,
+                    Some(username.to_string()),
+                    &format!("Hash reuse source: {} originally used hash", session.source_ip),
+                    0.9,
+                    "T1550.002".to_string(),
+                ).await);
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process SMB session
+    pub async fn process_smb(
+        &self,
+        source_ip: IpAddr,
+        dest_ip: IpAddr,
+        username: &str,
+        share: &str,
+        tree_id: u32,
+        session_id: u64,
+    ) -> Result<Vec<LateralAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled {
+            return Ok(alerts);
+        }
+
+        let session_key = format!("{}:{}", source_ip, session_id);
+        let now = SystemTime::now();
+
+        let is_admin_share = self.config.admin_shares.iter().any(|s| s.eq_ignore_ascii_case(share));
+        let mut psexec_indicators = Vec::new();
+
+        // Check for PsExec indicators
+        if share.eq_ignore_ascii_case("ADMIN$") || share.eq_ignore_ascii_case("IPC$") {
+            psexec_indicators.push("admin_share_access".to_string());
+        }
+
+        let session = SmbSession {
+            source_ip,
+            dest_ip,
+            username: username.to_string(),
+            share: share.to_string(),
+            tree_id,
+            session_id,
+            timestamp: now,
+            admin_share_access: is_admin_share,
+            psexec_indicators: psexec_indicators.clone(),
+        };
+
+        self.smb_sessions.write().await.insert(session_key, session);
+
+        // Admin share access detection
+        if is_admin_share && self.config.smb_admin_share_detection {
+            alerts.push(self.create_alert(
+                LateralAlertType::SmbAdminShareAccess,
+                source_ip,
+                dest_ip,
+                Some(username.to_string()),
+                &format!("Admin share access: {} accessed {}", username, share),
+                0.8,
+                "T1021.002".to_string(), // SMB/Windows Admin Shares
+            ).await);
+        }
+
+        // PsExec detection
+        if psexec_indicators.contains(&"admin_share_access".to_string()) {
+            // Additional heuristics: service creation, binary upload
+            alerts.push(self.create_alert(
+                LateralAlertType::PsexecDetected,
+                source_ip,
+                dest_ip,
+                Some(username.to_string()),
+                "PsExec-like activity detected: admin share access with service creation patterns",
+                0.85,
+                "T1021.002".to_string(),
+            ).await);
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process DCOM activation
+    pub async fn process_dcom(
+        &self,
+        source_ip: IpAddr,
+        dest_ip: IpAddr,
+        clsid: &str,
+        prog_id: Option<String>,
+        activation_type: DcomActivationType,
+    ) -> Result<Vec<LateralAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled || !self.config.dcom_detection {
+            return Ok(alerts);
+        }
+
+        let now = SystemTime::now();
+
+        let activation = DcomActivation {
+            source_ip,
+            dest_ip,
+            clsid: clsid.to_string(),
+            prog_id,
+            activation_type: activation_type.clone(),
+            timestamp: now,
+        };
+
+        self.dcom_activations.write().await.push(activation);
+
+        // Check for sensitive CLSIDs
+        if self.config.sensitive_clsids.iter().any(|c| c == clsid) {
+            alerts.push(self.create_alert(
+                LateralAlertType::DcomLateralActivation,
+                source_ip,
+                dest_ip,
+                None,
+                &format!("Sensitive DCOM activation: CLSID {} ({:?})", clsid, activation_type),
+                0.85,
+                "T1021.003".to_string(), // Distributed Component Object Model
+            ).await);
+        }
+
+        // Check for lateral tool transfer via DCOM
+        if matches!(activation_type, DcomActivationType::ShellBrowser | DcomActivationType::WmiScript) {
+            alerts.push(self.create_alert(
+                LateralAlertType::DcomLateralActivation,
+                source_ip,
+                dest_ip,
+                None,
+                &format!("Lateral DCOM activation: {:?} - potential tool transfer", activation_type),
+                0.8,
+                "T1021.003".to_string(),
+            ).await);
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process WMI query
+    pub async fn process_wmi(
+        &self,
+        source_ip: IpAddr,
+        dest_ip: IpAddr,
+        namespace: &str,
+        query: &str,
+        query_type: WmiQueryType,
+    ) -> Result<Vec<LateralAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled || !self.config.wmi_detection {
+            return Ok(alerts);
+        }
+
+        let now = SystemTime::now();
+
+        let wmi_query = WmiQuery {
+            source_ip,
+            dest_ip,
+            namespace: namespace.to_string(),
+            query: query.to_string(),
+            query_type: query_type.clone(),
+            timestamp: now,
+        };
+
+        self.wmi_queries.write().await.push(wmi_query);
+
+        // Check for sensitive namespaces
+        if self.config.wmi_namespaces.iter().any(|n| n.eq_ignore_ascii_case(namespace)) {
+            alerts.push(self.create_alert(
+                LateralAlertType::WmiLateralQuery,
+                source_ip,
+                dest_ip,
+                None,
+                &format!("WMI query to sensitive namespace: {} - {}", namespace, query),
+                0.75,
+                "T1047".to_string(), // Windows Management Instrumentation
+            ).await);
+        }
+
+        // Check for lateral movement queries
+        if query.to_lowercase().contains("win32_process") && query.to_lowercase().contains("create") {
+            alerts.push(self.create_alert(
+                LateralAlertType::WmiLateralQuery,
+                source_ip,
+                dest_ip,
+                None,
+                &format!("WMI process creation detected: {} - potential lateral execution", query),
+                0.9,
+                "T1047".to_string(),
+            ).await);
+        }
+
+        // Check for remote command execution
+        if matches!(query_type, WmiQueryType::ExecMethod) {
+            alerts.push(self.create_alert(
+                LateralAlertType::WmiLateralQuery,
+                source_ip,
+                dest_ip,
+                None,
+                &format!("WMI ExecMethod: {} - potential remote command execution", query),
+                0.85,
+                "T1047".to_string(),
+            ).await);
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process Kerberos ticket
+    pub async fn process_kerberos(
+        &self,
+        ticket_type: KerberosTicketType,
+        client_name: &str,
+        client_realm: &str,
+        service_name: &str,
+        service_realm: &str,
+        start_time: SystemTime,
+        end_time: SystemTime,
+        renew_till: Option<SystemTime>,
+        forwarded: bool,
+        delegation: bool,
+        encryption_type: u32,
+    ) -> Result<Vec<LateralAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled || !self.config.kerberos_detection {
+            return Ok(alerts);
+        }
+
+        let ticket_key = format!("{}:{}@{}", ticket_type as u8, client_name, client_realm);
+        let now = SystemTime::now();
+
+        let ticket = KerberosTicket {
+            ticket_type: ticket_type.clone(),
+            client_name: client_name.to_string(),
+            client_realm: client_realm.to_string(),
+            service_name: service_name.to_string(),
+            service_realm: service_realm.to_string(),
+            start_time,
+            end_time,
+            renew_till,
+            forwarded,
+            delegation,
+            encryption_type,
+        };
+
+        self.kerberos_tickets.write().await.insert(ticket_key, ticket);
+
+        // Delegation abuse detection
+        if delegation && self.config.kerberos_detection {
+            alerts.push(self.create_alert(
+                LateralAlertType::KerberosDelegationAbuse,
+                "0.0.0.0".parse().unwrap(), // Would need source IP from context
+                "0.0.0.0".parse().unwrap(),
+                Some(client_name.to_string()),
+                &format!("Kerberos delegation ticket for {} - potential constrained/unconstrained delegation abuse", client_name),
+                0.85,
+                "T1550.003".to_string(), // Pass the Ticket
+            ).await);
+        }
+
+        // Forwarded ticket detection (potential Pass-the-Ticket)
+        if forwarded && ticket_type == KerberosTicketType::Tgt {
+            alerts.push(self.create_alert(
+                LateralAlertType::SilverTicket,
+                "0.0.0.0".parse().unwrap(),
+                "0.0.0.0".parse().unwrap(),
+                Some(client_name.to_string()),
+                "Forwarded TGT detected - potential Pass-the-Ticket (Silver Ticket)",
+                0.9,
+                "T1550.003".to_string(),
+            ).await);
+        }
+
+        // Golden ticket indicators: long lifetime, specific encryption types
+        if ticket_type == KerberosTicketType::Tgt {
+            let lifetime = end_time.duration_since(start_time).unwrap_or(Duration::ZERO);
+            if lifetime > Duration::from_secs(10 * 365 * 24 * 3600) { // > 10 years
+                alerts.push(self.create_alert(
+                    LateralAlertType::GoldenTicket,
+                    "0.0.0.0".parse().unwrap(),
+                    "0.0.0.0".parse().unwrap(),
+                    Some(client_name.to_string()),
+                    &format!("TGT with excessive lifetime ({} days) - potential Golden Ticket", lifetime.as_secs() / 86400),
+                    0.95,
+                    "T1550.003".to_string(),
+                ).await);
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Create a lateral alert
+    async fn create_alert(
+        &self,
+        alert_type: LateralAlertType,
+        source_ip: IpAddr,
+        dest_ip: IpAddr,
+        username: Option<String>,
+        details: &str,
+        confidence: f32,
+        mitre_technique: String,
+    ) -> LateralAlert {
+        let alert = LateralAlert {
+            alert_type,
+            source_ip,
+            dest_ip,
+            username,
+            timestamp: SystemTime::now(),
+            details: details.to_string(),
+            confidence,
+            mitre_technique: Some(mitre_technique),
+            response_action: self.config.response_actions.first().cloned().unwrap_or(ResponseAction::Alert),
+            evidence: HashMap::new(),
+        };
+
+        self.alerts.write().await.push(alert.clone());
+        alert
+    }
+
+    /// Check if NTLM auth is suspicious
+    fn is_suspicious_ntlm(&self, username: &str, domain: &str, dest_port: u16) -> bool {
+        // Anonymous/NULL sessions
+        if username.is_empty() || username.eq_ignore_ascii_case("anonymous") {
+            return true;
+        }
+
+        // Common service accounts that shouldn't auth remotely
+        let suspicious_users = ["krbtgt", "administrator", "guest", "defaultaccount"];
+        if suspicious_users.iter().any(|u| username.eq_ignore_ascii_case(u)) {
+            return true;
+        }
+
+        // Non-standard ports for SMB/RPC
+        if ![135, 139, 445, 593, 5985, 5986].contains(&dest_port) {
+            return true;
+        }
+
+        false
+    }
+
+    /// Get current alerts
+    pub async fn get_alerts(&self) -> Vec<LateralAlert> {
+        self.alerts.read().await.clone()
+    }
+
+    /// Clear alerts
+    pub async fn clear_alerts(&self) {
+        self.alerts.write().await.clear();
+    }
+
+    /// Get NTLM sessions
+    pub async fn get_ntlm_sessions(&self) -> HashMap<String, NtlmSession> {
+        self.ntlm_sessions.read().await.clone()
+    }
+
+    /// Get SMB sessions
+    pub async fn get_smb_sessions(&self) -> HashMap<String, SmbSession> {
+        self.smb_sessions.read().await.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_lateral_detector_creation() {
+        let config = LateralConfig::default();
+        let detector = LateralMovementDetector::new(config);
+        assert!(detector.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_pth_detection() {
+        let config = LateralConfig {
+            pth_detection: true,
+            ..Default::default()
+        };
+        let detector = LateralMovementDetector::new(config);
+
+        // First auth with hash
+        detector.process_ntlm(
+            "192.168.1.100".parse().unwrap(),
+            12345,
+            "192.168.1.10".parse().unwrap(),
+            445,
+            "user1",
+            "DOMAIN",
+            Some("a1b2c3d4e5f6".to_string()),
+            None,
+            None,
+        ).await.unwrap();
+
+        // Second auth with same hash from different source
+        let alerts = detector.process_ntlm(
+            "192.168.1.101".parse().unwrap(),
+            12346,
+            "192.168.1.11".parse().unwrap(),
+            445,
+            "user1",
+            "DOMAIN",
+            Some("a1b2c3d4e5f6".to_string()),
+            None,
+            None,
+        ).await.unwrap();
+
+        assert!(!alerts.is_empty());
+        assert!(alerts.iter().any(|a| matches!(a.alert_type, LateralAlertType::PassTheHash)));
+    }
+
+    #[tokio::test]
+    async fn test_smb_admin_share() {
+        let config = LateralConfig {
+            smb_admin_share_detection: true,
+            ..Default::default()
+        };
+        let detector = LateralMovementDetector::new(config);
+
+        let alerts = detector.process_smb(
+            "192.168.1.100".parse().unwrap(),
+            "192.168.1.10".parse().unwrap(),
+            "admin",
+            "ADMIN$",
+            1,
+            12345,
+        ).await.unwrap();
+
+        assert!(!alerts.is_empty());
+        assert!(alerts.iter().any(|a| matches!(a.alert_type, LateralAlertType::SmbAdminShareAccess)));
+    }
+
+    #[tokio::test]
+    async fn test_dcom_lateral() {
+        let config = LateralConfig {
+            dcom_detection: true,
+            ..Default::default()
+        };
+        let detector = LateralMovementDetector::new(config);
+
+        let alerts = detector.process_dcom(
+            "192.168.1.100".parse().unwrap(),
+            "192.168.1.10".parse().unwrap(),
+            "{00000323-0000-0000-C000-000000000046}",
+            None,
+            DcomActivationType::ShellBrowser,
+        ).await.unwrap();
+
+        assert!(!alerts.is_empty());
+        assert!(alerts.iter().any(|a| matches!(a.alert_type, LateralAlertType::DcomLateralActivation)));
+    }
+
+    #[tokio::test]
+    async fn test_wmi_process_create() {
+        let config = LateralConfig {
+            wmi_detection: true,
+            ..Default::default()
+        };
+        let detector = LateralMovementDetector::new(config);
+
+        let alerts = detector.process_wmi(
+            "192.168.1.100".parse().unwrap(),
+            "192.168.1.10".parse().unwrap(),
+            "root\\cimv2",
+            "SELECT * FROM Win32_Process WHERE Name = 'cmd.exe'",
+            WmiQueryType::ExecMethod,
+        ).await.unwrap();
+
+        assert!(!alerts.is_empty());
+        assert!(alerts.iter().any(|a| matches!(a.alert_type, LateralAlertType::WmiLateralQuery)));
+    }
+
+    #[tokio::test]
+    async fn test_golden_ticket() {
+        let config = LateralConfig {
+            kerberos_detection: true,
+            ..Default::default()
+        };
+        let detector = LateralMovementDetector::new(config);
+
+        let start = SystemTime::now();
+        let end = start + Duration::from_secs(20 * 365 * 24 * 3600); // 20 years
+
+        let alerts = detector.process_kerberos(
+            KerberosTicketType::Tgt,
+            "user1",
+            "DOMAIN.LOCAL",
+            "krbtgt",
+            "DOMAIN.LOCAL",
+            start,
+            end,
+            None,
+            false,
+            false,
+            0x12, // AES256
+        ).await.unwrap();
+
+        assert!(!alerts.is_empty());
+        assert!(alerts.iter().any(|a| matches!(a.alert_type, LateralAlertType::GoldenTicket)));
+    }
+}

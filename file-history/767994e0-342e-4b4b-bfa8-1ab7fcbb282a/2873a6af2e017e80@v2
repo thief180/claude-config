@@ -1,0 +1,19 @@
+# LCU API Proxy - Secure read-only access to League Client Update API
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install dependencies
+RUN pip install --no-cache-dir aiohttp pyyaml
+
+# Copy proxy server
+COPY lcu_proxy.py /app/
+COPY config.yaml /app/
+
+# Non-root user
+RUN useradd -m -u 1000 lcu && chown -R lcu:lcu /app
+USER lcu
+
+EXPOSE 8080
+
+CMD ["python", "lcu_proxy.py"]

@@ -1,0 +1,578 @@
+# ADR-004: Control Plane Security
+
+**Status:** Accepted  
+**Date:** 2026-11-25  
+**Deciders:** Architecture Team  
+**Tags:** security, control-plane, mtls, spiffe, rbac, mfa, audit, anti-tampering
+
+## Context
+
+El control plane es el componente de mayor valor y mayor riesgo: gestiona identidades, distribuye políticas, recibe telemetría y coordina respuestas. Un compromiso aquí implica compromiso total de la flota. Requiere defensa en profundidad: identidad fuerte, autorización granular, auditoría inmutable, configuración segura, recuperación probada y modo degradado seguro.
+
+## Decision
+
+### 1. Identidad Fuerte: mTLS + SPIFFE/SPIRE
+
+#### Arquitectura de Identidad
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    SPIRE ARCHITECTURE                           │
+│  ┌───────────────────────────────────────────────────────────┐  │
+│  │                    SPIRE Server (3+ HA)                    │  │
+│  │  ┌─────────────┐ ┌─────────────┐ ┌─────────────────────┐  │  │
+│  │  │   CA Root   │ │  Node       │ │   Workload          │  │  │
+│  │  │  (Offline   │ │  Attestor   │ │  Attestor           │  │  │
+│  │  │   Root CA)  │ │  (K8s PSAT, │ │  (K8s, TPM,       │  │  │
+│  │  │             │ │   Cloud)    │ │   Join Token)       │  │  │
+│  │  └──────┬──────┘ └──────┬──────┘ └──────────┬──────────┘  │  │
+│  └─────────┼───────────────┼────────────────────┼────────────┘  │
+└────────────┼───────────────┼────────────────────┼────────────────┘
+             │               │                    │
+    ┌────────┴──────┐ ┌──────┴──────┐ ┌──────────┴──────────┐
+    ▼               ▼ ▼             ▼ ▼                     ▼
+┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────────────┐
+│ Controller│  │  Edge    │  │ Endpoint │  │   Dashboard      │
+│  Nodes   │  │  Nodes   │  │  Agents  │  │   (OIDC)         │
+└──────────┘  └──────────┘  └──────────┘  └──────────────────┘
+```
+
+#### SPIFFE ID Schema
+```
+# Controller
+spiffe://netshield/controller/<cluster-name>/<replica-id>
+
+# Edge Node
+spiffe://netshield/edge/<site-id>/<node-id>
+
+# Endpoint Agent
+spiffe://netshield/agent/<org-id>/<agent-uuid>
+
+# Threat Intel Collector
+spiffe://netshield/collector/<feed-id>
+
+# Dashboard (OIDC mapped)
+spiffe://netshield/dashboard/<user-id>
+```
+
+#### Certificate Lifecycle
+| Parámetro | Valor | Justificación |
+|-----------|-------|---------------|
+| **SVID TTL** | 24 horas | Balance seguridad/operabilidad |
+| **Rotation Window** | 1 hora antes de expiración | Evita gaps, permite clock skew |
+| **Key Algorithm** | ECDSA P-256 (prime256v1) | Performance, broad support, FIPS |
+| **Root CA** | Offline, air-gapped, HSM | Compromise containment |
+| **Intermediate CA** | SPIRE Server (online, auto-rotated 90d) | Operational CA |
+| **Revocation** | CRL + OCSP stapling + SPIRE API | Real-time revocation |
+
+#### Attestation Methods
+
+| Workload | Attestor | Evidence |
+|----------|----------|----------|
+| **Controller (k8s)** | Kubernetes PSAT | ServiceAccount token, pod UID, node name |
+| **Edge Node (Linux)** | TPM 2.0 + Join Token | EK cert, AK quote, PCR 0-7 (measured boot) |
+| **Endpoint Agent** | TPM 2.0 (preferido) / Join Token (fallback) | EK cert, agent binary hash (SHA-256), version |
+| **Dashboard** | OIDC Federation | ID Token (Entra ID, Okta, Keycloak) → SPIFFE mapping |
+
+---
+
+### 2. RBAC Granular
+
+#### Modelo de Recursos
+```
+Resource Hierarchy:
+organization
+  └── site (edge deployment)
+      ├── sensor (engine, wifi, agent)
+      ├── policy (rule sets, baselines)
+      └── data (alerts, flows, hunts)
+  └── user
+  └── role
+```
+
+#### Roles Predefinidos
+
+| Rol | Permisos | Uso |
+|-----|----------|-----|
+| **org:admin** | `*` (all resources in org) | Platform owners, break-glass |
+| **site:admin** | `site:*`, `sensor:*`, `policy:*`, `data:read` | Site operators |
+| **analyst** | `data:read`, `hunt:create`, `hunt:read`, `alert:read`, `alert:ack` | SOC analysts |
+| **viewer** | `data:read` (dashboards only) | Executives, auditors |
+| **agent:enroll** | `sensor:create` (own), `config:pull` (own) | Agent bootstrap |
+| **collector:write** | `threatintel:write` | Threat intel pipeline |
+
+#### Permisos Granulares (Ejemplos)
+```rego
+# policy.rego - OPA policies
+package netshield.rbac
+
+# Admin: full access with MFA
+allow {
+    input.identity.role == "org:admin"
+    input.identity.mfa_verified == true
+    input.request.time < input.identity.mfa_expires
+}
+
+# Analyst: read alerts, create hunts, ack alerts
+allow {
+    input.identity.role == "analyst"
+    input.action in {"read", "create_hunt", "ack_alert"}
+    input.resource.type in {"alert", "hunt", "dashboard"}
+}
+
+# Agent: can only pull own config, push own telemetry
+allow {
+    input.identity.type == "agent"
+    input.identity.sensor_id == input.resource.sensor_id
+    input.action in {"pull_config", "push_telemetry", "push_alert"}
+}
+
+# Collector: write-only threat intel
+allow {
+    input.identity.type == "collector"
+    input.action == "write"
+    input.resource.type == "threat_intel"
+}
+```
+
+#### Condition-Based Access
+- **Time-based**: `09:00-18:00` para roles no-admin (configurable)
+- **Location-based**: Geo-IP allowlist para admin (office IPs, VPN)
+- **Device-based**: Device trust score (agent health, patch level) ≥ threshold
+- **Break-glass**: `org:admin` sin MFA por 1 hora, auditado, requiere approval posterior
+
+---
+
+### 3. MFA Obligatorio para Admin
+
+#### Métodos Soportados (Orden de Preferencia)
+1. **WebAuthn/FIDO2** (YubiKey, TouchID, Windows Hello) — Phishing-resistant
+2. **TOTP** (Google Authenticator, Authy, 1Password) — Standard
+3. **Push Notification** (Duo, Okta Verify) — Con number matching
+4. **SMS/Email** — **Solo recovery, NO primary** (SIM swap risk)
+
+#### Implementación
+```go
+// MFA verification flow
+func (s *AuthServer) VerifyMFA(ctx context.Context, req *VerifyMFARequest) (*VerifyMFAResponse, error) {
+    // 1. Check primary method (WebAuthn preferred)
+    if cred, ok := s.credStore.GetWebAuthn(req.UserID); ok {
+        return s.verifyWebAuthn(ctx, cred, req.Challenge)
+    }
+    
+    // 2. Fallback to TOTP
+    if secret, ok := s.credStore.GetTOTP(req.UserID); ok {
+        return s.verifyTOTP(ctx, secret, req.Code)
+    }
+    
+    // 3. Break-glass check
+    if req.BreakGlassToken != "" {
+        return s.verifyBreakGlass(ctx, req.UserID, req.BreakGlassToken)
+    }
+    
+    return nil, ErrMFARequired
+}
+```
+
+#### Session Management
+- **Access Token**: JWT, 15 min TTL, RS256, audience `netshield-api`
+- **Refresh Token**: Rotating (new on each use), 24h max, bound to device fingerprint
+- **Session Binding**: Device fingerprint (canvas + headers + TLS client cert hash) + IP prefix (/24)
+- **Concurrent Sessions**: Max 5 per user, revocable individually
+
+---
+
+### 4. Auditoría Inmutable
+
+#### Eventos Auditados (Minimum Set)
+| Categoría | Eventos | Retención |
+|-----------|---------|-----------|
+| **Auth** | Login, logout, MFA success/failure, token refresh, break-glass | 7 años |
+| **Admin** | User CRUD, role assignment, policy CRUD, config deploy, cert rotation | 7 años |
+| **Response** | Disruptive action (drop, quarantine, kill), approval, execution, rollback | 7 años |
+| **Data Access** | Alert export, hunt query, PCAP download, raw log access | 7 años |
+| **System** | Controller start/stop, leader election, HA failover, version upgrade | 7 años |
+| **Agent** | Enrollment, re-enrollment, attestation failure, config reject | 7 años |
+
+#### Formato de Log (Structured JSON)
+```json
+{
+  "timestamp": "2026-11-25T10:30:45.123Z",
+  "event_id": "evt_abc123",
+  "event_type": "admin.policy.deploy",
+  "actor": {
+    "type": "user",
+    "id": "user_123",
+    "spiffe_id": "spiffe://netshield/dashboard/user_123",
+    "roles": ["site:admin"],
+    "mfa_verified": true,
+    "session_id": "sess_xyz789"
+  },
+  "resource": {
+    "type": "policy",
+    "id": "pol_456",
+    "site_id": "site_789",
+    "version": 42
+  },
+  "action": "deploy",
+  "decision": "allow",
+  "policy_evaluation": {
+    "policy_id": "rbac-default",
+    "matched_rules": ["allow-site-admin-write"],
+    "duration_ms": 2
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/sites/site_789/policies",
+    "ip": "203.0.113.45",
+    "user_agent": "Mozilla/5.0...",
+    "device_fingerprint": "fp_abc123"
+  },
+  "result": {
+    "success": true,
+    "changes": {"rules_added": 3, "rules_removed": 1}
+  },
+  "integrity": {
+    "hash_chain_prev": "sha256:abc...",
+    "hash_chain_curr": "sha256:def...",
+    "signature": "sig:ed25519:..."
+  }
+}
+```
+
+#### Integridad Criptográfica
+- **Hash Chain**: Cada log entry incluye `hash_chain_curr = SHA256(hash_chain_prev || entry_json)`
+- **Periodic Anchoring**: Cada 1000 entries o 1 hora → anchor a blockchain (OpenTimestamps) o HSM-signed checkpoint
+- **Storage**: Append-only (WORM) — S3 Object Lock / MinIO Governance mode / Cloud Audit Logs
+- **Verification**: CLI tool `netshield audit verify --from <date> --to <date>`
+
+---
+
+### 5. Configuración: Deny-by-Default + Drift Detection
+
+#### Principios
+1. **Default Deny**: Sin configuración explícita → nada permitido
+2. **Explicit Allow**: Cada regla/política debe ser aprobada y versionada
+3. **Immutable Config**: Config versions son inmutables; cambios = nueva versión
+4. **Drift Detection**: Comparación continua desired vs actual state
+
+#### Config Schema (Versionado)
+```yaml
+# config/v2/site_789.yaml
+apiVersion: netshield.io/v2
+kind: SiteConfig
+metadata:
+  site_id: site_789
+  version: 42
+  hash: sha256:abc123...
+  created_by: user_123
+  created_at: "2026-11-25T10:30:00Z"
+  approved_by: user_456
+  approved_at: "2026-11-25T10:35:00Z"
+spec:
+  sensors:
+    - id: sensor_001
+      type: engine
+      profile: edge
+      config:
+        capture:
+          interface: eth0
+          mode: af_xdp
+          queue_count: 8
+        rules:
+          - rule_set: "threat-intel-2026-11"
+            version: "2026.11.15"
+            action: alert
+          - rule_set: "local-custom"
+            version: "v3"
+            action: alert
+  policies:
+    - id: pol_block_known_bad
+      type: response
+      action: drop
+      conditions:
+        - threat_intel.confidence > 80
+        - threat_intel.type in ["malware", "c2", "botnet"]
+      approval_required: true
+  baselines:
+    - metric: "dns_qps_per_host"
+      algorithm: ewma
+      window: 1h
+      threshold_sigma: 3
+```
+
+#### Drift Detection
+```go
+// Drift detector runs every 60s per sensor
+func (d *DriftDetector) Check(ctx context.Context, sensorID string) (*DriftReport, error) {
+    desired := d.configStore.GetLatest(sensorID)
+    actual := d.agentAPI.GetConfig(sensorID)
+    
+    diff := diffConfigs(desired, actual)
+    if diff.HasChanges() {
+        return &DriftReport{
+            SensorID:   sensorID,
+            DesiredVer: desired.Version,
+            ActualVer:  actual.Version,
+            Changes:    diff.Changes,
+            Severity:   d.classifySeverity(diff),
+            DetectedAt: time.Now(),
+        }, nil
+    }
+    return nil, nil
+}
+
+// Auto-remediation for non-disruptive drift
+if drift.Severity == "low" && !drift.Changes.AffectsDisruptiveActions() {
+    d.agentAPI.PushConfig(sensorID, desired) // Force sync
+}
+```
+
+---
+
+### 6. Recuperación: Backup/Restore + DR
+
+#### RTO/RPO Targets
+| Componente | RTO | RPO | Método |
+|------------|-----|-----|--------|
+| **Controller Config (etcd)** | 5 min | 0 | etcd snapshot (auto every 5min) + WAL |
+| **Alerts/Events (PostgreSQL)** | 15 min | 1 min | PITR (WAL-G), streaming replica |
+| **Telemetry (Kafka/Redpanda)** | 30 min | 5 min | Replication factor 3, min.insync.replicas=2 |
+| **Blob Storage (PCAPs, Rules)** | 1 hora | 1 hora | Cross-region replication (S3 CRR) |
+| **SPIRE State** | 10 min | 0 | etcd backend, same as controller |
+| **Vault (Secrets)** | 5 min | 0 | Raft storage, auto-unseal (KMS) |
+
+#### Disaster Recovery Runbook
+```markdown
+# DR Runbook: Controller Cluster Loss
+
+## Scenario: Primary region unavailable
+
+### Detection (Automated)
+- Health checks fail for 3 consecutive intervals (30s)
+- Alert: "Controller cluster unreachable" → PagerDuty
+
+### Failover (Manual approval required)
+1. Verify secondary region health (k8s, etcd, PostgreSQL, Kafka)
+2. Promote secondary etcd/PostgreSQL/Kafka to primary
+3. Update DNS (Route53/Cloudflare) → controller.netshield.io → secondary LB
+4. Verify SPIRE Server promotion (if separate)
+5. Verify agent reconnection (agents have both endpoints in config)
+6. Validate: API responsive, agents checking in, alerts flowing
+
+### Validation Checklist
+- [ ] API `/healthz` returns 200
+- [ ] >95% agents reconnected within 5 min
+- [ ] New alerts appearing in dashboard
+- [ ] Audit log writing
+- [ ] SPIRE issuing SVIDs
+
+### Rollback (when primary restored)
+1. Verify primary region fully healthy
+2. Reverse DNS failover
+3. Verify data consistency (no split-brain)
+4. Decommission secondary primary role
+```
+
+#### Backup Validation
+- **Weekly**: Automated restore test en staging namespace
+- **Monthly**: Full DR drill (documentado, timed, post-mortem)
+- **Quarterly**: Cross-region failover test
+
+---
+
+### 7. Anti-Tampering Agentes
+
+#### Capas de Defensa
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    AGENT ANTI-TAMPERING LAYERS                  │
+├─────────────────────────────────────────────────────────────────┤
+│  L1: Secure Boot + Measured Boot (TPM PCR 0-7)                 │
+│       → Attestation en enrollment + periodic health checks     │
+│  L2: Binary Integrity (fsverity / dm-verity / code signing)    │
+│       → SHA-256 hash verificado en startup + periodic          │
+│  L3: Runtime Integrity (eBPF-based self-monitoring)            │
+│       → kprobe en ptrace, process_vm_writev, memfd_create      │
+│  L4: Configuration Integrity (signed config, versioned)        │
+│       → Rechaza config sin firma válida o versión < current    │
+│  L5: Watchdog (heartbeat + health metrics)                     │
+│       → Controller detecta agent muerto/comprometido < 90s     │
+│  L6: Alert on Tampering (local + remote)                       │
+│       → Inmediato a controller + log local inmutable           │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+#### Implementación Clave
+
+**Binary Integrity (Linux)**
+```bash
+# Build time: fsverity enable
+fsverity enable /usr/bin/netshield-agent
+fsverity measure /usr/bin/netshield-agent > /etc/netshield/agent.fsverity
+
+# Runtime: systemd unit verifies
+ExecStartPre=/usr/bin/fsverity verify /usr/bin/netshield-agent
+```
+
+**Runtime Self-Monitoring (eBPF)**
+```c
+// anti_tamper.bpf.c
+SEC("kprobe/ptrace")
+int kprobe_ptrace(struct pt_regs *ctx) {
+    u32 pid = bpf_get_current_pid_tgid() >> 32;
+    if (is_our_agent(pid)) {
+        // Legitimate debugger attachment (admin approved)
+        if (is_approved_debugger(pid)) return 0;
+        report_tampering(TAMPER_PTRACE, pid);
+        return -EPERM; // Block
+    }
+    return 0;
+}
+
+SEC("kprobe/process_vm_writev")
+int kprobe_vm_writev(struct pt_regs *ctx) {
+    // Detect process memory injection
+    u32 pid = bpf_get_current_pid_tgid() >> 32;
+    if (is_our_agent(pid)) {
+        report_tampering(TAMPER_MEM_INJECT, pid);
+        return -EPERM;
+    }
+    return 0;
+}
+```
+
+**Watchdog Protocol**
+```
+Agent → Controller: Heartbeat cada 30s (mTLS, incluye health metrics)
+Controller: Missed 3 heartbeats (90s) → Alert "Agent unreachable"
+Controller: Missed 10 heartbeats (5min) → Mark "Agent suspect", trigger re-enrollment
+Agent: Self-detect tampering → Immediate alert (high priority) + local immutable log
+Agent: Config hash mismatch on startup → Refuse start, alert, enter recovery mode
+```
+
+---
+
+### 8. Modo Degradado Seguro (Fail-Open/Fail-Closed)
+
+#### Configuración por Política
+```yaml
+# En SiteConfig / SensorConfig
+degraded_mode:
+  # Cuando controller inalcanzable por > threshold
+  controller_unreachable_threshold: 300s  # 5 min
+  
+  # Comportamiento
+  mode: "fail_closed"  # opciones: fail_open, fail_closed, fail_observational
+  
+  # Reglas cacheadas (persistidas en disco)
+  cached_rules:
+    max_age: 24h
+    required_sets:
+      - "threat-intel-critical"  # Siempre requerido
+      - "local-baseline"
+  
+  # Acciones permitidas en modo degradado
+  allowed_actions:
+    - "log"
+    - "alert"
+    - "baseline_update"  # Local baselining continues
+  
+  # Acciones BLOQUEADAS en modo degradado (requieren controller)
+  blocked_actions:
+    - "drop"
+    - "reset"
+    - "quarantine"
+    - "process_kill"
+    - "vlan_change"
+  
+  # Auto-recovery
+  auto_reconnect: true
+  reconnect_backoff: "exponential"  # 1s, 2s, 4s, 8s... max 60s
+  full_sync_on_reconnect: true
+```
+
+#### Matriz de Modos
+
+| Modo | Detección | Alertas | Acciones Disruptivas | Logging | Caso de Uso |
+|------|-----------|---------|---------------------|---------|-------------|
+| **fail_open** | ✅ Local | ✅ Local queue | ❌ Bloqueadas | ✅ Local | Disponibilidad crítica, tolera FP |
+| **fail_closed** | ✅ Local | ✅ Local queue | ✅ Solo cached rules | ✅ Local | Seguridad crítica, tolera downtime |
+| **fail_observational** | ✅ Local | ✅ Local queue | ❌ Bloqueadas | ✅ Local | Default recomendado, balance |
+
+#### State Machine
+```
+NORMAL (controller connected)
+    │ controller_unreachable > threshold
+    ▼
+DEGRADED (cached rules, mode per config)
+    │ controller_reachable
+    ▼
+RECONNECTING (full sync: rules, config, baselines, state)
+    │ sync_complete
+    ▼
+NORMAL
+    │
+    │ tampering_detected OR config_rejected
+    ▼
+QUARANTINE (isolated, no traffic processing, alert only)
+    │ manual_remediation + re_enrollment
+    ▼
+NORMAL
+```
+
+---
+
+## Alternatives Considered
+
+| Opción | Rechazada Por |
+|--------|---------------|
+| **Shared Secret (PSK) para agents** | No forward secrecy, no rotation individual, scale issues |
+| **JWT-only (sin mTLS)** | Token theft = full access, no mutual auth, no device identity |
+| **Centralized AuthZ (sin OPA)** | Latencia, single point of failure, no offline eval |
+| **Mutable Config (last-write-wins)** | No audit trail, drift undetectable, no rollback |
+| **Fail-open por defecto** | Seguridad insuficiente, permite evasión durante partición |
+| **Sin anti-tampering** | Agent compromise = blind spot + false data injection |
+
+## Consequences
+
+### Positive
+- ✅ **Defense in depth**: 8 capas anti-tampering, mTLS + SPIFFE, RBAC + MFA, audit inmutable
+- ✅ **Operational resilience**: Modo degradado configurable, auto-recovery, DR probado
+- ✅ **Compliance ready**: Audit trail 7 años, hash chain, WORM storage, RTO/RPO definidos
+- ✅ **Zero Trust aligned**: Never trust, always verify, assume breach, least privilege
+
+### Negative / Trade-offs
+- ⚠️ **Complexidad operacional**: SPIRE, OPA, mTLS, TPM requieren expertise y maintenance
+- ⚠️ **Latencia añadida**: mTLS handshake + policy eval ~5-15ms por request
+- ⚠️ **Hardware dependency**: TPM 2.0 obligatorio para attestation fuerte (fallback: join token)
+- ⚠️ **Bootstrapping complexity**: Chicken-egg enrollment → join tokens single-use + TPM preferred
+
+### Risks
+- 🔴 **SPIRE Server = SPOF** → HA 3+ replicas, etcd backend, backup/restore tested
+- 🔴 **Certificate expiry chaos** → Automated rotation monitoring, alerting 30/7/1 días antes
+- 🔴 **Policy evaluation bugs** → OPA unit tests obligatorios, shadow mode para nuevas policies
+- 🔴 **Clock skew** → NTP/PTP mandatory, alert on skew >1s, SVID validation tolera 5min
+
+## Implementation Checklist
+
+- [ ] SPIRE Server deployment (k8s, HA, offline root CA)
+- [ ] Agent enrollment flow (TPM attestation + join token fallback)
+- [ ] mTLS all connections (agent↔controller, controller↔dashboard, inter-service)
+- [ ] OPA policy engine integration (RBAC, enrollment, API access)
+- [ ] MFA enforcement (WebAuthn primary, TOTP fallback, break-glass)
+- [ ] Immutable audit log (hash chain, WORM storage, verification CLI)
+- [ ] Config versioning + GitOps (ArgoCD) + drift detection (60s interval)
+- [ ] Backup/restore automation + weekly restore tests
+- [ ] DR runbook documented + monthly drills
+- [ ] Agent anti-tampering (L1-L6) implemented + tested
+- [ ] Degraded mode config + state machine + integration tests
+
+## References
+
+- ADR-001: Stack Selection
+- ADR-002: Deployment Model
+- ADR-003: Zero Trust Architecture
+- [SPIFFE/SPIRE](https://spiffe.io/docs/latest/)
+- [OPA/Rego](https://www.openpolicyagent.org/docs/latest/)
+- [NIST SP 800-207](https://csrc.nist.gov/publications/detail/sp/800-207/final)
+- [CISA Zero Trust Maturity Model](https://www.cisa.gov/zero-trust-maturity-model)

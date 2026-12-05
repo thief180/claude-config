@@ -1,0 +1,247 @@
+# Job Auto-Applier — Multi-Site (Computrabajo + Laborum)
+
+Automated job application system for Computrabajo (Argentina) and Laborum (Chile) with ethical guardrails, evidence chain, and full audit trail.
+
+## 🎯 Features
+
+- **Multi-site scraping**: Computrabajo (AR) + Laborum (CL) with site-specific adapters
+- **Intelligent matching**: 5-component weighted scoring (skills 40%, experience 25%, education 10%, soft skills 10%, semantic 15%)
+- **Honest CV tailoring**: 3 strategies (technical, impact, hybrid) — reorder/highlight only, never invent
+- **ATS validation**: ≥85% score required for auto-apply
+- **Application submission**: External redirect handling for both sites
+- **Evidence chain**: WORM storage, SHA-256 hashes, immutable audit trail
+- **Recruiter responses**: Template-based, human-approved responses
+- **OPSEC validation**: Rate limits, TOS compliance, no detection evasion
+- **Analytics dashboard**: Real-time metrics, weekly/monthly reports, A/B test tracking
+
+## 🏗 Architecture
+
+```
+job-applier/
+├── config/                    # Configuration files
+│   ├── job_criteria.json      # Search criteria (keywords, locations, salary, etc.)
+│   ├── daily_limits.json      # Rate limits per site
+│   ├── matching_thresholds.json # Matching weights & thresholds
+│   └── skills_synonyms.json   # Skill normalization
+├── schemas/                   # JSON schemas for validation
+├── templates/                 # CV, cover letter, finding report templates
+├── sites/                     # Site-specific selectors
+│   ├── computrabajo/
+│   └── laborum/
+├── core/                      # Core modules
+│   ├── models/                # Shared data models
+│   ├── scrapers/              # Job scrapers (base + site adapters)
+│   ├── submitters/            # Application submitters (base + site adapters)
+│   ├── analyzer/              # JD analysis
+│   ├── matching/              # Matching engine
+│   ├── cv/                    # CV parser & tailor
+│   ├── cover_letter/          # Cover letter generator
+│   ├── ats/                   # ATS optimizer
+│   ├── tracker/               # Application tracker
+│   ├── recruiter/             # Recruiter responder
+│   ├── opsec/                 # OPSEC validator
+│   ├── pipeline/              # Multi-site pipeline orchestrator
+│   └── scripts/               # CLI scripts
+├── .claude/
+│   ├── hooks/                 # Validation hooks
+│   └── agents/                # Agent definitions
+├── output/                    # Generated outputs (gitignored)
+│   ├── cv/                    # Structured CV
+│   ├── recon/                 # Scraped jobs
+│   ├── analysis/              # Analyzed jobs
+│   ├── matching/              # Match scores
+│   ├── tailored/              # Tailored CVs & cover letters
+│   ├── applications/          # Application logs
+│   ├── evidence/              # WORM evidence chain
+│   ├── logs/                  # Operations log
+│   ├── tracking/              # Status changes
+│   ├── recruiter/             # Recruiter messages
+│   ├── opsec/                 # Audit reports
+│   ├── reports/               # Weekly/monthly reports
+│   └── dashboard.html         # Analytics dashboard
+└── tests/                     # Unit tests
+```
+
+## 🚀 Quick Start
+
+### Prerequisites
+- Python 3.11+
+- Playwright browsers: `playwright install chromium`
+- OS keyring for credentials (Windows Credential Manager, macOS Keychain, Linux Secret Service)
+
+### Installation
+```bash
+# Clone and setup
+cd job-applier
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+playwright install chromium
+
+# Copy env template and configure
+cp .env.example .env
+# Edit .env with your values
+```
+
+### Configuration
+1. **Add credentials to OS keyring:**
+   ```bash
+   python -c "
+   import keyring
+   keyring.set_password('job-applier', 'computrabajo_email', 'your@email.com')
+   keyring.set_password('job-applier', 'computrabajo_password', 'your_password')
+   keyring.set_password('job-applier', 'laborum_email', 'your@email.com')
+   keyring.set_password('job-applier', 'laborum_password', 'your_password')
+   "
+   ```
+
+2. **Prepare your CV** (PDF, DOCX, or TXT) and place at `cv/cv.pdf`
+
+3. **Review and adjust config files:**
+   - `config/job_criteria.json` — Your job preferences
+   - `config/daily_limits.json` — Rate limits (conservative defaults)
+   - `config/matching_thresholds.json` — Matching weights
+
+### Run Pipeline
+```bash
+# Run all phases
+python core/scripts/run_pipeline.py --all --cv cv/cv.pdf
+
+# Or run specific phases
+python core/scripts/run_pipeline.py --phase 1 --cv cv/cv.pdf  # Recon only
+python core/scripts/run_pipeline.py --phase 5 --cv cv/cv.pdf  # Apply only
+```
+
+### Generate Reports
+```bash
+# Weekly report
+python core/scripts/generate_reports.py generate-weekly
+
+# Monthly retrospective
+python core/scripts/generate_reports.py generate-monthly
+
+# Terminal dashboard
+python core/scripts/generate_reports.py dashboard --refresh 30
+```
+
+### View Dashboard
+Open `output/dashboard.html` in a browser for interactive analytics.
+
+## 📋 Phases
+
+| Phase | Description | Output |
+|-------|-------------|--------|
+| 0 | Setup & CV Ingestion | `output/cv/structured_cv.json` |
+| 1 | Recon — Job Discovery | `output/recon/jobs_deduped.jsonl` |
+| 2 | Analysis — JD Parsing | `output/analysis/jobs_analyzed.jsonl` |
+| 3 | Matching — Scoring | `output/matching/auto_apply_queue.jsonl` |
+| 4 | Tailoring — CV & CL | `output/tailored/cv_<job_id>_v*.pdf` |
+| 5 | Application — Submit | `output/applications/applications_log.jsonl` |
+| 6 | Tracking — Monitor | `output/tracking/status_changes.jsonl` |
+| 7 | Reporting — Analytics | `output/reports/weekly/`, `monthly/` |
+| 8 | Improvement — OPSEC Audit | `output/opsec/audit_<date>.json` |
+
+## 🔒 Ethical Guardrails
+
+This system enforces strict ethical boundaries:
+
+- ✅ **Rate limiting**: Min 30s between searches, 60s between applies
+- ✅ **Scope enforcement**: Only jobs matching `job_criteria.json`
+- ✅ **No detection evasion**: Standard Playwright, persistent profile only
+- ✅ **Honest tailoring**: Reorder/highlight only — never invent skills
+- ✅ **WORM evidence**: Immutable audit trail with SHA-256 hashes
+- ✅ **TOS compliance**: Respects robots.txt, no CAPTCHA bypass
+- ✅ **Human-in-the-loop**: Recruiter responses require approval
+- ✅ **Data privacy**: Credentials in OS keyring, minimal PII in logs
+
+## 📊 Dashboard
+
+The interactive dashboard (`output/dashboard.html`) shows:
+- KPI cards: Total apps, response rate, interview rate, avg match
+- Applications over time (line chart)
+- Match score distribution (bar chart)
+- Status & source distribution (doughnut/bar)
+- Top skill gaps & companies
+- Recent applications table with filtering
+
+## 🧪 Testing
+```bash
+# Run tests
+pytest tests/ -v
+
+# Type checking
+mypy core/
+
+# Linting
+ruff check core/
+```
+
+## 📁 Evidence Chain
+
+All evidence stored in `output/evidence/`:
+```
+evidence/
+├── raw/                    # Immutable (WORM)
+│   └── <application_id>/
+│       ├── metadata.json   # Application data + hash
+│       ├── hashes.json     # File integrity hashes
+│       └── screenshots/    # Application screenshots
+└── processed/              # Working copies for analysis
+```
+
+Verify integrity:
+```bash
+python -c "
+from core.tracker.application_tracker import ApplicationTracker
+tracker = ApplicationTracker('output')
+for app in tracker.load_applications():
+    result = tracker.verify_evidence_integrity(app.application_id)
+    if not result['verified']:
+        print(f'INTEGRITY FAIL: {app.application_id}')
+"
+```
+
+## ⚙️ Configuration Reference
+
+### Job Criteria (`config/job_criteria.json`)
+- Keywords (required/preferred/excluded)
+- Locations (countries, cities, remote/hybrid/onsite)
+- Seniority levels
+- Salary range
+- Contract types
+- Industries (included/excluded)
+- Site-specific search terms
+
+### Daily Limits (`config/daily_limits.json`)
+- Per-site rate limits
+- Min intervals between actions
+- Operational hours (timezone-aware)
+- Safety limits (company cooldown, max applications)
+
+### Matching Thresholds (`config/matching_thresholds.json`)
+- Component weights (must sum to 1.0)
+- Classification thresholds
+- Bonus/penalty rules
+- Skill normalization settings
+
+## 🤝 Contributing
+
+1. Follow the existing code style (ruff + mypy strict)
+2. Add tests for new functionality
+3. Update relevant schemas and documentation
+4. Ensure all hooks pass
+5. Run OPSEC validator before submitting
+
+## 📄 License
+
+MIT License — See LICENSE file for details.
+
+## ⚠️ Disclaimer
+
+This tool is for personal job search automation only. Users are responsible for:
+- Complying with each site's Terms of Service
+- Ensuring all application information is truthful
+- Respecting rate limits and site resources
+- Reviewing and approving all automated actions
+
+The authors are not responsible for any misuse or violations.

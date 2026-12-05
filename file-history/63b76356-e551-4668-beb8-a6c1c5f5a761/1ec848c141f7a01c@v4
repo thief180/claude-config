@@ -1,0 +1,239 @@
+import { useState, useEffect } from 'react';
+import { X, Loader2, Image as ImgIcon, Copy, Check, Download, Sparkles } from 'lucide-react';
+import { useImages } from '../hooks/useImages';
+import { ImageModelInfo, GenerateImageRequest } from '../api';
+
+interface ImageGeneratorProps {
+  onClose: () => void;
+  sessionId: string | null;
+  onImageGenerated?: (url: string, prompt: string) => void;
+}
+
+const DEFAULT_MODELS: ImageModelInfo[] = [
+  { id: 'flux-2-klein-9b', modelId: 'blackforestlabs/flux-2-klein/9b/text-to-image', name: 'FLUX 2 Klein 9B (RunComfy)', description: 'Default: Rápido, alta calidad, excelente adherencia a prompts', speed: 'fast', quality: 'excellent', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'gpt-image-2', modelId: 'openai/gpt-image-2/text-to-image', name: 'GPT Image 2 (RunComfy)', description: 'Mejor para tipografía, renderizado de texto, diseño UI', speed: 'medium', quality: 'excellent', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'nano-banana-2', modelId: 'google/nano-banana-2/text-to-image', name: 'Nano Banana 2 (RunComfy)', description: 'Velocidad sub-segundo, calidad decente', speed: 'fast', quality: 'great', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'seedream-5-lite', modelId: 'bytedance/seedream-5/lite/text-to-image', name: 'Seedream 5 Lite (RunComfy)', description: 'Retratos fotorrealistas, rápido', speed: 'fast', quality: 'great', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'flux-2-pro', modelId: 'blackforestlabs/flux-2-pro/text-to-image', name: 'FLUX 2 Pro (RunComfy)', description: 'Máxima calidad FLUX 2', speed: 'slow', quality: 'excellent', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'flux-2-dev', modelId: 'blackforestlabs/flux-2-dev/text-to-image', name: 'FLUX 2 Dev (RunComfy)', description: 'Pesos abiertos, alta calidad', speed: 'medium', quality: 'excellent', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'seedream-5', modelId: 'bytedance/seedream-5/text-to-image', name: 'Seedream 5 (RunComfy)', description: 'Fotorrealismo de alta calidad', speed: 'medium', quality: 'excellent', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'dreamina-4', modelId: 'bytedance/dreamina-4/text-to-image', name: 'Dreamina 4.0 (RunComfy)', description: 'Estilos creativos, artísticos', speed: 'medium', quality: 'great', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'qwen-image', modelId: 'alibaba/qwen-image/text-to-image', name: 'Qwen Image (RunComfy)', description: 'Multilingüe, excelente soporte para prompts en chino', speed: 'medium', quality: 'great', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'z-image-turbo', modelId: 'alibaba/z-image-turbo/text-to-image', name: 'Z-Image Turbo (RunComfy)', description: 'Iteración ultra-rápida', speed: 'fast', quality: 'good', provider: 'runcomfy', type: 'text-to-image' },
+  { id: 'wan-2-7', modelId: 'alibaba/wan-2-7/text-to-image', name: 'Wan 2.7 (RunComfy)', description: 'Video-a-imagen, consistencia temporal', speed: 'slow', quality: 'great', provider: 'runcomfy', type: 'text-to-image' },
+  // Fallback Pollinations models
+  { id: 'gptimage', modelId: 'gpt-image-1', name: 'GPT-Image-1 (Pollinations)', description: 'Máxima calidad, sigue bien los prompts (fallback)', speed: 'medium', quality: 'excellent', provider: 'pollinations', type: 'text-to-image' },
+  { id: 'minimax', modelId: 'MiniMax/H3', name: 'MiniMax H3 (Pollinations)', description: 'Alta calidad, detalles precisos (fallback)', speed: 'medium', quality: 'excellent', provider: 'pollinations', type: 'text-to-image' },
+  { id: 'flux-schnell', modelId: 'black-forest-labs/FLUX.1-schnell', name: 'FLUX.1 Schnell (Pollinations)', description: 'Muy rápido, buena calidad general (fallback)', speed: 'fast', quality: 'good', provider: 'pollinations', type: 'text-to-image' },
+  { id: 'flux-dev', modelId: 'black-forest-labs/FLUX.1-dev', name: 'FLUX.1 Dev (Pollinations)', description: 'Mejor calidad, más lento (fallback)', speed: 'medium', quality: 'excellent', provider: 'pollinations', type: 'text-to-image' },
+  { id: 'sdxl-turbo', modelId: 'stabilityai/sdxl-turbo', name: 'SDXL Turbo (Pollinations)', description: 'Ultra rápido (fallback)', speed: 'fast', quality: 'good', provider: 'pollinations', type: 'text-to-image' },
+  { id: 'sdxl', modelId: 'stabilityai/stable-diffusion-xl-base-1.0', name: 'SDXL Base (Pollinations)', description: 'Calidad artística (fallback)', speed: 'slow', quality: 'great', provider: 'pollinations', type: 'text-to-image' },
+  { id: 'playground', modelId: 'playgroundai/playground-v2.5-1024px-aesthetic', name: 'Playground v2.5 (Pollinations)', description: 'Estética mejorada (fallback)', speed: 'medium', quality: 'great', provider: 'pollinations', type: 'text-to-image' },
+  { id: 'sana', modelId: 'sana', name: 'Sana (Pollinations)', description: 'Modelo eficiente, buena calidad (fallback)', speed: 'fast', quality: 'good', provider: 'pollinations', type: 'text-to-image' },
+];
+
+export function ImageGenerator({ onClose, sessionId, onImageGenerated }: ImageGeneratorProps) {
+  const { generateImage, loading, models: loadedModels, loadModels } = useImages();
+  const models = loadedModels.length > 0 ? loadedModels : DEFAULT_MODELS;
+
+  // Load models from API when component mounts
+  useEffect(() => {
+    loadModels();
+  }, [loadModels]);
+
+  const [prompt, setPrompt] = useState('');
+  const [model, setModel] = useState('flux-2-klein-9b'); // Default to RunComfy FLUX 2 Klein 9B
+  const [width, setWidth] = useState(1024);
+  const [height, setHeight] = useState(1024);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [provider, setProvider] = useState<'auto' | 'runcomfy' | 'pollinations' | 'huggingface'>('auto');
+
+  const handleGenerate = async () => {
+    if (!prompt.trim()) return;
+    setError(null);
+    setResult(null);
+    try {
+      const requestData: GenerateImageRequest = { prompt, model, width, height, sessionId: sessionId || undefined, provider };
+      const image = await generateImage(requestData);
+      setResult(image.url);
+      onImageGenerated?.(image.url, prompt);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!result) return;
+    const markdown = `![${prompt}](${result})`;
+    await navigator.clipboard.writeText(markdown);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownload = () => {
+    if (!result) return;
+    const a = document.createElement('a');
+    a.href = result;
+    a.download = `generated-${Date.now()}.png`;
+    a.click();
+  };
+
+  const selectedModel = models.find(m => m.id === model) || models[0];
+  const isRunComfyModel = selectedModel.provider === 'runcomfy';
+
+  return (
+    <div className="p-4 bg-gray-50 rounded-xl border animate-slide-down">
+      <div className="flex justify-between items-center mb-4">
+        <h3 className="font-medium flex items-center gap-2">
+          <ImgIcon className="w-5 h-5 text-green-600" />
+          <Sparkles className="w-5 h-5 text-purple-600" />
+          Generar imagen
+        </h3>
+        <button onClick={onClose} className="p-1 hover:bg-gray-200 rounded-lg text-gray-500">
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <textarea
+        value={prompt}
+        onChange={e => setPrompt(e.target.value)}
+        placeholder="Describe la imagen que quieres generar..."
+        className="w-full p-3 border border-gray-300 rounded-lg mb-4 min-h-[90px] resize-y focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+        rows={4}
+      />
+
+      <div className="grid grid-cols-2 gap-3 mb-4">
+        <div>
+          <label className="block text-xs text-gray-600 mb-1">Modelo</label>
+          <select
+            value={model}
+            onChange={e => setModel(e.target.value)}
+            className="w-full p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+          >
+            {models.map(m => (
+              <option key={m.id} value={m.id}>
+                {m.name} ({m.speed === 'fast' ? 'rápido' : m.speed === 'medium' ? 'medio' : 'lento'})
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-gray-500 mt-1">{selectedModel.description}</p>
+        </div>
+
+        <div>
+          <label className="block text-xs text-gray-600 mb-1">Proveedor</label>
+          <select
+            value={provider}
+            onChange={e => setProvider(e.target.value as any)}
+            className="w-full p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+          >
+            <option value="auto">Auto (mejor disponible)</option>
+            <option value="runcomfy" disabled={!models.some(m => m.provider === 'runcomfy')}>
+              RunComfy (alta calidad, requiere token)
+            </option>
+            <option value="pollinations">Pollinations (gratis, sin token)</option>
+            <option value="huggingface">Hugging Face (requiere HF_TOKEN)</option>
+          </select>
+          <p className="text-xs text-gray-500 mt-1">
+            {provider === 'runcomfy' && !models.some(m => m.provider === 'runcomfy')
+              ? 'RunComfy no disponible: configura RUNCOMFY_TOKEN'
+              : provider === 'auto'
+                ? 'Usa RunComfy si está configurado, sino Pollinations'
+                : ''}
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 mb-4">
+        <div>
+          <label className="block text-xs text-gray-600 mb-1">Ancho</label>
+          <select
+            value={width}
+            onChange={e => setWidth(Number(e.target.value))}
+            className="w-full p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+          >
+            <option value={512}>512</option>
+            <option value={768}>768</option>
+            <option value={1024}>1024</option>
+            <option value={1280}>1280</option>
+            <option value={1536}>1536</option>
+            <option value={1792}>1792</option>
+            <option value={2048}>2048</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs text-gray-600 mb-1">Alto</label>
+          <select
+            value={height}
+            onChange={e => setHeight(Number(e.target.value))}
+            className="w-full p-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+          >
+            <option value={512}>512</option>
+            <option value={768}>768</option>
+            <option value={1024}>1024</option>
+            <option value={1280}>1280</option>
+            <option value={1536}>1536</option>
+            <option value={1792}>1792</option>
+            <option value={2048}>2048</option>
+          </select>
+        </div>
+      </div>
+
+      <button
+        onClick={handleGenerate}
+        disabled={loading || !prompt.trim()}
+        className="w-full py-3 bg-green-600 text-white rounded-lg font-medium hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+      >
+        {loading ? (
+          <>
+            <Loader2 className="w-5 h-5 animate-spin" />
+            Generando...
+          </>
+        ) : (
+          'Generar imagen'
+        )}
+      </button>
+
+      {error && (
+        <p className="text-red-500 text-sm mt-3 flex items-center gap-1">
+          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>
+          {error}
+        </p>
+      )}
+
+      {result && (
+        <div className="mt-4 space-y-3 animate-fade-in">
+          <div className="relative">
+            <img
+              src={result}
+              alt={prompt}
+              className="w-full max-h-96 object-contain rounded-lg border border-gray-200"
+            />
+            <div className="absolute top-2 right-2 flex gap-1">
+              <button
+                onClick={handleCopyMarkdown}
+                className="p-2 bg-white/90 rounded-lg hover:bg-white shadow text-gray-600"
+                title="Copiar markdown"
+              >
+                {copied ? <Check className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4" />}
+              </button>
+              <button
+                onClick={handleDownload}
+                className="p-2 bg-white/90 rounded-lg hover:bg-white shadow text-gray-600"
+                title="Descargar"
+              >
+                <Download className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-gray-500 text-center">
+            Prompt: "{prompt}" • Modelo: {selectedModel.name} • {width}×{height}
+            {isRunComfyModel && <span className="ml-2 px-1.5 py-0.5 bg-purple-100 text-purple-700 text-xs rounded">RunComfy</span>}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

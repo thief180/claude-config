@@ -1,0 +1,540 @@
+//! Core types for the response engine
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use uuid::Uuid;
+
+/// Response engine configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResponseConfig {
+    pub mode: ResponseMode,
+    pub approval: ApprovalConfig,
+    pub actions: ActionConfig,
+    pub firewall: FirewallConfig,
+    pub quarantine: QuarantineConfig,
+    pub rate_limits: RateLimitConfig,
+}
+
+impl Default for ResponseConfig {
+    fn default() -> Self {
+        Self {
+            mode: ResponseMode::Observational,
+            approval: ApprovalConfig::default(),
+            actions: ActionConfig::default(),
+            firewall: FirewallConfig::default(),
+            quarantine: QuarantineConfig::default(),
+            rate_limits: RateLimitConfig::default(),
+        }
+    }
+}
+
+/// Response mode
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResponseMode {
+    /// Only observe and alert, never take disruptive action
+    Observational,
+    /// Take disruptive actions with approval
+    Interactive,
+    /// Take disruptive actions automatically (dangerous!)
+    Automatic,
+}
+
+/// Approval configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalConfig {
+    pub required_for: Vec<ActionType>,
+    pub timeout_seconds: u64,
+    pub auto_approve_after_timeout: bool,
+    pub approvers: Vec<String>, // User IDs or roles
+    pub quorum: usize, // Number of approvals required
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            required_for: vec![
+                ActionType::BlockIp,
+                ActionType::BlockFlow,
+                ActionType::QuarantineHost,
+                ActionType::ResetConnection,
+                ActionType::ModifyFirewall,
+            ],
+            timeout_seconds: 300, // 5 minutes
+            auto_approve_after_timeout: false,
+            approvers: vec!["admin".to_string()],
+            quorum: 1,
+        }
+    }
+}
+
+/// Action configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionConfig {
+    pub max_concurrent_actions: usize,
+    pub default_action_ttl: Duration,
+    pub enable_rollback: bool,
+    pub rollback_timeout: Duration,
+}
+
+impl Default for ActionConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_actions: 100,
+            default_action_ttl: Duration::from_secs(3600), // 1 hour
+            enable_rollback: true,
+            rollback_timeout: Duration::from_secs(300),
+        }
+    }
+}
+
+/// Firewall configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirewallConfig {
+    pub backend: FirewallBackend,
+    pub chain_name: String,
+    pub table_name: String,
+    pub persist_rules: bool,
+}
+
+impl Default for FirewallConfig {
+    fn default() -> Self {
+        Self {
+            backend: FirewallBackend::Nftables,
+            chain_name: "netsword".to_string(),
+            table_name: "filter".to_string(),
+            persist_rules: true,
+        }
+    }
+}
+
+/// Firewall backend
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirewallBackend {
+    Nftables,
+    Iptables,
+    Ebpf,
+    WindowsFilteringPlatform,
+}
+
+/// Quarantine configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarantineConfig {
+    pub enabled: bool,
+    pub quarantine_network: String, // CIDR
+    pub dhcp_range: Option<String>,
+    pub dns_servers: Vec<IpAddr>,
+    pub captive_portal_url: Option<String>,
+    pub max_quarantined_hosts: usize,
+}
+
+impl Default for QuarantineConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            quarantine_network: "10.254.0.0/16".to_string(),
+            dhcp_range: Some("10.254.1.100-10.254.1.200".to_string()),
+            dns_servers: vec!["10.254.0.1".parse().unwrap()],
+            captive_portal_url: Some("http://quarantine.netsword.local".to_string()),
+            max_quarantined_hosts: 1000,
+        }
+    }
+}
+
+/// Rate limit configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RateLimitConfig {
+    pub max_actions_per_minute: u32,
+    pub max_actions_per_hour: u32,
+    pub max_actions_per_day: u32,
+    pub burst_allowance: u32,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            max_actions_per_minute: 60,
+            max_actions_per_hour: 1000,
+            max_actions_per_day: 10000,
+            burst_allowance: 10,
+        }
+    }
+}
+
+/// Response event from detection engine
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResponseEvent {
+    pub id: String,
+    pub detection_id: String,
+    pub timestamp: SystemTime,
+    pub severity: Severity,
+    pub rule_id: String,
+    pub rule_type: String,
+    pub flow_key: FlowKey,
+    pub protocol: Protocol,
+    pub mitre_techniques: Vec<String>,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+/// Flow key for correlation
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowKey {
+    pub src_ip: IpAddr,
+    pub dst_ip: IpAddr,
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub protocol: u8,
+}
+
+/// Protocol identifiers
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Protocol {
+    Tcp,
+    Udp,
+    Icmp,
+    Other(u8),
+}
+
+/// Severity levels
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Severity {
+    Info = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3,
+    Critical = 4,
+}
+
+/// Response action types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ActionType {
+    // Observational (no approval needed)
+    Log,
+    Alert,
+    Tag,
+    Enrich,
+
+    // Disruptive (approval required)
+    BlockIp,
+    BlockFlow,
+    BlockDomain,
+    BlockUrl,
+    QuarantineHost,
+    QuarantineNetwork,
+    ResetConnection,
+    RateLimit,
+    ModifyFirewall,
+    ModifyRoute,
+    IsolateVlan,
+    CapturePacket,
+    ExecuteScript,
+
+    // Remediation
+    Rollback,
+    Restore,
+}
+
+impl fmt::Display for ActionType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ActionType::Log => write!(f, "Log"),
+            ActionType::Alert => write!(f, "Alert"),
+            ActionType::Tag => write!(f, "Tag"),
+            ActionType::Enrich => write!(f, "Enrich"),
+            ActionType::BlockIp => write!(f, "BlockIp"),
+            ActionType::BlockFlow => write!(f, "BlockFlow"),
+            ActionType::BlockDomain => write!(f, "BlockDomain"),
+            ActionType::BlockUrl => write!(f, "BlockUrl"),
+            ActionType::QuarantineHost => write!(f, "QuarantineHost"),
+            ActionType::QuarantineNetwork => write!(f, "QuarantineNetwork"),
+            ActionType::ResetConnection => write!(f, "ResetConnection"),
+            ActionType::RateLimit => write!(f, "RateLimit"),
+            ActionType::ModifyFirewall => write!(f, "ModifyFirewall"),
+            ActionType::ModifyRoute => write!(f, "ModifyRoute"),
+            ActionType::IsolateVlan => write!(f, "IsolateVlan"),
+            ActionType::CapturePacket => write!(f, "CapturePacket"),
+            ActionType::ExecuteScript => write!(f, "ExecuteScript"),
+            ActionType::Rollback => write!(f, "Rollback"),
+            ActionType::Restore => write!(f, "Restore"),
+        }
+    }
+}
+
+/// Response action
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResponseAction {
+    pub id: String,
+    pub action_type: ActionType,
+    pub target: ActionTarget,
+    pub parameters: HashMap<String, serde_json::Value>,
+    pub status: ActionStatus,
+    pub created_at: SystemTime,
+    pub expires_at: Option<SystemTime>,
+    pub approval_id: Option<String>,
+    pub rollback_info: Option<RollbackInfo>,
+}
+
+/// Action target
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ActionTarget {
+    Ip(IpAddr),
+    Flow(FlowKey),
+    Domain(String),
+    Url(String),
+    Host(String), // MAC or hostname
+    Network(String), // CIDR
+    Interface(String),
+    Vlan(u16),
+    Process(u32),
+    User(String),
+}
+
+/// Action status
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActionStatus {
+    Pending,
+    PendingApproval,
+    Approved,
+    Denied,
+    Executing,
+    Completed,
+    Failed,
+    RolledBack,
+    Expired,
+}
+
+/// Rollback information
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RollbackInfo {
+    pub action_type: ActionType,
+    pub target: ActionTarget,
+    pub previous_state: serde_json::Value,
+    pub executed_at: SystemTime,
+}
+
+/// Approval request
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub id: String,
+    pub action: ResponseAction,
+    pub requested_at: SystemTime,
+    pub expires_at: SystemTime,
+    pub approvers: Vec<String>,
+    pub approvals: Vec<Approval>,
+    pub status: ApprovalStatus,
+    pub reason: Option<String>,
+}
+
+/// Approval record
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Approval {
+    pub approver: String,
+    pub approved: bool,
+    pub reason: Option<String>,
+    pub timestamp: SystemTime,
+}
+
+/// Approval status
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApprovalStatus {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+    Executed,
+}
+
+/// Active response action
+#[derive(Debug, Clone)]
+pub struct ActiveAction {
+    pub action: ResponseAction,
+    pub handle: ActionHandle,
+    pub started_at: SystemTime,
+}
+
+/// Action handle for cleanup/rollback
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ActionHandle {
+    FirewallRule(FirewallRuleHandle),
+    Quarantine(QuarantineHandle),
+    TcFilter(TcFilterHandle),
+    EbpfProgram(EbpfProgramHandle),
+    ScriptProcess(ScriptProcessHandle),
+    Custom(CustomHandle),
+}
+
+/// Handle for script process (serializable)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScriptProcessHandle {
+    pub pid: u32,
+    pub script_path: String,
+}
+
+/// Custom handle wrapper (serializable via JSON)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomHandle {
+    pub data: serde_json::Value,
+}
+
+/// Firewall rule handle
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirewallRuleHandle {
+    pub backend: FirewallBackend,
+    pub table: String,
+    pub chain: String,
+    pub rule_id: String,
+    pub handle: u64,
+}
+
+/// Quarantine handle
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarantineHandle {
+    pub host_ip: IpAddr,
+    pub original_vlan: Option<u16>,
+    pub quarantine_vlan: u16,
+    pub dhcp_lease_id: Option<String>,
+}
+
+/// TC filter handle
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TcFilterHandle {
+    pub interface: String,
+    pub handle: u32,
+    pub priority: u16,
+}
+
+/// eBPF program handle
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EbpfProgramHandle {
+    pub program_name: String,
+    pub link_id: u32,
+}
+
+/// Response statistics
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResponseStats {
+    pub actions_executed: u64,
+    pub actions_pending_approval: u64,
+    pub actions_approved: u64,
+    pub actions_denied: u64,
+    pub actions_failed: u64,
+    pub actions_rolled_back: u64,
+    pub blocked_ips: u64,
+    pub quarantined_hosts: u64,
+    pub reset_connections: u64,
+    pub avg_execution_time_ms: f64,
+}
+
+/// Action execution result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionResult {
+    pub action_id: String,
+    pub success: bool,
+    pub message: String,
+    pub handle: Option<ActionHandle>,
+    pub rollback_info: Option<RollbackInfo>,
+    pub executed_at: SystemTime,
+    pub duration_ms: u64,
+}
+
+impl ResponseAction {
+    /// Create a new response action
+    pub fn new(action_type: ActionType, target: ActionTarget) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            action_type,
+            target,
+            parameters: HashMap::new(),
+            status: ActionStatus::Pending,
+            created_at: SystemTime::now(),
+            expires_at: None,
+            approval_id: None,
+            rollback_info: None,
+        }
+    }
+
+    /// Check if action requires approval
+    pub fn requires_approval(&self, config: &ApprovalConfig) -> bool {
+        config.required_for.contains(&self.action_type)
+    }
+}
+
+impl ExecutionResult {
+    /// Create a successful execution result
+    pub fn success(action_id: String, message: String) -> Self {
+        Self {
+            action_id,
+            success: true,
+            message,
+            handle: None,
+            rollback_info: None,
+            executed_at: SystemTime::now(),
+            duration_ms: 0,
+        }
+    }
+
+    /// Create a successful execution result with handle
+    pub fn success_with_handle(action_id: String, message: String, handle: ActionHandle, rollback_info: Option<RollbackInfo>) -> Self {
+        Self {
+            action_id,
+            success: true,
+            message,
+            handle: Some(handle),
+            rollback_info,
+            executed_at: SystemTime::now(),
+            duration_ms: 0,
+        }
+    }
+
+    /// Create a failed execution result
+    pub fn failure(action_id: String, message: String) -> Self {
+        Self {
+            action_id,
+            success: false,
+            message,
+            handle: None,
+            rollback_info: None,
+            executed_at: SystemTime::now(),
+            duration_ms: 0,
+        }
+    }
+}
+
+impl ApprovalRequest {
+    /// Create a new approval request
+    pub fn new(action: ResponseAction, config: &ApprovalConfig) -> Self {
+        let now = SystemTime::now();
+        Self {
+            id: Uuid::new_v4().to_string(),
+            action,
+            requested_at: now,
+            expires_at: now + Duration::from_secs(config.timeout_seconds),
+            approvers: config.approvers.clone(),
+            approvals: Vec::new(),
+            status: ApprovalStatus::Pending,
+            reason: None,
+        }
+    }
+
+    /// Check if approval has expired
+    pub fn is_expired(&self) -> bool {
+        SystemTime::now() > self.expires_at
+    }
+
+    /// Check if quorum reached
+    pub fn has_quorum(&self, config: &ApprovalConfig) -> bool {
+        self.approvals.iter().filter(|a| a.approved).count() >= config.quorum
+    }
+
+    /// Add an approval
+    pub fn add_approval(&mut self, approval: Approval) {
+        self.approvals.push(approval);
+        if self.has_quorum(&ApprovalConfig::default()) {
+            self.status = ApprovalStatus::Approved;
+        }
+    }
+}

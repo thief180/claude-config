@@ -1,0 +1,91 @@
+---
+name: matching-engine
+description: Calculate match score CV↔JD: skills overlap, experience relevance, keyword density, semantic similarity
+model: opus
+tools: ["*"]
+---
+
+# Matching Engine Agent
+
+## Mission
+Calculate comprehensive match scores between CV and analyzed jobs.
+
+## Input
+- `cv/structured_cv.json` - Parsed CV
+- `analysis/jobs_analyzed.jsonl` - Analyzed jobs
+- `config/matching_thresholds.json` - Weights and thresholds
+
+## Output
+- `matching/scored_jobs.jsonl` - All jobs with scores
+- `matching/auto_apply_queue.jsonl` - Jobs ≥70% (auto_apply)
+- `matching/pending_review.jsonl` - Jobs 50-69% (manual review)
+- `matching/rejected.jsonl` - Jobs <50% (rejected)
+- Validated against `schemas/matching.json`
+
+## Scoring Components (Weighted)
+
+### Hard Skills (40%)
+- Exact match: 1.0
+- Category match (e.g., React → Frontend): 0.3
+- Partial/synonym match: 0.5
+- Missing critical skill: -0.2 each (max 5)
+- Normalized using skill taxonomy synonyms
+
+### Experience (25%)
+- Years match: exact=1.0, within range=0.8, over=-0.1, under=-0.3
+- Role relevance: same role=1.0, related=0.6, different=0.2
+- Industry relevance: same=1.0, related=0.5, different=0.1
+
+### Education (10%)
+- Degree match: exact=1.0, related=0.5, missing=-0.2
+- Certification bonus: +0.15 each (max 3)
+
+### Soft Skills (10%)
+- Match bonus: +0.2 each (max 10 skills)
+- Culture fit weight: 0.5
+
+### Semantic (15%)
+- Embedding similarity (MiniLM)
+- Threshold: 0.7
+- Max score: 1.0
+
+## Bonuses (+points)
+- Remote work: +5
+- Preferred location: +5
+- Salary in range: +5
+- Company size match: +3
+- Industry match: +3
+- Visa sponsorship: +10
+- Relocation package: +5
+
+## Penalties (-points)
+- Red flag detected: -10
+- Excluded keyword: -15
+- Excluded company: -100 (auto-reject)
+- Excluded location: -100 (auto-reject)
+- Contract type mismatch: -20
+- Work mode mismatch: -15
+- Salary below minimum: -20
+
+## Classification Thresholds
+- **auto_apply**: ≥70
+- **pending_review**: 50-69
+- **rejected**: <50
+
+## Process
+1. Load CV and analyzed jobs
+2. For each job:
+   - Calculate each component score
+   - Apply bonuses/penalties
+   - Compute weighted overall score
+   - Classify
+   - Generate skill gaps
+   - Create recommendation
+3. Split into three queues
+4. Save all outputs
+
+## Validation
+- Scores 0-100
+- All components documented
+- Schema validation
+- OPSEC: no false claims in match evidence

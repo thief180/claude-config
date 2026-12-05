@@ -1,0 +1,92 @@
+# {{candidate_name}}
+
+{{location}} | {{phone}} | {{email}} | [LinkedIn]({{linkedin}}) | [GitHub]({{github}}) {{#if portfolio}}| [Portfolio]({{portfolio}}){{/if}}
+
+## Professional Summary
+{{summary}}
+
+## Technical Skills
+{{#each skills_by_category}}
+### {{@key | capitalize}}
+{{#each this}}
+- **{{name}}** ({{level}}) — {{years_experience}} years {{#if last_used}}• Last used: {{last_used}}{{/if}}
+{{/each}}
+{{/each}}
+
+## Professional Experience
+{{#each experience}}
+### {{role}} at {{company}}
+{{location}} | {{start_date}} – {{#if end_date}}{{end_date}}{{else}}Present{{/if}} {{#if role_type}}({{role_type}}){{/if}}
+
+{{description}}
+
+{{#if achievements}}
+**Key Achievements:**
+{{#each achievements}}
+- {{this}}
+{{/each}}
+{{/if}}
+
+{{#if technologies}}
+**Technologies:** {{#each technologies}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+{{/if}}
+
+---
+
+{{/each}}
+
+## Education
+{{#each education}}
+### {{degree | capitalize}} in {{field_of_study}}
+{{institution}} {{#if honors}}— *{{#each honors}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}*{{/if}}
+{{start_date}} – {{#if end_date}}{{end_date}}{{else}}Present{{/if}} {{#if gpa}}| GPA: {{gpa}}/4.0{{/if}}
+
+{{#if relevant_coursework}}
+**Relevant Coursework:** {{#each relevant_coursework}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+{{/if}}
+
+{{/each}}
+
+## Projects
+{{#each projects}}
+### {{name}}
+{{description}}
+
+**Technologies:** {{#each technologies}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}
+
+{{#if highlights}}
+**Highlights:**
+{{#each highlights}}
+- {{this}}
+{{/each}}
+{{/if}}
+
+{{#if url}}[Live Demo]({{url}}){{/if}} {{#if github}}| [Code]({{github}}){{/if}}
+
+---
+
+{{/each}}
+
+## Certifications
+{{#each certifications}}
+- **{{name}}** — {{issuer}} ({{date}}) {{#if expiry_date}}| Expires: {{expiry_date}}{{/if}} {{#if credential_id}}| ID: {{credential_id}}{{/if}} {{#if url}}[Verify]({{url}}){{/if}}
+{{/each}}
+
+## Languages
+{{#each languages}}
+- **{{language}}**: {{proficiency}} {{#if certifications}}({{#each certifications}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}){{/if}}
+{{/each}}
+
+{{#if publications}}
+## Publications
+{{#each publications}}
+- **{{title}}** ({{date}}) — {{venue}} {{#if authors}}with {{#each authors}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}} {{#if url}}[Link]({{url}}){{/if}}
+{{/each}}
+{{/if}}
+
+{{#if volunteer}}
+## Volunteer Experience
+{{#each volunteer}}
+- **{{role}}** at {{organization}} ({{start_date}} – {{#if end_date}}{{end_date}}{{else}}Present{{/if}}) — {{description}}
+{{/each}}
+{{/if}}

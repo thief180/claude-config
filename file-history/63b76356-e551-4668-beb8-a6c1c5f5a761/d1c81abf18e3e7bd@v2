@@ -1,0 +1,113 @@
+import { Router, Request, Response } from 'express';
+import { z } from 'zod';
+import { randomUUID } from 'crypto';
+import { queries } from '../db.js';
+import { getOrCreateSession, sendMessage, closeSession, getSessionInfo } from '../claude-pool.js';
+import { requireAuth } from './auth.js';
+
+interface SessionRow {
+  id: string;
+  user_id: string;
+  title: string;
+  claude_session_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export const chatRouter = Router();
+
+chatRouter.use(requireAuth);
+
+const createSessionSchema = z.object({
+  title: z.string().max(200).optional(),
+});
+
+const sendMessageSchema = z.object({
+  content: z.string().min(1).max(50000),
+});
+
+chatRouter.get('/sessions', (req: Request, res: Response) => {
+  const sessions = queries.getSessions.all(req.userId!) as SessionRow[];
+  res.json({ sessions });
+});
+
+chatRouter.post('/sessions', (req: Request, res: Response) => {
+  const { title } = createSessionSchema.parse(req.body);
+  const id = randomUUID();
+  queries.createSession.run(id, req.userId!, title || 'Nueva conversación', null);
+  const session = queries.getSession.get(id, req.userId!) as SessionRow | undefined;
+  res.status(201).json({ session });
+});
+
+chatRouter.get('/sessions/:id', (req: Request, res: Response) => {
+  const session = queries.getSession.get(req.params.id, req.userId!) as SessionRow | undefined;
+  if (!session) return res.status(404).json({ error: 'Sesión no encontrada' });
+  res.json({ session });
+});
+
+chatRouter.get('/sessions/:id/messages', (req: Request, res: Response) => {
+  const session = queries.getSession.get(req.params.id, req.userId!) as SessionRow | undefined;
+  if (!session) return res.status(404).json({ error: 'Sesión no encontrada' });
+
+  const messages = queries.getMessages.all(req.params.id);
+  res.json({ messages });
+});
+
+chatRouter.post('/sessions/:id/messages', async (req: Request, res: Response) => {
+  const { content } = sendMessageSchema.parse(req.body);
+
+  const session = queries.getSession.get(req.params.id, req.userId!) as SessionRow | undefined;
+  if (!session) return res.status(404).json({ error: 'Sesión no encontrada' });
+
+  const userMsgId = randomUUID();
+  queries.addMessage.run(userMsgId, session.id, 'user', content, null);
+
+  try {
+    const claudeSession = getOrCreateSession(req.userId!, session.id, session.claude_session_id || undefined);
+    const response = await sendMessage(session.id, content);
+
+    let assistantContent = '';
+    if (response.message?.content) {
+      for (const block of response.message.content) {
+        if (block.type === 'text') assistantContent += block.text;
+      }
+    }
+
+    const asstMsgId = randomUUID();
+    queries.addMessage.run(asstMsgId, session.id, 'assistant', assistantContent, JSON.stringify(response));
+
+    if (session.title === 'Nueva conversación') {
+      const newTitle = content.slice(0, 60);
+      queries.updateSessionTitle.run(newTitle, Math.floor(Date.now() / 1000), session.id, req.userId!);
+    }
+
+    const info = getSessionInfo(session.id);
+    if (info?.claudeSessionId && info.claudeSessionId !== session.claude_session_id) {
+      queries.updateClaudeSessionId.run(info.claudeSessionId, Math.floor(Date.now() / 1000), session.id);
+    }
+
+    res.json({
+      userMessage: { id: userMsgId, role: 'user', content },
+      assistantMessage: { id: asstMsgId, role: 'assistant', content: assistantContent }
+    });
+  } catch (e: any) {
+    console.error('[Chat] Error:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+chatRouter.patch('/sessions/:id', (req: Request, res: Response) => {
+  const { title } = z.object({ title: z.string().min(1).max(200) }).parse(req.body);
+  const result = queries.updateSessionTitle.run(title, Math.floor(Date.now() / 1000), req.params.id, req.userId!);
+  if (result.changes === 0) return res.status(404).json({ error: 'No encontrada' });
+  res.json({ ok: true });
+});
+
+chatRouter.delete('/sessions/:id', (req: Request, res: Response) => {
+  const session = queries.getSession.get(req.params.id, req.userId!) as SessionRow | undefined;
+  if (!session) return res.status(404).json({ error: 'No encontrada' });
+
+  closeSession(req.params.id);
+  queries.deleteSession.run(req.params.id, req.userId!);
+  res.json({ ok: true });
+});

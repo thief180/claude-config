@@ -1,0 +1,6 @@
+export CODEX_COMPANION_SESSION_ID='863fe4aa-5f0f-42cd-92b1-eb2ce400bd74'
+export CODEX_COMPANION_TRANSCRIPT_PATH='C:\Users\Luciano\.claude\projects\C--projects-estela\863fe4aa-5f0f-42cd-92b1-eb2ce400bd74.jsonl'
+export CLAUDE_PLUGIN_DATA='C:/Users/Luciano/.claude/plugins/data/codex-openai-codex'
+export CODEX_COMPANION_SESSION_ID='863fe4aa-5f0f-42cd-92b1-eb2ce400bd74'
+export CODEX_COMPANION_TRANSCRIPT_PATH='C:\Users\Luciano\.claude\projects\C--projects-estela\863fe4aa-5f0f-42cd-92b1-eb2ce400bd74.jsonl'
+export CLAUDE_PLUGIN_DATA='C:/Users/Luciano/.claude/plugins/data/codex-openai-codex'

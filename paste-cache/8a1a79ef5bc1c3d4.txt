@@ -1,0 +1,50 @@
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo tcpdump -i any                                              
+tcpdump: WARNING: any: That device doesn't support promiscuous mode
+(Promiscuous mode not supported on the "any" device)
+tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
+listening on any, link-type LINUX_SLL2 (Linux cooked v2), snapshot length 262144 bytes
+06:14:25.031918 eth0  Out IP6 fe80::a00:27ff:fee9:77d0 > fe80::1: ICMP6, neighbor solicitation, who has fe80::1, length 32
+06:14:25.035022 eth0  In  IP6 fe80::1 > fe80::a00:27ff:fee9:77d0: ICMP6, neighbor advertisement, tgt is fe80::1, length 24
+06:14:25.088431 eth0  Out IP 192.168.1.29.54861 > 192.168.1.254.domain: 61017+ PTR? 1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa. (90)
+06:14:25.100628 eth0  In  IP 192.168.1.254.domain > 192.168.1.29.54861: 61017 NXDomain 0/1/0 (166)
+06:14:25.100917 eth0  Out IP 192.168.1.29.41794 > 192.168.1.254.domain: 36457+ PTR? 0.d.7.7.9.e.e.f.f.f.7.2.0.0.a.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa. (90)
+06:14:25.127786 eth0  In  IP 192.168.1.254.domain > 192.168.1.29.41794: 36457 NXDomain 0/1/0 (166)
+06:14:25.181423 eth0  Out IP 192.168.1.29.54684 > 192.168.1.254.domain: 65335+ PTR? 254.1.168.192.in-addr.arpa. (44)
+06:14:25.193347 eth0  In  IP 192.168.1.254.domain > 192.168.1.29.54684: 65335 NXDomain 0/1/0 (144)
+06:14:25.193643 eth0  Out IP 192.168.1.29.40509 > 192.168.1.254.domain: 53129+ PTR? 29.1.168.192.in-addr.arpa. (43)
+06:14:25.204796 eth0  In  IP 192.168.1.254.domain > 192.168.1.29.40509: 53129 NXDomain 0/1/0 (143)
+
+06:14:39.607139 eth0  B   ARP, Request who-has 192.168.1.26 tell 192.168.1.254, length 46
+06:14:39.680666 eth0  Out IP 192.168.1.29.39411 > 192.168.1.254.domain: 43230+ PTR? 26.1.168.192.in-addr.arpa. (43)
+06:14:39.691676 eth0  In  IP 192.168.1.254.domain > 192.168.1.29.39411: 43230 NXDomain 0/1/0 (143)
+06:14:40.662987 eth0  In  IP6 fe80::1 > fe80::a00:27ff:fee9:77d0: ICMP6, neighbor solicitation, who has fe80::a00:27ff:fee9:77d0, length 32
+06:14:40.662987 eth0  In  IP6 fe80::1 > fe80::a00:27ff:fee9:77d0: ICMP6, neighbor solicitation, who has fe80::a00:27ff:fee9:77d0, length 32
+06:14:40.663036 eth0  Out IP6 fe80::a00:27ff:fee9:77d0 > fe80::1: ICMP6, neighbor advertisement, tgt is fe80::a00:27ff:fee9:77d0, length 24
+06:14:40.663260 eth0  Out IP6 fe80::a00:27ff:fee9:77d0 > fe80::1: ICMP6, neighbor advertisement, tgt is fe80::a00:27ff:fee9:77d0, length 24
+06:14:44.740639 eth0  Out ARP, Request who-has 192.168.1.254 tell 192.168.1.29, length 28
+06:14:44.742739 eth0  In  ARP, Reply 192.168.1.254 is-at e4:82:10:19:dc:99 (oui Unknown), length 46
+
+06:15:05.587039 eth0  Out IP 192.168.1.29.39634 > 93.243.107.34.bc.googleusercontent.com.https: Flags [P.], seq 3763032641:3763032680, ack 3962951205, win 69, options [nop,nop,TS val 2906533893 ecr 2727451276], length 39
+06:15:05.588823 eth0  Out IP 192.168.1.29.52972 > 151.101.221.91.https: Flags [P.], seq 383453867:383453913, ack 1855802687, win 77, options [nop,nop,TS val 2413073038 ecr 752019050], length 46
+06:15:05.612631 eth0  In  IP 93.243.107.34.bc.googleusercontent.com.https > 192.168.1.29.39634: Flags [P.], seq 1:40, ack 39, win 1041, options [nop,nop,TS val 2727510279 ecr 2906533893], length 39
+06:15:05.612662 eth0  Out IP 192.168.1.29.39634 > 93.243.107.34.bc.googleusercontent.com.https: Flags [.], ack 40, win 69, options [nop,nop,TS val 2906533919 ecr 2727510279], length 0
+06:15:05.616448 eth0  In  IP 151.101.221.91.https > 192.168.1.29.52972: Flags [.], ack 46, win 287, options [nop,nop,TS val 752078054 ecr 2413073038], length 0
+06:15:05.616449 eth0  In  IP 151.101.221.91.https > 192.168.1.29.52972: Flags [P.], seq 1:47, ack 46, win 287, options [nop,nop,TS val 752078054 ecr 2413073038], length 46
+06:15:05.616519 eth0  Out IP 192.168.1.29.52972 > 151.101.221.91.https: Flags [.], ack 47, win 77, options [nop,nop,TS val 2413073066 ecr 752078054], length 0
+06:15:05.680576 eth0  Out IP 192.168.1.29.57741 > 192.168.1.254.domain: 48788+ PTR? 93.243.107.34.in-addr.arpa. (44)
+06:15:05.710913 eth0  In  IP 192.168.1.254.domain > 192.168.1.29.57741: 48788 1/0/0 PTR 93.243.107.34.bc.googleusercontent.com. (96)
+06:15:05.711835 eth0  Out IP 192.168.1.29.51822 > 192.168.1.254.domain: 40253+ PTR? 91.221.101.151.in-addr.arpa. (45)
+06:15:05.723192 eth0  In  IP 192.168.1.254.domain > 192.168.1.29.51822: 40253 NXDomain 0/1/0 (129)
+06:15:06.592249 eth0  Out IP 192.168.1.29.57450 > 151.101.221.91.https: Flags [P.], seq 3010070918:3010070964, ack 2507357701, win 82, options [nop,nop,TS val 1323669013 ecr 1828315416], length 46
+06:15:06.592939 eth0  Out IP 192.168.1.29.57450 > 151.101.221.91.https: Flags [P.], seq 46:77, ack 1, win 82, options [nop,nop,TS val 1323669014 ecr 1828315416], length 31
+06:15:06.593071 eth0  Out IP 192.168.1.29.57450 > 151.101.221.91.https: Flags [F.], seq 77, ack 1, win 82, options [nop,nop,TS val 1323669014 ecr 1828315416], length 0
+06:15:06.620378 eth0  In  IP 151.101.221.91.https > 192.168.1.29.57450: Flags [.], ack 46, win 338, options [nop,nop,TS val 1828369224 ecr 1323669013], length 0
+06:15:06.620379 eth0  In  IP 151.101.221.91.https > 192.168.1.29.57450: Flags [.], ack 77, win 338, options [nop,nop,TS val 1828369224 ecr 1323669014], length 0
+06:15:06.620379 eth0  In  IP 151.101.221.91.https > 192.168.1.29.57450: Flags [P.], seq 1:32, ack 77, win 338, options [nop,nop,TS val 1828369224 ecr 1323669014], length 31
+06:15:06.620418 eth0  Out IP 192.168.1.29.57450 > 151.101.221.91.https: Flags [R], seq 3010070995, win 0, length 0
+06:15:06.620999 eth0  In  IP 151.101.221.91.https > 192.168.1.29.57450: Flags [F.], seq 32, ack 77, win 338, options [nop,nop,TS val 1828369225 ecr 1323669014], length 0
+06:15:06.620999 eth0  In  IP 151.101.221.91.https > 192.168.1.29.57450: Flags [.], ack 78, win 338, options [nop,nop,TS val 1828369225 ecr 1323669014], length 0
+06:15:06.621009 eth0  Out IP 192.168.1.29.57450 > 151.101.221.91.https: Flags [R], seq 3010070995, win 0, length 0
+06:15:06.621202 eth0  Out IP 192.168.1.29.57450 > 151.101.221.91.https: Flags [R], seq 3010070996, win 0, length 0

@@ -1,0 +1,621 @@
+# Operations Runbook
+
+## Quick Reference
+
+| Scenario | Response Time | Owner | Escalation |
+|----------|---------------|-------|------------|
+| API Quota Exhausted | <15 min | Platform Lead | CTO |
+| Policy Violation (Live) | <15 min | Platform Lead | Legal |
+| Hook Failure (Blocking) | <1 hour | DevOps | Platform Lead |
+| Content Quality < Threshold | <4 hours | Content Strategist | Platform Lead |
+| Auto-poster Down | <30 min | DevOps | Platform Lead |
+| Database Issues | <1 hour | DevOps | CTO |
+
+---
+
+## 1. Service Management
+
+### Start All Services (Development)
+```bash
+# Full stack
+docker-compose up -d
+
+# Verify health
+docker-compose ps
+curl localhost:8000/health
+curl localhost:9090/-/healthy  # Prometheus
+curl localhost:3000/api/health  # Grafana
+```
+
+### Start All Services (Production)
+```bash
+# With production overrides
+docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+
+# Scale workers
+docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d --scale content-worker=3
+```
+
+### Stop Services
+```bash
+# Development
+docker-compose down
+
+# Production (graceful)
+docker-compose -f docker-compose.yml -f docker-compose.prod.yml down --timeout 60
+```
+
+### View Logs
+```bash
+# All services
+docker-compose logs -f
+
+# Specific service
+docker-compose logs -f app
+docker-compose logs -f content-worker
+docker-compose logs -f analytics-worker
+
+# Last 100 lines
+docker-compose logs --tail=100 app
+```
+
+### Restart Single Service
+```bash
+docker-compose restart app
+docker-compose restart content-worker
+```
+
+---
+
+## 2. Database Operations
+
+### Run Migrations
+```bash
+# Development
+docker-compose exec app alembic upgrade head
+
+# Production
+docker-compose -f docker-compose.yml -f docker-compose.prod.yml exec app alembic upgrade head
+```
+
+### Create Migration
+```bash
+docker-compose exec app alembic revision --autogenerate -m "description of change"
+```
+
+### Backup Database
+```bash
+# Manual backup
+docker-compose exec postgres pg_dump -U perfume_user perfume_marketing > backup_$(date +%Y%m%d_%H%M%S).sql
+
+# Compressed
+docker-compose exec postgres pg_dump -U perfume_user perfume_marketing | gzip > backup_$(date +%Y%m%d_%H%M%S).sql.gz
+```
+
+### Restore Database
+```bash
+# From SQL file
+docker-compose exec -T postgres psql -U perfume_user perfume_marketing < backup_20241121_120000.sql
+
+# From compressed
+gunzip -c backup_20241121_120000.sql.gz | docker-compose exec -T postgres psql -U perfume_user perfume_marketing
+```
+
+### Seed Initial Data
+```bash
+docker-compose exec app python scripts/seed_database.py
+```
+
+---
+
+## 3. Content Operations
+
+### Generate Sample Content
+```bash
+# All generators
+make generate
+
+# Individual
+make generate-hooks
+make generate-captions
+make generate-hashtags
+make generate-visuals
+```
+
+### Create Seasonal Campaign
+```bash
+python -c "
+from content.scheduler.content_calendar import ContentCalendar, create_seasonal_campaign
+from content.generators.fragrance_profiler import Season
+cal = ContentCalendar()
+campaign = create_seasonal_campaign(Season.AUTUMN, 2024)
+print(f'Created: {campaign.id}')
+posts = cal.generate_campaign_posts(campaign.id)
+print(f'Generated {len(posts)} posts')
+"
+```
+
+### Publish Scheduled Posts Manually
+```bash
+python -c "
+import asyncio
+from content.scheduler.content_calendar import ContentCalendar
+from content.scheduler.auto_poster import AutoPoster
+from instagram.client import InstagramGraphClient
+from instagram.auth import TokenManager, InstagramAuth
+from instagram.rate_limiter import RateLimiter
+
+async def main():
+    cal = ContentCalendar()
+    auth = InstagramAuth()
+    token_manager = TokenManager(auth)
+    client = InstagramGraphClient(token_manager)
+    rate_limiter = RateLimiter()
+    await rate_limiter.initialize()
+    
+    poster = AutoPoster(cal, client, rate_limiter, facebook_page_id='PAGE_ID')
+    published = await poster.publish_scheduled_posts(limit=10)
+    print(f'Published {len(published)} posts')
+    await rate_limiter.close()
+
+asyncio.run(main())
+"
+```
+
+### Retry Failed Post
+```bash
+python -c "
+from content.scheduler.content_calendar import ContentCalendar
+from content.scheduler.auto_poster import AutoPoster
+
+cal = ContentCalendar()
+# poster = AutoPoster(...)  # Initialize with real client
+# poster.retry_failed_post('post_AMBER_NOIR_educational_reel_20241121_120000')
+print('Use AutoPoster.retry_failed_post(post_id)')
+"
+```
+
+### Check Posting Gaps
+```bash
+python -c "
+from content.scheduler.content_calendar import ContentCalendar
+cal = ContentCalendar()
+gaps = cal.get_posting_gaps(14)
+print(f'Found {len(gaps)} gap days in next 14 days')
+for g in gaps[:5]:
+    print(f'  {g[\"date\"]} - Suggest: {g[\"suggested_content\"]}')
+"
+```
+
+---
+
+## 4. Analytics Operations
+
+### Sync Performance Data
+```bash
+python -c "
+import asyncio
+from analytics.performance_tracker import PerformanceTracker
+from content.scheduler.content_calendar import ContentCalendar
+from instagram.client import InstagramGraphClient
+from instagram.auth import TokenManager, InstagramAuth
+from instagram.rate_limiter import RateLimiter
+
+async def main():
+    cal = ContentCalendar()
+    auth = InstagramAuth()
+    token_manager = TokenManager(auth)
+    client = InstagramGraphClient(token_manager)
+    rate_limiter = RateLimiter()
+    await rate_limiter.initialize()
+    
+    tracker = PerformanceTracker(client, rate_limiter, cal, 'IG_USER_ID')
+    results = await tracker.sync_all_published_posts(30)
+    print(f'Synced {len(results)} posts')
+    
+    report = await tracker.generate_weekly_report()
+    print(f'Weekly report: {report}')
+    await rate_limiter.close()
+
+asyncio.run(main())
+"
+```
+
+### Run A/B Test Analysis
+```bash
+python -c "
+import asyncio
+from analytics.ab_testing import ABTestEngine
+from content.scheduler.content_calendar import ContentCalendar
+from analytics.performance_tracker import PerformanceTracker
+from content.generators.hook_generator import HookGenerator
+from content.generators.caption_writer import CaptionWriter
+from content.generators.visual_prompts import VisualPromptGenerator
+from instagram.client import InstagramGraphClient
+from instagram.auth import TokenManager, InstagramAuth
+from instagram.rate_limiter import RateLimiter
+
+async def main():
+    cal = ContentCalendar()
+    auth = InstagramAuth()
+    token_manager = TokenManager(auth)
+    client = InstagramGraphClient(token_manager)
+    rate_limiter = RateLimiter()
+    await rate_limiter.initialize()
+    
+    tracker = PerformanceTracker(client, rate_limiter, cal, 'IG_USER_ID')
+    hook_gen = HookGenerator()
+    caption_writer = CaptionWriter()
+    visual_gen = VisualPromptGenerator()
+    
+    engine = ABTestEngine(cal, tracker, hook_gen, caption_writer, visual_gen)
+    tests = engine.list_tests()
+    for test in tests:
+        if test.status.value == 'running':
+            results = await engine.analyze_test(test.id)
+            print(f'Test {test.id}: {results[\"recommendation\"]}')
+    
+    await rate_limiter.close()
+
+asyncio.run(main())
+"
+```
+
+### Generate Attribution Report
+```bash
+python -c "
+from analytics.attribution import AttributionEngine, AttributionModel
+from content.scheduler.content_calendar import ContentCalendar
+from analytics.performance_tracker import PerformanceTracker
+from instagram.client import InstagramGraphClient
+from instagram.auth import TokenManager, InstagramAuth
+from instagram.rate_limiter import RateLimiter
+
+cal = ContentCalendar()
+# ... initialize clients ...
+
+attribution = AttributionEngine(cal, tracker, client, rate_limiter)
+
+# Compare all models
+results = attribution.compare_models(30)
+for model, result in results.items():
+    print(f'{model.value}: {result.total_conversions} conversions, ${result.total_revenue:.2f} revenue')
+
+# Top converting content
+top = attribution.get_top_converting_content(AttributionModel.DATA_DRIVEN, 30, 10)
+for item in top:
+    print(f'{item[\"content_id\"]}: ${item[\"attributed_revenue\"]:.2f}')
+"
+```
+
+---
+
+## 5. Compliance & Audit
+
+### Run Compliance Validation
+```bash
+# Validate all hooks
+make validate-hooks
+
+# Validate specific content
+python -m .claude.hooks.validate_brand_safety --content "caption text here"
+python -m .claude.hooks.validate_rate_limits --api instagram --user default
+python -m .claude.hooks.validate_content_compliance --file path/to/content.json
+```
+
+### Check Evidence Chain
+```bash
+# Verify chain integrity
+python -c "
+import hashlib
+with open('evidence/chain_of_custody.log') as f:
+    prev_hash = None
+    for i, line in enumerate(f):
+        entry = eval(line.strip())  # In production, use json.loads
+        current_hash = entry['hash']
+        if prev_hash and entry['prev_hash'] != prev_hash:
+            print(f'BROKEN at line {i}: {entry[\"prev_hash\"]} != {prev_hash}')
+        prev_hash = current_hash
+    print(f'Chain verified: {i+1} entries, final hash: {prev_hash}')
+"
+```
+
+### Export Audit Trail
+```bash
+# Last 30 days
+python -c "
+from analytics.attribution import AttributionEngine
+from content.scheduler.content_calendar import ContentCalendar
+
+cal = ContentCalendar()
+# ... initialize ...
+attribution = AttributionEngine(cal, tracker, client, rate_limiter)
+export = attribution.export_journeys('json')
+with open('audit_export_$(date +%Y%m%d).json', 'w') as f:
+    f.write(export)
+print('Exported to audit_export_$(date +%Y%m%d).json')
+"
+```
+
+---
+
+## 6. Incident Response
+
+### P0: API Quota Exhausted
+
+**Symptoms:**
+- `validate_rate_limits` hook blocking all operations
+- Rate limiter status shows 0 capacity
+- 429 responses from Meta API
+
+**Immediate Actions:**
+```bash
+# 1. Check current status
+python -c "
+from instagram.rate_limiter import RateLimiter
+import asyncio
+
+async def check():
+    limiter = RateLimiter()
+    await limiter.initialize()
+    status = await limiter.get_status('instagram', 'default')
+    print(status)
+    await limiter.close()
+
+asyncio.run(check())
+"
+
+# 2. Wait for reset (check reset times)
+# 3. Reduce posting frequency temporarily
+# 4. Alert Platform Lead
+```
+
+**Resolution:**
+- Reduce `posting_frequency` in active campaigns
+- Increase delay between posts
+- Request quota increase from Meta (if eligible)
+
+### P0: Policy Violation (Live Content)
+
+**Symptoms:**
+- Meta notification of violation
+- Content taken down
+- Account restriction warning
+
+**Immediate Actions:**
+```bash
+# 1. Identify violating content
+python -c "
+from content.scheduler.content_calendar import ContentCalendar
+cal = ContentCalendar()
+# Check posts with policy_violation flag
+for post in cal.posts.values():
+    if post.metadata.get('policy_violation'):
+        print(f'VIOLATION: {post.id} - {post.metadata[\"policy_violation\"]}')
+"
+
+# 2. Preserve evidence (already in evidence/)
+# 3. Remove similar scheduled content
+# 4. Document root cause
+```
+
+**Resolution:**
+- Update `brand_guidelines.json` and `compliance_rules.json`
+- Add new banned terms/patterns to hooks
+- Team retrospective within 24h
+
+### P1: Hook Failure (Blocking Valid Content)
+
+**Symptoms:**
+- Valid content blocked by `validate_brand_safety` or `validate_content_compliance`
+- False positive rate >5%
+
+**Investigation:**
+```bash
+# Test hook directly
+python -m .claude.hooks.validate_brand_safety --content "Your valid caption here"
+
+# Check hook logs
+docker-compose logs app | grep validate_brand_safety
+```
+
+**Resolution:**
+- Adjust regex/deny lists in `compliance_rules.json`
+- Add exception patterns
+- Test with known good/bad samples
+
+### P1: Auto-poster Down
+
+**Symptoms:**
+- Scheduled posts not publishing
+- `content-worker` container unhealthy
+- Posts stuck in SCHEDULED status
+
+**Immediate Actions:**
+```bash
+# 1. Check worker status
+docker-compose ps content-worker
+docker-compose logs content-worker --tail=50
+
+# 2. Restart worker
+docker-compose restart content-worker
+
+# 3. Check for stuck posts
+python -c "
+from content.scheduler.content_calendar import ContentCalendar
+cal = ContentCalendar()
+stuck = [p for p in cal.posts.values() if p.status.value == 'scheduled' and p.scheduled_at < datetime.utcnow()]
+print(f'Stuck posts: {len(stuck)}')
+for p in stuck:
+    print(f'  {p.id} scheduled for {p.scheduled_at}')
+"
+
+# 4. Manual publish if urgent
+```
+
+### P2: Content Quality Below Threshold
+
+**Symptoms:**
+- Weekly report shows engagement rate <2%
+- Save rate <3%
+- Negative sentiment in comments
+
+**Investigation:**
+```bash
+# Run performance analysis
+python -c "
+from analytics.performance_tracker import PerformanceTracker
+# ... initialize ...
+report = await tracker.generate_weekly_report()
+print(f'Engagement rate: {report[\"avg_engagement_rate\"]:.2%}')
+print(f'Posts by type: {report[\"posts_by_type\"]}')
+print(f'Posts by pillar: {report[\"posts_by_pillar\"]}')
+"
+
+# Check top/bottom performers
+python -c "
+from content.scheduler.content_calendar import ContentCalendar
+cal = ContentCalendar()
+published = [p for p in cal.posts.values() if p.status.value == 'published' and p.metrics]
+sorted_posts = sorted(published, key=lambda p: p.metrics.get('engagement_rate', 0), reverse=True)
+print('TOP 5:')
+for p in sorted_posts[:5]:
+    print(f'  {p.id}: {p.metrics.get(\"engagement_rate\",0):.2%} - {p.content_type.value}/{p.pillar.value}')
+print('BOTTOM 5:')
+for p in sorted_posts[-5:]:
+    print(f'  {p.id}: {p.metrics.get(\"engagement_rate\",0):.2%} - {p.content_type.value}/{p.pillar.value}')
+"
+```
+
+**Resolution:**
+- Adjust content mix (more of what works)
+- Refresh hook formulas
+- Update visual prompts
+- A/B test new variants
+
+---
+
+## 7. Maintenance Tasks
+
+### Daily (Automated via Cron)
+- [ ] Performance sync (06:00 UTC)
+- [ ] Attribution sync (07:00 UTC)
+- [ ] Compliance scan (08:00 UTC)
+- [ ] Evidence chain verification (09:00 UTC)
+- [ ] Database backup (02:00 UTC)
+
+### Weekly (Manual/Review)
+- [ ] Content mix audit (Monday)
+- [ ] Top/bottom performer review (Monday)
+- [ ] Hashtag rotation refresh (Wednesday)
+- [ ] Hook formula performance (Friday)
+- [ ] Weekly report distribution (Friday)
+
+### Monthly
+- [ ] Fragrance performance ranking
+- [ ] Pillar ROI analysis
+- [ ] Audience insight integration
+- [ ] Competitive benchmark
+- [ ] Database maintenance (VACUUM ANALYZE)
+
+### Quarterly
+- [ ] Strategy pivot review
+- [ ] New fragrance integration
+- [ ] Platform feature adoption
+- [ ] Team retrospective
+- [ ] Disaster recovery test
+
+---
+
+## 8. Useful Commands
+
+### Debug Instagram API
+```bash
+# Test token
+python -c "
+from instagram.auth import InstagramAuth, TokenManager
+auth = InstagramAuth()
+token_manager = TokenManager(auth)
+token = token_manager.get_valid_token()
+print(f'Token valid: {token is not None}')
+if token:
+    print(f'Expires: {token.expires_at}')
+"
+```
+
+### Check Rate Limit Status
+```bash
+python -c "
+from instagram.rate_limiter import RateLimiter
+import asyncio
+
+async def main():
+    limiter = RateLimiter()
+    await limiter.initialize()
+    for api in ['instagram', 'facebook']:
+        status = await limiter.get_status(api, 'default')
+        print(f'{api}: {status}')
+    await limiter.close()
+
+asyncio.run(main())
+"
+```
+
+### View Evidence Chain
+```bash
+# Last 10 entries
+tail -10 evidence/chain_of_custody.log | jq .
+
+# Search by action
+grep 'publish_post' evidence/chain_of_custody.log | jq .
+```
+
+### Clear Redis Cache
+```bash
+docker-compose exec redis redis-cli FLUSHDB
+```
+
+### Reset Circuit Breakers
+```bash
+# Circuit breakers reset automatically after recovery_timeout
+# Force reset by restarting services
+docker-compose restart app content-worker analytics-worker
+```
+
+---
+
+## 9. Environment Variables Reference
+
+| Variable | Required | Description | Example |
+|----------|----------|-------------|---------|
+| `META_APP_ID` | Yes | Meta App ID | `123456789` |
+| `META_APP_SECRET` | Yes | Meta App Secret | `abcdef...` |
+| `INSTAGRAM_BUSINESS_ACCOUNT_ID` | Yes | IG Business Account ID | `178414...` |
+| `FACEBOOK_PAGE_ID` | Yes | Facebook Page ID | `123456789` |
+| `META_REDIRECT_URI` | Yes | OAuth redirect URI | `https://domain.com/callback` |
+| `DATABASE_URL` | Yes | PostgreSQL connection | `postgresql://user:pass@host/db` |
+| `REDIS_URL` | Yes | Redis connection | `redis://host:6379/0` |
+| `SECRET_KEY` | Yes | JWT/encryption key | `32+ char random string` |
+| `WEBHOOK_VERIFY_TOKEN` | Yes | Webhook verification | `random_token` |
+| `POSTGRES_USER` | No | DB user (default: perfume_user) | `perfume_user` |
+| `POSTGRES_PASSWORD` | No | DB password | `secure_password` |
+| `GRAFANA_PASSWORD` | No | Grafana admin password | `admin_password` |
+| `NGROK_AUTHTOKEN` | No | Ngrok tunnel auth | `ngrok_token` |
+| `COMPOSIO_API_KEY` | No | Composio integration | `comp_key` |
+| `LOG_LEVEL` | No | Logging level | `INFO` |
+
+---
+
+## 10. Contact & Escalation
+
+| Role | Name | Contact | Hours |
+|------|------|---------|-------|
+| Platform Lead | [Name] | [Slack/Phone] | 9-18 CET |
+| DevOps | [Name] | [Slack/Phone] | 9-18 CET |
+| Content Strategist | [Name] | [Slack/Phone] | 9-18 CET |
+| Legal/Compliance | [Name] | [Slack/Email] | Business hours |
+
+**External:**
+- Meta Developer Support: developers.facebook.com/support
+- Meta Business Help: business.facebook.com/help
+- Composio Support: composio.dev/support

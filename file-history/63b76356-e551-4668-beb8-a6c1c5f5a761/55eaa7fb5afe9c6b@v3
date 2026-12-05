@@ -1,0 +1,276 @@
+# Claude Web UI - Multi-user Chat + Image Generation
+
+Una interfaz web propia para **free-claude-code (fcc-claude)** con:
+- 👥 **Multi-usuario** con autenticación JWT
+- 💾 **Persistencia** en SQLite (conversaciones, imágenes, usuarios)
+- 🎨 **Generación de imágenes** vía Hugging Face Inference API
+- 🔄 **Streaming en tiempo real** vía WebSocket
+- 🐳 **Despliegue con Docker** listo para producción
+- 🆓 **Usa free-claude-code** (wrapper gratuito de Alishahryar1)
+
+## Stack
+
+| Componente | Tecnología |
+|------------|------------|
+| Backend | Node.js + Express + TypeScript |
+| Database | SQLite (better-sqlite3) |
+| Auth | JWT + bcrypt (cookies httpOnly) |
+| Real-time | WebSocket (ws) |
+| Frontend | React + TypeScript + Vite + Tailwind |
+| CLI | **fcc-claude** (free-claude-code) |
+| Imágenes | Hugging Face Inference API (FLUX, SDXL, etc.) |
+
+## Estructura
+
+```
+claude-web-ui/
+├── server/                 # Backend Express + WebSocket
+│   ├── src/
+│   │   ├── index.ts        # Entry point
+│   │   ├── auth.ts         # JWT + bcrypt
+│   │   ├── db.ts           # SQLite schema + queries
+│   │   ├── claude-pool.ts  # Pool de sesiones fcc-claude
+│   │   ├── hf-images.ts    # Generación imágenes HF
+│   │   ├── routes/
+│   │   │   ├── auth.ts
+│   │   │   ├── chat.ts
+│   │   │   └── images.ts
+│   │   └── ws/
+│   │       └── handler.ts
+│   ├── package.json
+│   └── tsconfig.json
+├── client/                 # Frontend React
+│   ├── src/
+│   │   ├── main.tsx
+│   │   ├── App.tsx
+│   │   ├── components/
+│   │   │   ├── Chat.tsx
+│   │   │   ├── Message.tsx
+│   │   │   ├── Sidebar.tsx
+│   │   │   ├── ImageGenerator.tsx
+│   │   │   └── AuthForm.tsx
+│   │   ├── hooks/
+│   │   │   ├── useAuth.ts
+│   │   │   ├── useChat.ts
+│   │   │   └── useImages.ts
+│   │   └── api.ts
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.ts
+│   └── tailwind.config.js
+├── docker-compose.yml
+├── Dockerfile
+└── .env.example
+```
+
+## Requisitos previos
+
+### Desarrollo local
+- **Node.js 20+**
+- **free-claude-code** instalado y funcionando:
+  ```powershell
+  # Windows (PowerShell)
+  & ([scriptblock]::Create((irm "https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.ps1")))
+  fcc-claude --version
+  
+  # Verificar que stream-json funciona:
+  fcc-claude --print --output-format stream-json --verbose --dangerously-skip-permissions "hola"
+  ```
+- **Token de Hugging Face** (gratis en [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens))
+
+### Docker
+- Docker + Docker Compose
+- El Dockerfile instala free-claude-code automáticamente
+
+## Desarrollo local
+
+```bash
+# 1. Entrar al proyecto
+cd claude-web-ui
+
+# 2. Configurar variables de entorno
+cp .env.example .env
+# Edita .env: JWT_SECRET (openssl rand -base64 32) y HF_TOKEN
+
+# 3. Instalar dependencias del server
+cd server
+npm install
+npm run db:init
+
+# 4. Instalar dependencias del client
+cd ../client
+npm install
+
+# 5. Iniciar ambos (terminales separadas)
+# Terminal 1 - Server
+cd server && npm run dev
+
+# Terminal 2 - Client
+cd client && npm run dev
+
+# 6. Abrir http://localhost:5173
+```
+
+## Producción con Docker
+
+```bash
+# 1. Configurar .env
+cp .env.example .env
+# Edita: JWT_SECRET (string largo aleatorio), HF_TOKEN
+
+# 2. Construir y levantar
+docker compose up -d --build
+
+# 3. Ver logs
+docker compose logs -f
+
+# La app estará en http://localhost:3000
+```
+
+## Variables de entorno
+
+```env
+# .env
+# Auth
+JWT_SECRET=tu-secreto-super-largo-y-seguro-aqui-minimo-32-chars
+
+# Hugging Face (imágenes)
+HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# free-claude-code
+FCC_CLAUDE_CMD=fcc-claude
+FCC_CONFIG_DIR=/home/node/.free-claude-code
+# ANTHROPIC_API_KEY=sk-ant-...  # Si lo requiere free-claude-code
+
+# Server
+PORT=3000
+NODE_ENV=production
+CLIENT_URL=http://localhost:3000
+```
+
+## Uso
+
+1. **Regístrate** en la pantalla de login
+2. **Nueva conversación** → Escribe y chatea con Claude (vía fcc-claude)
+3. **Generar imágenes** → Botón 🖼️ en el chat → Escribe prompt → Selecciona modelo
+4. **Historial** → Sidebar izquierdo muestra todas tus conversaciones
+5. **Persistencia** → Todo se guarda en SQLite, sobrevive a reinicios
+
+## Modelos de imagen disponibles
+
+| Modelo | Velocidad | Calidad | Ideal para |
+|--------|-----------|---------|------------|
+| `flux-schnell` | ⚡⚡⚡ Muy rápido | Buena | Uso general |
+| `flux-dev` | ⚡⚡ Medio | Excelente | Calidad máxima |
+| `sdxl-turbo` | ⚡⚡⚡⚡ Instantáneo | Decente | Iteración rápida |
+| `sdxl` | ⚡⚡ Lento | Muy buena | Detalle artístico |
+| `playground` | ⚡⚡ Medio | Estética | Estilo artístico |
+
+## API Endpoints
+
+### Auth
+- `POST /api/auth/register` - Registro
+- `POST /api/auth/login` - Login
+- `POST /api/auth/logout` - Logout
+- `GET /api/auth/me` - Usuario actual
+
+### Chat
+- `GET /api/chat/sessions` - Listar sesiones
+- `POST /api/chat/sessions` - Crear sesión
+- `GET /api/chat/sessions/:id/messages` - Mensajes de sesión
+- `POST /api/chat/sessions/:id/messages` - Enviar mensaje (REST fallback)
+- `DELETE /api/chat/sessions/:id` - Eliminar sesión
+- `WS /ws` - WebSocket para chat en tiempo real
+
+### Imágenes
+- `POST /api/images/generate` - Generar imagen
+- `GET /api/images/my-images` - Mis imágenes generadas
+- `GET /api/images/session/:sessionId` - Imágenes de una sesión
+
+## Arquitectura del Pool de fcc-claude
+
+```
+Usuario A          Usuario B          Usuario C
+   │                  │                  │
+   ▼                  ▼                  ▼
+┌─────────┐      ┌─────────┐      ┌─────────┐
+│Session 1│      │Session 2│      │Session 3│  ← SQLite (persistente)
+│fcc_1    │      │fcc_2    │      │fcc_3    │  ← Proceso fcc-claude por sesión
+└────┬────┘      └────┬────┘      └────┬────┘
+     │                │                │
+     └────────────────┼────────────────┘
+                      ▼
+              ┌───────────────┐
+              │  WebSocket    │
+              │  Server       │
+              └───────────────┘
+```
+
+- Cada sesión de chat = **un proceso `fcc-claude` independiente**
+- Flags usados: `--print --output-format stream-json --verbose --dangerously-skip-permissions --resume <id>`
+- Se usa `--resume <session_id>` para mantener contexto entre mensajes
+- Timeout de inactividad: 30 min (configurable)
+- Timeout por mensaje: 3 min (thinking tokens pueden tardar)
+- Limpieza automática al cerrar WebSocket o timeout
+
+## free-claude-code: flags requeridas
+
+El pool usa estas flags obligatorias:
+
+```bash
+fcc-claude \
+  --print \
+  --output-format stream-json \
+  --verbose \              # OBLIGATORIO para stream-json
+  --dangerously-skip-permissions \
+  --resume <session-id>    # Para continuar conversación
+```
+
+## Solución de problemas
+
+### "fcc-claude: command not found"
+```bash
+# Instalar free-claude-code
+& ([scriptblock]::Create((irm "https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.ps1")))
+# Verificar
+fcc-claude --version
+```
+
+### "stream-json requires --verbose"
+```bash
+# El pool ya incluye --verbose automáticamente
+# Si pruebas manual:
+fcc-claude --print --output-format stream-json --verbose --dangerously-skip-permissions "test"
+```
+
+### Error de autenticación / API key
+- free-claude-code puede requerir `ANTHROPIC_API_KEY` o configuración propia
+- Verifica en `~/.free-claude-code/` o variables de entorno
+- En Docker: el volumen `fcc-config` persiste la configuración
+
+### Imágenes no generan
+- Verifica `HF_TOKEN` en `.env`
+- Algunos modelos requieren aceptar términos en HF Hub
+- Revisa logs: `docker compose logs -f`
+
+### WebSocket no conecta en producción
+- Detrás de proxy (nginx), configurar:
+  ```nginx
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+  proxy_read_timeout 300s;  # Para thinking tokens largos
+  ```
+
+### Timeout en respuestas largas
+- Thinking tokens pueden tardar 2-3 min
+- Timeout configurado en 3 min (`MESSAGE_TIMEOUT` en `claude-pool.ts`)
+- Aumenta si necesitas respuestas muy complejas
+
+## Licencia
+
+MIT - Úsalo libremente para tus proyectos.
+
+---
+
+**Basado en [free-claude-code](https://github.com/Alishahryar1/free-claude-code) de Alishahryar1**

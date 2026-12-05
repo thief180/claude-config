@@ -1,0 +1,35 @@
+PS C:\projects\instagram> python scripts/setup_composio.py --api-key ak_lzuV_KXsuhq0qLEs4vYf --check-connections
+
+[CHECK] Checking Composio connections for entity: default
+============================================================
+[OK] INSTAGRAM: ACTIVE
+   Account: @None (None)
+[OK] FACEBOOK: ACTIVE
+   Account: @None (None)
+[FAIL] THREADS: NOT_CONNECTED
+   Error: No active connection found for threads
+PS C:\projects\instagram> python scripts/setup_composio.py --api-key ak_lzuV_KXsuhq0qLEs4vYf --test-instagram-post
+
+[IG] Testing Instagram post via Composio
+============================================================
+[OK] Connected as @None
+
+[PUBLISH] Publishing test post...
+   Media: https://images.unsplash.com/photo-1541643600914-78b084683601?w=1080
+   Caption: Testing Composio integration for perfume marketing
+
+This is an automated test po...
+
+[FAIL] Post failed: Invalid request data provided
+- Following fields are missing: {'ig_user_id'}
+PS C:\projects\instagram> python scripts/setup_composio.py --api-key ak_lzuV_KXsuhq0qLEs4vYf --test-facebook-campaign
+
+[FB] Testing Facebook campaign creation via Composio
+============================================================
+[OK] Connected as None
+   Pages: []
+
+[CREATE] Creating test campaign (PAUSED)...
+
+[FAIL] Exception: 'str' object has no attribute 'value'
+PS C:\projects\instagram>

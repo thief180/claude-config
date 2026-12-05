@@ -1,0 +1,45 @@
+# LinkedIn Job Auto-Applier — Environment Variables
+# COPIA ESTE ARCHIVO A .env Y LLENA LOS VALORES
+# NUNCA COMITEES .env AL REPO
+
+# === COMPOSIO (REQUERIDO) ===
+# Obtén tu API key en https://app.composio.dev/settings/api-keys
+COMPOSIO_API_KEY=sk_your_composio_api_key_here
+
+# === LINKEDIN SESSION (REQUERIDO) ===
+# 1. Login en linkedin.com en Chrome/Firefox
+# 2. DevTools → Application → Cookies → linkedin.com → li_at
+# 3. Copia el valor (empieza con AQEDAT...)
+LI_AT_COOKIE=AQEDAT_your_li_at_cookie_here
+
+# === GITHUB (OPCIONAL - para git push / MCP GitHub) ===
+# Personal Access Token con scopes: repo, workflow
+GITHUB_TOKEN=ghp_your_github_token_here
+
+# === GLASSDOOR (OPCIONAL - enriquecimiento company) ===
+# API Key de Glassdoor Partner API
+GLASSDOOR_API_KEY=your_glassdoor_api_key_here
+GLASSDOOR_PARTNER_ID=your_partner_id_here
+
+# === CRUNCHBASE (OPCIONAL - enriquecimiento company) ===
+# API Key de Crunchbase
+CRUNCHBASE_API_KEY=your_crunchbase_api_key_here
+
+# === CONFIGURACIÓN ADICIONAL ===
+# Timezone para scheduling (default: America/Santiago)
+TZ=America/Santiago
+
+# Log level (DEBUG, INFO, WARNING, ERROR)
+LOG_LEVEL=INFO
+
+# Playwright browser (chromium, firefox, webkit)
+PLAYWRIGHT_BROWSER=chromium
+
+# Headed mode para debugging (true/false)
+PLAYWRIGHT_HEADED=false
+
+# Directorio base para evidence (default: ./evidence)
+EVIDENCE_BASE_DIR=./evidence
+
+# Directorio base para reports (default: ./reports)
+REPORTS_BASE_DIR=./reports

@@ -1,0 +1,137 @@
+//! Fuzzing harness for detection engine
+
+use anyhow::Result;
+use libfuzzer_sys::fuzz_target;
+use netsword_detection::{DetectionModule, types::*};
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::SystemTime;
+
+// Fuzz target for Sigma rule parsing
+fuzz_target!(|data: &[u8]| {
+    if let Ok(yaml_str) = std::str::from_utf8(data) {
+        // Try to parse as Sigma rule
+        let _ = serde_yaml::from_str::<serde_yaml::Value>(yaml_str);
+    }
+});
+
+// Fuzz target for DSL parsing
+fuzz_target!(|data: &[u8]| {
+    if let Ok(dsl_str) = std::str::from_utf8(data) {
+        // Try to parse as DSL rule
+        let _ = netsword_detection::dsl::DslParser::parse(
+            netsword_detection::dsl::Rule::program,
+            dsl_str,
+        );
+    }
+});
+
+// Fuzz target for event processing
+fuzz_target!(|data: &[u8]| {
+    // Create a detection event from fuzz data
+    let event = DetectionEvent {
+        id: "fuzz".to_string(),
+        timestamp: SystemTime::now(),
+        flow_key: FlowKey {
+            src_ip: IpAddr::V4(Ipv4Addr::from([
+                data.get(0).copied().unwrap_or(192),
+                data.get(1).copied().unwrap_or(168),
+                data.get(2).copied().unwrap_or(1),
+                data.get(3).copied().unwrap_or(1),
+            ])),
+            dst_ip: IpAddr::V4(Ipv4Addr::from([
+                data.get(4).copied().unwrap_or(192),
+                data.get(5).copied().unwrap_or(168),
+                data.get(6).copied().unwrap_or(1),
+                data.get(7).copied().unwrap_or(2),
+            ])),
+            src_port: u16::from_be_bytes([
+                data.get(8).copied().unwrap_or(0),
+                data.get(9).copied().unwrap_or(80),
+            ]),
+            dst_port: u16::from_be_bytes([
+                data.get(10).copied().unwrap_or(0),
+                data.get(11).copied().unwrap_or(80),
+            ]),
+            protocol: data.get(12).copied().unwrap_or(6),
+        },
+        protocol: Protocol::Tcp,
+        layer: Layer::L7,
+        payload: data[13..].to_vec(),
+        metadata: std::collections::HashMap::new(),
+    };
+
+    // Process with a minimal config
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let config = DetectionConfig::default();
+        let telemetry = netsword_detection::telemetry::DetectionTelemetry::disabled();
+        if let Ok(module) = DetectionModule::new(config, telemetry).await {
+            let _ = module.process(&event).await;
+        }
+    });
+});
+
+// Fuzz target for IP anonymization
+fuzz_target!(|data: &[u8]| {
+    if data.len() >= 4 {
+        let ip = Ipv4Addr::from([
+            data[0], data[1], data[2], data[3],
+        ]);
+
+        let mut config = netsword_telemetry::types::RedactionConfig::default();
+        config.ip_anonymization = netsword_telemetry::types::IpAnonymizationMode::PrefixPreserving;
+        config.preserve_prefix_length = 24;
+
+        if let Ok(mut engine) = netsword_telemetry::redaction::RedactionEngine::new(config) {
+            let _ = engine.anonymize_ip(IpAddr::V4(ip));
+        }
+    }
+});
+
+// Fuzz target for JSON redaction
+fuzz_target!(|data: &[u8]| {
+    if let Ok(json_str) = std::str::from_utf8(data) {
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(json_str) {
+            let config = netsword_telemetry::types::RedactionConfig::default();
+            if let Ok(engine) = netsword_telemetry::redaction::RedactionEngine::new(config) {
+                engine.redact_json(&mut value);
+            }
+        }
+    }
+});
+
+// Fuzz target for network attribute serialization
+fuzz_target!(|data: &[u8]| {
+    use netsword_telemetry::types::NetworkAttributes;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    if data.len() >= 8 {
+        let attrs = NetworkAttributes {
+            src_ip: Some(IpAddr::V4(Ipv4Addr::from([
+                data[0], data[1], data[2], data[3],
+            ]))),
+            dst_ip: Some(IpAddr::V4(Ipv4Addr::from([
+                data[4], data[5], data[6], data[7],
+            ]))),
+            src_port: Some(u16::from_be_bytes([data[8], data[9]])),
+            dst_port: Some(u16::from_be_bytes([data[10], data[11]])),
+            protocol: Some(data[12]),
+            flow_id: Some("test".to_string()),
+            direction: Some("inbound".to_string()),
+            bytes: Some(u64::from_be_bytes([
+                data[13], data[14], data[15], data[16],
+                data[17], data[18], data[19], data[20],
+            ])),
+            packets: Some(u64::from_be_bytes([
+                data[21], data[22], data[23], data[24],
+                data[25], data[26], data[27], data[28],
+            ])),
+            duration_ms: Some(u64::from_be_bytes([
+                data[29], data[30], data[31], data[32],
+                data[33], data[34], data[35], data[36],
+            ])),
+        };
+
+        let _ = serde_json::to_string(&attrs);
+    }
+});

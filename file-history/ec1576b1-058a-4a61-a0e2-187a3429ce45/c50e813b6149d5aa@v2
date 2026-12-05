@@ -1,0 +1,694 @@
+"""
+Performance Tracker - Engagement rates, save rates, share rates, follower growth.
+
+Tracks content performance across platforms, computes health metrics,
+and provides actionable insights for content optimization.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from content.generators.caption_writer import ContentPillar
+from content.generators.fragrance_profiler import (
+    OlfactoryFamily,
+    PriceTier,
+)
+from content.scheduler.content_calendar import ContentFormat
+from content.scheduler.content_calendar import Platform
+
+
+class MetricType(str, Enum):
+    """Types of metrics tracked."""
+    IMPRESSIONS = "impressions"
+    REACH = "reach"
+    ENGAGEMENT = "engagement"
+    LIKES = "likes"
+    COMMENTS = "comments"
+    SHARES = "shares"
+    SAVES = "saves"
+    VIDEO_VIEWS = "video_views"
+    VIDEO_COMPLETION_RATE = "video_completion_rate"
+    PROFILE_VISITS = "profile_visits"
+    FOLLOWER_GROWTH = "follower_growth"
+    CLICK_THROUGH_RATE = "click_through_rate"
+    ENGAGEMENT_RATE = "engagement_rate"
+    SAVE_RATE = "save_rate"
+    SHARE_RATE = "share_rate"
+    COMMENT_RATE = "comment_rate"
+
+
+class HealthStatus(str, Enum):
+    """Content health status."""
+    EXCELLENT = "excellent"
+    GOOD = "good"
+    AVERAGE = "average"
+    BELOW_AVERAGE = "below_average"
+    POOR = "poor"
+
+
+@dataclass
+class BenchmarkThresholds:
+    """Industry benchmarks for perfume content."""
+    engagement_rate: dict[ContentPillar, tuple[float, float]] = field(default_factory=lambda: {
+        ContentPillar.EDUCATIONAL: (0.04, 0.08),
+        ContentPillar.LIFESTYLE: (0.03, 0.06),
+        ContentPillar.UGC: (0.05, 0.10),
+        ContentPillar.PROMOTIONAL: (0.02, 0.04),
+    })
+    save_rate: dict[ContentPillar, tuple[float, float]] = field(default_factory=lambda: {
+        ContentPillar.EDUCATIONAL: (0.05, 0.12),
+        ContentPillar.LIFESTYLE: (0.03, 0.07),
+        ContentPillar.UGC: (0.02, 0.05),
+        ContentPillar.PROMOTIONAL: (0.01, 0.03),
+    })
+    share_rate: dict[ContentPillar, tuple[float, float]] = field(default_factory=lambda: {
+        ContentPillar.EDUCATIONAL: (0.01, 0.03),
+        ContentPillar.LIFESTYLE: (0.005, 0.02),
+        ContentPillar.UGC: (0.01, 0.04),
+        ContentPillar.PROMOTIONAL: (0.003, 0.01),
+    })
+    video_completion_rate: tuple[float, float] = (0.25, 0.50)
+    follower_growth_daily: tuple[float, float] = (0.001, 0.005)  # 0.1% - 0.5% daily
+
+
+class PostMetrics(BaseModel):
+    """Metrics for a single post."""
+    post_id: str
+    content_id: str
+    platform: Platform
+    fragrance_id: str | None = None
+    campaign_id: str | None = None
+    pillar: ContentPillar
+    format: ContentFormat
+    posted_at: datetime
+
+    # Raw metrics
+    impressions: int = 0
+    reach: int = 0
+    likes: int = 0
+    comments: int = 0
+    shares: int = 0
+    saves: int = 0
+    video_views: int = 0
+    video_watched_full: int = 0
+    profile_visits: int = 0
+    link_clicks: int = 0
+
+    # Computed rates (cached)
+    engagement_rate: float = 0.0
+    save_rate: float = 0.0
+    share_rate: float = 0.0
+    comment_rate: float = 0.0
+    video_completion_rate: float = 0.0
+    click_through_rate: float = 0.0
+
+    # Metadata
+    fetched_at: datetime = Field(default_factory=datetime.utcnow)
+    is_organic: bool = True
+    spend_usd: float = 0.0
+
+    def compute_rates(self) -> None:
+        """Compute all rate metrics from raw counts."""
+        if self.reach > 0:
+            self.engagement_rate = (self.likes + self.comments + self.shares + self.saves) / self.reach
+            self.save_rate = self.saves / self.reach
+            self.share_rate = self.shares / self.reach
+            self.comment_rate = self.comments / self.reach
+            self.click_through_rate = self.link_clicks / self.reach
+        if self.video_views > 0:
+            self.video_completion_rate = self.video_watched_full / self.video_views
+
+    def get_health_status(self, benchmarks: BenchmarkThresholds) -> HealthStatus:
+        """Determine health status against benchmarks."""
+        er_bench = benchmarks.engagement_rate.get(self.pillar, (0.03, 0.06))
+        sr_bench = benchmarks.save_rate.get(self.pillar, (0.03, 0.07))
+        shr_bench = benchmarks.share_rate.get(self.pillar, (0.005, 0.02))
+
+        scores = []
+        if self.engagement_rate >= er_bench[1]:
+            scores.append(2)
+        elif self.engagement_rate >= er_bench[0]:
+            scores.append(1)
+        else:
+            scores.append(0)
+
+        if self.save_rate >= sr_bench[1]:
+            scores.append(2)
+        elif self.save_rate >= sr_bench[0]:
+            scores.append(1)
+        else:
+            scores.append(0)
+
+        if self.share_rate >= shr_bench[1]:
+            scores.append(2)
+        elif self.share_rate >= shr_bench[0]:
+            scores.append(1)
+        else:
+            scores.append(0)
+
+        avg_score = sum(scores) / len(scores)
+        if avg_score >= 1.8:
+            return HealthStatus.EXCELLENT
+        if avg_score >= 1.4:
+            return HealthStatus.GOOD
+        if avg_score >= 1.0:
+            return HealthStatus.AVERAGE
+        if avg_score >= 0.5:
+            return HealthStatus.BELOW_AVERAGE
+        return HealthStatus.POOR
+
+
+class FragrancePerformance(BaseModel):
+    """Aggregated performance for a fragrance."""
+    fragrance_id: str
+    fragrance_name: str
+    brand: str
+    family: OlfactoryFamily
+    price_tier: PriceTier
+
+    total_posts: int = 0
+    total_impressions: int = 0
+    total_reach: int = 0
+    total_engagement: int = 0
+    total_saves: int = 0
+    total_shares: int = 0
+
+    avg_engagement_rate: float = 0.0
+    avg_save_rate: float = 0.0
+    avg_share_rate: float = 0.0
+
+    best_performing_post_id: str | None = None
+    best_engagement_rate: float = 0.0
+
+    by_pillar: dict[ContentPillar, dict[str, float]] = Field(default_factory=dict)
+    by_platform: dict[Platform, dict[str, float]] = Field(default_factory=dict)
+    by_format: dict[ContentFormat, dict[str, float]] = Field(default_factory=dict)
+
+    last_updated: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ContentPerformance(BaseModel):
+    """Aggregated performance for a content piece across platforms."""
+    content_id: str
+    title: str
+    fragrance_id: str | None
+    pillar: ContentPillar
+    format: ContentFormat
+    posted_at: datetime | None
+
+    platforms: list[Platform] = Field(default_factory=list)
+    total_impressions: int = 0
+    total_reach: int = 0
+    total_engagement: int = 0
+    total_saves: int = 0
+    total_shares: int = 0
+
+    avg_engagement_rate: float = 0.0
+    avg_save_rate: float = 0.0
+    avg_share_rate: float = 0.0
+
+    health_status: HealthStatus = HealthStatus.AVERAGE
+    post_metrics: list[PostMetrics] = Field(default_factory=list)
+
+
+class PerformanceTracker:
+    """Tracks and analyzes content performance."""
+
+    def __init__(
+        self,
+        benchmarks: BenchmarkThresholds | None = None,
+        data_dir: Path = Path("data/analytics"),
+    ):
+        self.benchmarks = benchmarks or BenchmarkThresholds()
+        self.data_dir = data_dir
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+        self.post_metrics: dict[str, PostMetrics] = {}  # post_id -> metrics
+        self.content_performance: dict[str, ContentPerformance] = {}  # content_id -> aggregated
+        self.fragrance_performance: dict[str, FragrancePerformance] = {}  # fragrance_id -> aggregated
+        self.daily_snapshots: list[dict[str, Any]] = []  # Daily follower counts, etc.
+
+    def record_post_metrics(self, metrics: PostMetrics) -> None:
+        """Record metrics for a single post."""
+        metrics.compute_rates()
+        self.post_metrics[metrics.post_id] = metrics
+
+        # Update content-level aggregation
+        self._update_content_aggregation(metrics)
+
+        # Update fragrance-level aggregation
+        if metrics.fragrance_id:
+            self._update_fragrance_aggregation(metrics)
+
+    def _update_content_aggregation(self, metrics: PostMetrics) -> None:
+        content_id = metrics.content_id
+        if content_id not in self.content_performance:
+            self.content_performance[content_id] = ContentPerformance(
+                content_id=content_id,
+                title="",  # Will be filled from calendar
+                fragrance_id=metrics.fragrance_id,
+                pillar=metrics.pillar,
+                format=metrics.format,
+                posted_at=metrics.posted_at,
+            )
+
+        cp = self.content_performance[content_id]
+        if metrics.platform not in cp.platforms:
+            cp.platforms.append(metrics.platform)
+        cp.post_metrics.append(metrics)
+
+        # Recompute aggregates
+        self._recompute_content_aggregates(cp)
+
+    def _recompute_content_aggregates(self, cp: ContentPerformance) -> None:
+        if not cp.post_metrics:
+            return
+
+        cp.total_impressions = sum(m.impressions for m in cp.post_metrics)
+        cp.total_reach = sum(m.reach for m in cp.post_metrics)
+        cp.total_engagement = sum(m.likes + m.comments + m.shares + m.saves for m in cp.post_metrics)
+        cp.total_saves = sum(m.saves for m in cp.post_metrics)
+        cp.total_shares = sum(m.shares for m in cp.post_metrics)
+
+        if cp.total_reach > 0:
+            cp.avg_engagement_rate = cp.total_engagement / cp.total_reach
+            cp.avg_save_rate = cp.total_saves / cp.total_reach
+            cp.avg_share_rate = cp.total_shares / cp.total_reach
+
+        cp.health_status = self._get_content_health(cp)
+
+    def _get_content_health(self, cp: ContentPerformance) -> HealthStatus:
+        er_bench = self.benchmarks.engagement_rate.get(cp.pillar, (0.03, 0.06))
+        sr_bench = self.benchmarks.save_rate.get(cp.pillar, (0.03, 0.07))
+        shr_bench = self.benchmarks.share_rate.get(cp.pillar, (0.005, 0.02))
+
+        scores = []
+        for rate, bench in [(cp.avg_engagement_rate, er_bench), (cp.avg_save_rate, sr_bench), (cp.avg_share_rate, shr_bench)]:
+            if rate >= bench[1]:
+                scores.append(2)
+            elif rate >= bench[0]:
+                scores.append(1)
+            else:
+                scores.append(0)
+
+        avg_score = sum(scores) / 3
+        if avg_score >= 1.8:
+            return HealthStatus.EXCELLENT
+        if avg_score >= 1.4:
+            return HealthStatus.GOOD
+        if avg_score >= 1.0:
+            return HealthStatus.AVERAGE
+        if avg_score >= 0.5:
+            return HealthStatus.BELOW_AVERAGE
+        return HealthStatus.POOR
+
+    def _update_fragrance_aggregation(self, metrics: PostMetrics) -> None:
+        fid = metrics.fragrance_id
+        if fid not in self.fragrance_performance:
+            # Would need fragrance details - placeholder
+            self.fragrance_performance[fid] = FragrancePerformance(
+                fragrance_id=fid,
+                fragrance_name="Unknown",
+                brand="Unknown",
+                family=OlfactoryFamily.FLORAL,
+                price_tier=PriceTier.MID_RANGE,
+            )
+
+        fp = self.fragrance_performance[fid]
+        fp.total_posts += 1
+        fp.total_impressions += metrics.impressions
+        fp.total_reach += metrics.reach
+        fp.total_engagement += metrics.likes + metrics.comments + metrics.shares + metrics.saves
+        fp.total_saves += metrics.saves
+        fp.total_shares += metrics.shares
+
+        if fp.total_reach > 0:
+            fp.avg_engagement_rate = fp.total_engagement / fp.total_reach
+            fp.avg_save_rate = fp.total_saves / fp.total_reach
+            fp.avg_share_rate = fp.total_shares / fp.total_reach
+
+        if metrics.engagement_rate > fp.best_engagement_rate:
+            fp.best_engagement_rate = metrics.engagement_rate
+            fp.best_performing_post_id = metrics.post_id
+
+        # Update pillar breakdown
+        pillar_key = metrics.pillar
+        if pillar_key not in fp.by_pillar:
+            fp.by_pillar[pillar_key] = {"posts": 0, "engagement_rate": 0.0, "save_rate": 0.0, "share_rate": 0.0}
+        p = fp.by_pillar[pillar_key]
+        p["posts"] += 1
+        # Running average
+        p["engagement_rate"] = (p["engagement_rate"] * (p["posts"] - 1) + metrics.engagement_rate) / p["posts"]
+        p["save_rate"] = (p["save_rate"] * (p["posts"] - 1) + metrics.save_rate) / p["posts"]
+        p["share_rate"] = (p["share_rate"] * (p["posts"] - 1) + metrics.share_rate) / p["posts"]
+
+        # Update platform breakdown
+        plat_key = metrics.platform
+        if plat_key not in fp.by_platform:
+            fp.by_platform[plat_key] = {"posts": 0, "engagement_rate": 0.0}
+        p = fp.by_platform[plat_key]
+        p["posts"] += 1
+        p["engagement_rate"] = (p["engagement_rate"] * (p["posts"] - 1) + metrics.engagement_rate) / p["posts"]
+
+        # Update format breakdown
+        fmt_key = metrics.format
+        if fmt_key not in fp.by_format:
+            fp.by_format[fmt_key] = {"posts": 0, "engagement_rate": 0.0}
+        p = fp.by_format[fmt_key]
+        p["posts"] += 1
+        p["engagement_rate"] = (p["engagement_rate"] * (p["posts"] - 1) + metrics.engagement_rate) / p["posts"]
+
+        fp.last_updated = datetime.utcnow()
+
+    def record_daily_snapshot(
+        self,
+        follower_count: int,
+        following_count: int,
+        profile_views: int = 0,
+        website_clicks: int = 0,
+        email_contacts: int = 0,
+    ) -> None:
+        """Record daily account health snapshot."""
+        snapshot = {
+            "date": date.today().isoformat(),
+            "timestamp": datetime.utcnow().isoformat(),
+            "follower_count": follower_count,
+            "following_count": following_count,
+            "profile_views": profile_views,
+            "website_clicks": website_clicks,
+            "email_contacts": email_contacts,
+        }
+        self.daily_snapshots.append(snapshot)
+
+    def get_follower_growth(self, days: int = 30) -> dict[str, Any]:
+        """Analyze follower growth over period."""
+        if len(self.daily_snapshots) < 2:
+            return {"error": "Insufficient data"}
+
+        cutoff = date.today() - timedelta(days=days)
+        relevant = [s for s in self.daily_snapshots if date.fromisoformat(s["date"]) >= cutoff]
+        if len(relevant) < 2:
+            return {"error": "Insufficient data in range"}
+
+        relevant.sort(key=lambda s: s["date"])
+        start_followers = relevant[0]["follower_count"]
+        end_followers = relevant[-1]["follower_count"]
+        total_growth = end_followers - start_followers
+        # Divide by number of intervals (snapshots - 1), not number of snapshots
+        num_intervals = len(relevant) - 1
+        daily_growth = total_growth / num_intervals if num_intervals > 0 else 0
+        growth_rate = total_growth / start_followers if start_followers > 0 else 0
+
+        # Daily growth rates
+        daily_rates = []
+        for i in range(1, len(relevant)):
+            prev = relevant[i - 1]["follower_count"]
+            curr = relevant[i]["follower_count"]
+            if prev > 0:
+                daily_rates.append((curr - prev) / prev)
+
+        return {
+            "period_days": len(relevant),
+            "start_followers": start_followers,
+            "end_followers": end_followers,
+            "total_growth": total_growth,
+            "daily_avg_growth": daily_growth,
+            "growth_rate": growth_rate,
+            "avg_daily_growth_rate": statistics.mean(daily_rates) if daily_rates else 0,
+            "median_daily_growth_rate": statistics.median(daily_rates) if daily_rates else 0,
+            "best_day": max(daily_rates) if daily_rates else 0,
+            "worst_day": min(daily_rates) if daily_rates else 0,
+            "trend": "growing" if daily_growth > 0 else "declining" if daily_growth < 0 else "stable",
+        }
+
+    def get_content_performance_report(
+        self,
+        content_id: str,
+    ) -> ContentPerformance | None:
+        return self.content_performance.get(content_id)
+
+    def get_fragrance_performance_report(
+        self,
+        fragrance_id: str,
+    ) -> FragrancePerformance | None:
+        return self.fragrance_performance.get(fragrance_id)
+
+    def get_top_performing_content(
+        self,
+        limit: int = 10,
+        pillar: ContentPillar | None = None,
+        format: ContentFormat | None = None,
+        min_posts: int = 1,
+    ) -> list[ContentPerformance]:
+        """Get top performing content pieces."""
+        candidates = list(self.content_performance.values())
+
+        if pillar:
+            candidates = [c for c in candidates if c.pillar == pillar]
+        if format:
+            candidates = [c for c in candidates if c.format == format]
+
+        candidates = [c for c in candidates if len(c.post_metrics) >= min_posts]
+        candidates.sort(key=lambda c: c.avg_engagement_rate, reverse=True)
+        return candidates[:limit]
+
+    def get_pillar_performance(self) -> dict[ContentPillar, dict[str, Any]]:
+        """Get performance breakdown by content pillar."""
+        result = {}
+        for pillar in ContentPillar:
+            pieces = [c for c in self.content_performance.values() if c.pillar == pillar]
+            if not pieces:
+                continue
+
+            all_metrics = []
+            for p in pieces:
+                all_metrics.extend(p.post_metrics)
+
+            if not all_metrics:
+                continue
+
+            video_metrics = [m for m in all_metrics if m.video_views > 0]
+            result[pillar] = {
+                "total_posts": len(all_metrics),
+                "total_content_pieces": len(pieces),
+                "avg_engagement_rate": statistics.mean(m.engagement_rate for m in all_metrics),
+                "median_engagement_rate": statistics.median(m.engagement_rate for m in all_metrics),
+                "avg_save_rate": statistics.mean(m.save_rate for m in all_metrics),
+                "avg_share_rate": statistics.mean(m.share_rate for m in all_metrics),
+                "avg_video_completion_rate": statistics.mean(m.video_completion_rate for m in video_metrics) if video_metrics else 0.0,
+                "health_distribution": self._get_health_distribution(pieces),
+                "benchmarks": {
+                    "engagement_rate": self.benchmarks.engagement_rate.get(pillar),
+                    "save_rate": self.benchmarks.save_rate.get(pillar),
+                    "share_rate": self.benchmarks.share_rate.get(pillar),
+                },
+            }
+
+        return result
+
+    def get_format_performance(self) -> dict[ContentFormat, dict[str, Any]]:
+        """Get performance breakdown by content format."""
+        result = {}
+        for fmt in ContentFormat:
+            pieces = [c for c in self.content_performance.values() if c.format == fmt]
+            if not pieces:
+                continue
+
+            all_metrics = []
+            for p in pieces:
+                all_metrics.extend(p.post_metrics)
+
+            if not all_metrics:
+                continue
+
+            video_metrics = [m for m in all_metrics if m.video_views > 0]
+            result[fmt] = {
+                "total_posts": len(all_metrics),
+                "avg_engagement_rate": statistics.mean(m.engagement_rate for m in all_metrics),
+                "avg_save_rate": statistics.mean(m.save_rate for m in all_metrics),
+                "avg_share_rate": statistics.mean(m.share_rate for m in all_metrics),
+                "avg_video_completion_rate": statistics.mean(m.video_completion_rate for m in video_metrics) if video_metrics else 0.0,
+            }
+
+        return result
+
+    def get_platform_performance(self) -> dict[Platform, dict[str, Any]]:
+        """Get performance breakdown by platform."""
+        result = {}
+        for platform in Platform:
+            metrics = [m for m in self.post_metrics.values() if m.platform == platform]
+            if not metrics:
+                continue
+
+            video_metrics = [m for m in metrics if m.video_views > 0]
+            result[platform] = {
+                "total_posts": len(metrics),
+                "total_impressions": sum(m.impressions for m in metrics),
+                "total_reach": sum(m.reach for m in metrics),
+                "avg_engagement_rate": statistics.mean(m.engagement_rate for m in metrics),
+                "avg_save_rate": statistics.mean(m.save_rate for m in metrics),
+                "avg_share_rate": statistics.mean(m.share_rate for m in metrics),
+                "avg_video_completion_rate": statistics.mean(m.video_completion_rate for m in video_metrics) if video_metrics else 0.0,
+            }
+
+        return result
+
+    def get_seasonal_trends(self) -> dict[str, Any]:
+        """Analyze performance by season."""
+        seasonal_data = defaultdict(list)
+
+        for metrics in self.post_metrics.values():
+            month = metrics.posted_at.month
+            if month in [3, 4, 5]:
+                season = "spring"
+            elif month in [6, 7, 8]:
+                season = "summer"
+            elif month in [9, 10, 11]:
+                season = "autumn"
+            else:
+                season = "winter"
+            seasonal_data[season].append(metrics)
+
+        result = {}
+        for season, metrics_list in seasonal_data.items():
+            if not metrics_list:
+                continue
+            result[season] = {
+                "post_count": len(metrics_list),
+                "avg_engagement_rate": statistics.mean(m.engagement_rate for m in metrics_list),
+                "avg_save_rate": statistics.mean(m.save_rate for m in metrics_list),
+                "avg_share_rate": statistics.mean(m.share_rate for m in metrics_list),
+                "top_pillar": self._get_top_pillar(metrics_list),
+            }
+
+        return result
+
+    def _get_top_pillar(self, metrics_list: list[PostMetrics]) -> str:
+        pillar_rates = defaultdict(list)
+        for m in metrics_list:
+            pillar_rates[m.pillar].append(m.engagement_rate)
+        return max(pillar_rates.items(), key=lambda x: statistics.mean(x[1]))[0].value if pillar_rates else ""
+
+    def _get_health_distribution(self, pieces: list[ContentPerformance]) -> dict[str, int]:
+        dist = defaultdict(int)
+        for p in pieces:
+            dist[p.health_status.value] += 1
+        return dict(dist)
+
+    def export_all(self, path: Path) -> None:
+        """Export all performance data."""
+        data = {
+            "exported_at": datetime.utcnow().isoformat(),
+            "post_metrics": [m.model_dump(mode="json") for m in self.post_metrics.values()],
+            "content_performance": [c.model_dump(mode="json") for c in self.content_performance.values()],
+            "fragrance_performance": [f.model_dump(mode="json") for f in self.fragrance_performance.values()],
+            "daily_snapshots": self.daily_snapshots,
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+    def load_all(self, path: Path) -> None:
+        """Load all performance data."""
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+
+        self.post_metrics = {m["post_id"]: PostMetrics(**m) for m in data.get("post_metrics", [])}
+        self.content_performance = {c["content_id"]: ContentPerformance(**c) for c in data.get("content_performance", [])}
+        self.fragrance_performance = {f["fragrance_id"]: FragrancePerformance(**f) for f in data.get("fragrance_performance", [])}
+        self.daily_snapshots = data.get("daily_snapshots", [])
+
+    def generate_weekly_report(self) -> dict[str, Any]:
+        """Generate comprehensive weekly performance report."""
+        week_ago = datetime.utcnow() - timedelta(days=7)
+        recent_metrics = [m for m in self.post_metrics.values() if m.posted_at >= week_ago]
+        recent_content = [c for c in self.content_performance.values() if c.posted_at and c.posted_at >= week_ago]
+
+        return {
+            "period": f"{week_ago.date()} to {datetime.utcnow().date()}",
+            "summary": {
+                "total_posts": len(recent_metrics),
+                "total_content_pieces": len(recent_content),
+                "total_impressions": sum(m.impressions for m in recent_metrics),
+                "total_reach": sum(m.reach for m in recent_metrics),
+                "total_engagement": sum(m.likes + m.comments + m.shares + m.saves for m in recent_metrics),
+                "avg_engagement_rate": statistics.mean(m.engagement_rate for m in recent_metrics) if recent_metrics else 0,
+                "avg_save_rate": statistics.mean(m.save_rate for m in recent_metrics) if recent_metrics else 0,
+                "avg_share_rate": statistics.mean(m.share_rate for m in recent_metrics) if recent_metrics else 0,
+            },
+            "top_content": [
+                {
+                    "content_id": c.content_id,
+                    "title": c.title,
+                    "engagement_rate": c.avg_engagement_rate,
+                    "health": c.health_status.value,
+                }
+                for c in sorted(recent_content, key=lambda x: x.avg_engagement_rate, reverse=True)[:5]
+            ],
+            "by_pillar": {k.value: v for k, v in self.get_pillar_performance().items()},
+            "by_format": {k.value: v for k, v in self.get_format_performance().items()},
+            "by_platform": {k.value: v for k, v in self.get_platform_performance().items()},
+            "follower_growth": self.get_follower_growth(7),
+            "insights": self._generate_insights(recent_metrics),
+        }
+
+    def _generate_insights(self, metrics: list[PostMetrics]) -> list[str]:
+        """Generate actionable insights from metrics."""
+        insights = []
+
+        if not metrics:
+            return ["No data available for insights"]
+
+        # Best pillar
+        pillar_perf = defaultdict(list)
+        for m in metrics:
+            pillar_perf[m.pillar].append(m.engagement_rate)
+
+        if pillar_perf:
+            best_pillar = max(pillar_perf.items(), key=lambda x: statistics.mean(x[1]))
+            insights.append(f"Best performing pillar: {best_pillar[0].value} (avg engagement: {statistics.mean(best_pillar[1]):.2%})")
+
+        # Best format
+        format_perf = defaultdict(list)
+        for m in metrics:
+            format_perf[m.format].append(m.engagement_rate)
+
+        if format_perf:
+            best_format = max(format_perf.items(), key=lambda x: statistics.mean(x[1]))
+            insights.append(f"Best performing format: {best_format[0].value} (avg engagement: {statistics.mean(best_format[1]):.2%})")
+
+        # Save rate insight
+        avg_save = statistics.mean(m.save_rate for m in metrics)
+        if avg_save > 0.05:
+            insights.append(f"Strong save rate ({avg_save:.2%}) - content is reference-worthy")
+        elif avg_save < 0.02:
+            insights.append(f"Low save rate ({avg_save:.2%}) - consider more educational/reference content")
+
+        # Share rate insight
+        avg_share = statistics.mean(m.share_rate for m in metrics)
+        if avg_share > 0.015:
+            insights.append(f"Good share rate ({avg_share:.2%}) - content has viral potential")
+        elif avg_share < 0.005:
+            insights.append(f"Low share rate ({avg_share:.2%}) - add more shareable hooks/storytelling")
+
+        # Video completion
+        video_metrics = [m for m in metrics if m.video_views > 0]
+        if video_metrics:
+            avg_completion = statistics.mean(m.video_completion_rate for m in video_metrics)
+            if avg_completion < 0.3:
+                insights.append(f"Low video completion ({avg_completion:.1%}) - shorten intros, improve hooks")
+
+        return insights
+
+
+def create_performance_tracker(data_dir: Path = Path("data/analytics")) -> PerformanceTracker:
+    return PerformanceTracker(data_dir=data_dir)

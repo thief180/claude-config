@@ -1,0 +1,6 @@
+export CODEX_COMPANION_SESSION_ID='25ed6415-7efe-4020-ab04-c6d8c63372fa'
+export CODEX_COMPANION_TRANSCRIPT_PATH='C:\Users\Luciano\.claude\projects\c--projects-temas-juegos\25ed6415-7efe-4020-ab04-c6d8c63372fa.jsonl'
+export CLAUDE_PLUGIN_DATA='C:/Users/Luciano/.claude/plugins/data/codex-openai-codex'
+export CODEX_COMPANION_SESSION_ID='25ed6415-7efe-4020-ab04-c6d8c63372fa'
+export CODEX_COMPANION_TRANSCRIPT_PATH='C:\Users\Luciano\.claude\projects\c--projects-temas-juegos\25ed6415-7efe-4020-ab04-c6d8c63372fa.jsonl'
+export CLAUDE_PLUGIN_DATA='C:/Users/Luciano/.claude/plugins/data/codex-openai-codex'

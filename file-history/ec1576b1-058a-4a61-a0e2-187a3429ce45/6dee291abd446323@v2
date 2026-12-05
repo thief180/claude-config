@@ -1,0 +1,484 @@
+# CI Pipeline for Perfume Marketing Automation
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.gitignore'
+  pull_request:
+    branches: [main, develop]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.gitignore'
+  schedule:
+    # Run daily to catch dependency issues
+    - cron: '0 2 * * *'
+
+env:
+  PYTHON_VERSION: '3.11'
+  POETRY_VERSION: '1.7.0'
+  DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/perfume_marketing_test'
+  REDIS_URL: 'redis://localhost:6379/0'
+  ENVIRONMENT: 'test'
+  LOG_LEVEL: 'DEBUG'
+
+jobs:
+  # =============================================================================
+  # LINT & TYPE CHECK
+  # =============================================================================
+  lint-and-type-check:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'poetry'
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Load cached dependencies
+        id: cached-poetry-dependencies
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('poetry.lock') }}
+
+      - name: Install dependencies
+        if: steps.cached-poetry-dependencies.outputs.cache-hit != 'true'
+        run: poetry install --with dev,test --no-interaction
+
+      - name: Run Ruff (lint)
+        run: poetry run ruff check .
+
+      - name: Run Ruff (format check)
+        run: poetry run ruff format --check .
+
+      - name: Run MyPy (type check)
+        run: poetry run mypy --strict content instagram analytics
+
+      - name: Run Bandit (security)
+        run: poetry run bandit -r content instagram analytics -ll -f json -o bandit-report.json || true
+
+      - name: Upload Bandit report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bandit-report
+          path: bandit-report.json
+          retention-days: 7
+
+  # =============================================================================
+  # SECURITY SCAN
+  # =============================================================================
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'poetry'
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Install dependencies
+        run: poetry install --with dev,test --no-interaction
+
+      - name: Run Safety (dependency vulnerabilities)
+        run: poetry run safety check --json --output safety-report.json || true
+
+      - name: Upload Safety report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: safety-report
+          path: safety-report.json
+          retention-days: 7
+
+      - name: Run TruffleHog (secrets detection)
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: main
+          head: HEAD
+          extra_args: --no-verification --fail
+
+  # =============================================================================
+  # UNIT TESTS
+  # =============================================================================
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: perfume_marketing_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d perfume_marketing_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'poetry'
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Load cached dependencies
+        id: cached-poetry-dependencies
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('poetry.lock') }}
+
+      - name: Install dependencies
+        if: steps.cached-poetry-dependencies.outputs.cache-hit != 'true'
+        run: poetry install --with dev,test --no-interaction
+
+      - name: Wait for services
+        run: |
+          sleep 10
+          pg_isready -h localhost -U postgres -d perfume_marketing_test
+          redis-cli -h localhost ping
+
+      - name: Run database migrations
+        run: poetry run alembic upgrade head
+
+      - name: Seed test database
+        run: poetry run python scripts/seed_database.py
+
+      - name: Run unit tests
+        run: poetry run pytest tests/unit -v --tb=short --cov=content --cov=instagram --cov=analytics --cov-report=xml --cov-report=term-missing
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage.xml
+          retention-days: 7
+
+      - name: Check coverage threshold
+        run: |
+          COVERAGE=$(poetry run coverage report --format=total | grep -oE '[0-9]+\.[0-9]+')
+          echo "Coverage: $COVERAGE%"
+          if (( $(echo "$COVERAGE < 80" | bc -l) )); then
+            echo "Coverage below 80%!"
+            exit 1
+          fi
+
+  # =============================================================================
+  # INTEGRATION TESTS
+  # =============================================================================
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: perfume_marketing_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d perfume_marketing_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'poetry'
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Load cached dependencies
+        id: cached-poetry-dependencies
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('poetry.lock') }}
+
+      - name: Install dependencies
+        if: steps.cached-poetry-dependencies.outputs.cache-hit != 'true'
+        run: poetry install --with dev,test --no-interaction
+
+      - name: Wait for services
+        run: |
+          sleep 10
+          pg_isready -h localhost -U postgres -d perfume_marketing_test
+          redis-cli -h localhost ping
+
+      - name: Run database migrations
+        run: poetry run alembic upgrade head
+
+      - name: Seed test database
+        run: poetry run python scripts/seed_database.py
+
+      - name: Run integration tests
+        run: poetry run pytest tests/integration -v --tb=short -m "not slow"
+
+      - name: Run slow integration tests
+        if: github.ref == 'refs/heads/main'
+        run: poetry run pytest tests/integration -v --tb=short -m "slow"
+
+  # =============================================================================
+  # SCHEMA VALIDATION
+  # =============================================================================
+  schema-validation:
+    name: Schema Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'poetry'
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Install dependencies
+        run: poetry install --with dev,test --no-interaction
+
+      - name: Validate JSON schemas
+        run: poetry run python scripts/validate_json_schemas.py schemas/content_schema.json schemas/analytics_schema.json
+
+      - name: Validate data files
+        run: |
+          poetry run python scripts/validate_json_schemas.py data/perfume_database.json data/brand_guidelines.json data/brand_visual_guidelines.json data/compliance_rules.json
+
+      - name: Validate project structure
+        run: poetry run python scripts/validate_structure.py
+
+  # =============================================================================
+  # CONTENT VALIDATION
+  # =============================================================================
+  content-validation:
+    name: Content Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'poetry'
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Install dependencies
+        run: poetry install --with dev,test --no-interaction
+
+      - name: Generate sample content
+        run: |
+          poetry run python -m content.generators.fragrance_profiler
+          poetry run python -m content.generators.hook_generator
+          poetry run python -m content.generators.caption_writer
+          poetry run python -m content.generators.hashtag_clusters
+          poetry run python -m content.generators.visual_prompts
+
+      - name: Validate generated content (brand safety)
+        run: poetry run python scripts/validate_brand_safety.py evidence/processed/content/*.json || true
+
+      - name: Validate generated content (compliance)
+        run: poetry run python scripts/validate_compliance.py evidence/processed/content/*.json || true
+
+      - name: Validate generated content (structure)
+        run: poetry run python scripts/validate_content_structure.py evidence/processed/content/*.json || true
+
+  # =============================================================================
+  # DOCKER BUILD
+  # =============================================================================
+  docker-build:
+    name: Docker Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [lint-and-type-check, unit-tests]
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (dev)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          target: development
+          load: true
+          tags: perfume-marketing:dev
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Test Docker image
+        run: |
+          docker run --rm perfume-marketing:dev python -c "import content; import instagram; import analytics; print('✅ All modules import successfully')"
+
+      - name: Build Docker image (prod)
+        if: github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          target: production
+          load: true
+          tags: perfume-marketing:prod
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # =============================================================================
+  # DEPLOY PREVIEW
+  # =============================================================================
+  deploy-preview:
+    name: Deploy Preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [docker-build]
+    if: github.event_name == 'pull_request'
+    environment: preview
+    steps:
+      - name: Deploy to preview environment
+        run: |
+          echo "Deploying PR #${{ github.event.number }} to preview environment..."
+          # Add your preview deployment logic here
+          # Example: kubectl apply -f k8s/preview-${{ github.event.number }}.yaml
+
+  # =============================================================================
+  # NOTIFICATIONS
+  # =============================================================================
+  notify-failure:
+    name: Notify on Failure
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [lint-and-type-check, security-scan, unit-tests, integration-tests, schema-validation, content-validation, docker-build]
+    if: failure()
+    steps:
+      - name: Send Slack notification
+        if: env.SLACK_WEBHOOK_URL != ''
+        uses: slackapi/slack-github-action@v1.24.0
+        with:
+          payload: |
+            {
+              "text": "❌ CI Pipeline Failed",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*CI Pipeline Failed* for ${{ github.repository }}"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    { "type": "mrkdwn", "text": "*Branch:* ${{ github.ref_name }}" },
+                    { "type": "mrkdwn", "text": "*Commit:* ${{ github.sha }}" },
+                    { "type": "mrkdwn", "text": "*Actor:* ${{ github.actor }}" },
+                    { "type": "mrkdwn", "text": "*Run:* <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Run>" }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+      - name: Send Discord notification
+        if: env.DISCORD_WEBHOOK_URL != ''
+        run: |
+          curl -X POST -H "Content-Type: application/json" \
+            -d '{"content": "❌ CI Pipeline Failed for ${{ github.repository }} (${{ github.ref_name }}) - <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Run>"}' \
+            ${{ secrets.DISCORD_WEBHOOK_URL }}

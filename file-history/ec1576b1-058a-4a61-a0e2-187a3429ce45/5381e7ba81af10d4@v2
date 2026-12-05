@@ -1,0 +1,39 @@
+{# Reel Template - Perfume Marketing #}
+{% set disclosure = "#ad" %}
+{% set fragrance = fragrance_data %}
+{% set hook = hook_data %}
+{% set storyboard = storyboard_data %}
+{% set audio = audio_suggestion %}
+
+🎬 **REEL SCRIPT: {{ fragrance.name }} by {{ fragrance.brand }}**
+
+**Format:** 9:16 • **Duration:** {{ storyboard.total_duration | default(45) }}s • **Audio:** {{ audio | default("Trending ambient + subtle spray ASMR") }}
+
+---
+
+{% for frame in storyboard.frames %}
+**{{ loop.index }}. {{ frame.timestamp }}s — {{ frame.visual_description }}**
+   📱 *Overlay:* "{{ frame.text_overlay }}"
+   🎯 *Action:* {{ frame.action }}
+   {% if frame.audio_cue %}🔊 *Audio:* {{ frame.audio_cue }}{% endif %}
+{% endfor %}
+
+---
+
+**CAPTION:**
+
+{{ hook.text }}
+
+{{ fragrance.name }} — where {{ fragrance.top_notes[0] if fragrance.top_notes else "the journey" }} meets {{ fragrance.base_notes[0] if fragrance.base_notes else "the memory" }}. 🌿
+
+{{ fragrance.description | truncate(150) }}
+
+{% if fragrance.layering_with %}
+💡 Pro tip: Layer with {{ fragrance.layering_with[0] }} for a custom signature.
+{% endif %}
+
+{{ disclosure }} #sponsored
+
+{{ hashtags | join(" ") }}
+
+#{{ fragrance.brand | lower | replace(" ", "") }} #{{ fragrance.name | lower | replace(" ", "") }} #perfumereel #fragrancetok #{{ fragrance.family | lower }} #perfumeasmr #scentjourney #linkinbio

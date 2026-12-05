@@ -1,0 +1,171 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://perfumebrand.com/schemas/content_schema.json",
+  "title": "Content Schema",
+  "description": "Schema for perfume marketing content pieces",
+  "type": "object",
+  "required": [
+    "id",
+    "fragrance_id",
+    "pillar",
+    "content_type",
+    "platform",
+    "scheduled_at",
+    "caption",
+    "hashtags",
+    "visual_prompt",
+    "metadata"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^post_[A-Z0-9_]+_[a-z_]+_[a-z]+_\\d{8}_\\d{4}$",
+      "description": "Unique post identifier"
+    },
+    "fragrance_id": {
+      "type": "string",
+      "enum": ["AMBER_NOIR", "VANILLE_OUD", "CITRUS_VERBENA", "ROSE_SANDALWOOD", "OUD_WOOD", "WHITE_TEA_FIG"],
+      "description": "Fragrance identifier from curated database"
+    },
+    "campaign_id": {
+      "type": ["string", "null"],
+      "pattern": "^camp_[a-z0-9_]+_\\d{8}$",
+      "description": "Campaign identifier if part of campaign"
+    },
+    "pillar": {
+      "type": "string",
+      "enum": ["educational", "lifestyle", "ugc", "promotional", "behind_scenes", "expert_tips"],
+      "description": "Content pillar per 4-3-2-1 framework"
+    },
+    "content_type": {
+      "type": "string",
+      "enum": ["feed", "reel", "story", "carousel", "live"],
+      "description": "Instagram content format"
+    },
+    "platform": {
+      "type": "string",
+      "enum": ["instagram", "facebook", "both"],
+      "description": "Target platform(s)"
+    },
+    "scheduled_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 scheduled publication time"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["draft", "scheduled", "published", "failed", "archived"],
+      "default": "draft"
+    },
+    "caption": {
+      "type": "string",
+      "maxLength": 2200,
+      "description": "Full caption text with disclosure"
+    },
+    "hashtags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^#[\\w\\u00C0-\\u017F]+$"
+      },
+      "maxItems": 30,
+      "minItems": 5,
+      "description": "Optimized hashtag selection"
+    },
+    "visual_prompt": {
+      "type": "string",
+      "description": "Midjourney/DALL-E prompt for visual generation"
+    },
+    "media_urls": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uri"
+      },
+      "minItems": 1,
+      "maxItems": 10,
+      "description": "CDN URLs for media assets"
+    },
+    "published_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Actual publication timestamp"
+    },
+    "instagram_post_id": {
+      "type": ["string", "null"],
+      "description": "Instagram media ID after publication"
+    },
+    "facebook_post_id": {
+      "type": ["string", "null"],
+      "description": "Facebook post ID after cross-posting"
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "likes": { "type": "integer", "minimum": 0 },
+        "comments": { "type": "integer", "minimum": 0 },
+        "shares": { "type": "integer", "minimum": 0 },
+        "saves": { "type": "integer", "minimum": 0 },
+        "reach": { "type": "integer", "minimum": 0 },
+        "impressions": { "type": "integer", "minimum": 0 },
+        "video_views": { "type": "integer", "minimum": 0 },
+        "video_watch_time": { "type": "number", "minimum": 0 },
+        "engagement_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "save_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "share_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "comment_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "hook_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "completion_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "follower_gain": { "type": "integer", "minimum": 0 },
+        "profile_visits": { "type": "integer", "minimum": 0 },
+        "website_clicks": { "type": "integer", "minimum": 0 },
+        "estimated_value": { "type": "number", "minimum": 0 },
+        "cost_per_engagement": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["hook_used", "cta_used", "disclosure", "char_count"],
+      "properties": {
+        "hook_used": { "type": "string" },
+        "cta_used": { "type": "string" },
+        "disclosure": {
+          "type": "string",
+          "enum": ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand"]
+        },
+        "char_count": { "type": "integer", "minimum": 0, "maximum": 2200 },
+        "occasion": {
+          "type": ["string", "null"],
+          "enum": ["daily_wear", "office", "date_night", "formal_event", "gym", "beach", "wedding", "travel", "layering"]
+        },
+        "season": {
+          "type": ["string", "null"],
+          "enum": ["spring", "summer", "autumn", "winter"]
+        },
+        "language": {
+          "type": "string",
+          "default": "es"
+        },
+        "variant": {
+          "type": ["integer", "null"],
+          "description": "A/B test variant number"
+        },
+        "ab_test_id": {
+          "type": ["string", "null"],
+          "description": "A/B test identifier if part of test"
+        }
+      },
+      "additionalProperties": true
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false
+}

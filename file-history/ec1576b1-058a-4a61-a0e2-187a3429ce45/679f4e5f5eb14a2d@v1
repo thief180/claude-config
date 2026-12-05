@@ -1,0 +1,46 @@
+# Meta (Facebook/Instagram) API
+# Get these from https://developers.facebook.com/apps/
+META__APP_ID=your_app_id_here
+META__APP_SECRET=your_app_secret_here
+META__REDIRECT_URI=https://yourdomain.com/oauth/callback
+META__VERIFY_TOKEN=your_webhook_verify_token_here
+
+# Generated after OAuth flow (run scripts/auth_flow.py)
+META__ACCESS_TOKEN=
+META__INSTAGRAM_BUSINESS_ACCOUNT_ID=
+META__FACEBOOK_PAGE_ID=
+META__AD_ACCOUNT_ID=
+
+# Redis (for distributed rate limiting)
+REDIS__URL=redis://localhost:6379/0
+REDIS__USE_REDIS=false
+
+# PostgreSQL Database
+DATABASE__HOST=localhost
+DATABASE__PORT=5432
+DATABASE__DATABASE=perfume_marketing
+DATABASE__USER=postgres
+DATABASE__PASSWORD=your_secure_password_here
+DATABASE__SSL_MODE=require
+DATABASE__POOL_SIZE=10
+
+# Claude CLI (for content generation)
+CLAUDE__CLAUDE_PATH=claude
+CLAUDE__MODEL=claude-3-5-sonnet-20241022
+CLAUDE__MAX_TOKENS=4096
+CLAUDE__TEMPERATURE=0.7
+CLAUDE__WORKING_DIR=.
+CLAUDE__TIMEOUT_SECONDS=120
+
+# File Storage
+STORAGE__TYPE=local
+STORAGE__LOCAL_PATH=./media
+
+# Webhook Server
+WEBHOOK__HOST=0.0.0.0
+WEBHOOK__PORT=8000
+
+# Monitoring
+MONITORING__LOG_LEVEL=INFO
+MONITORING__OTEL_ENDPOINT=
+MONITORING__GRAFANA_URL=

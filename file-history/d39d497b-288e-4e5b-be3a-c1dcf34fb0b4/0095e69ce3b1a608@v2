@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0002 — eBPF/XDP Deep Dive | netsword</title>
+<link rel="stylesheet" href="../assets/teach.css">
+</head>
+<body>
+<div class="page">
+<header class="lesson-header">
+<div class="lesson-meta">
+<span class="lesson-number">0002</span>
+<span class="lesson-difficulty">Intermediate</span>
+<span class="lesson-duration">~25 min</span>
+</div>
+<h1>eBPF/XDP Deep Dive</h1>
+<p class="lesson-subtitle">Kernel-level packet processing in netsword: zero-copy capture, ring buffers, and the XDP fast path</p>
+</header>
+
+<nav class="lesson-nav" aria-label="Lesson navigation">
+<a href="0001-netsword-architecture-overview.html" class="nav-link prev">← Previous: Architecture Overview</a>
+<a href="#" class="nav-link next">Next: Detection Engine →</a>
+</nav>
+
+<main class="lesson-content">
+
+<section class="section">
+<h2>🎯 Learning Objectives</h2>
+<ul class="objectives">
+<li>Understand the three capture backends in netsword and when each applies</li>
+<li>Trace a packet through the AF_XDP zero-copy path from NIC → UMEM → userspace</li>
+<li>Explain the eBPF XDP program structure: maps, helpers, and the fast path</li>
+<li>Read the ring buffer implementation and see how packets flow without memcpy</li>
+<li>Connect the capture layer to the parser/detection pipeline</li>
+</ul>
+</section>
+
+<section class="section">
+<h2>📦 The Three Capture Backends</h2>
+<p>netsword's <code class="code-ref">capture</code> crate provides a unified <code class="code-ref">CaptureBackend</code> trait with three implementations, selected via <code class="code-ref">CaptureMode</code> in config:</p>
+
+<div class="comparison-table">
+<table>
+<thead>
+<tr><th>Backend</th><th>Feature Flag</th><th>Mechanism</th><th>Performance</th><th>Requirements</th></tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>AF_XDP</strong></td><td><code>xdp</code></td><td>Zero-copy via UMEM + ring buffers</td><td>Highest (10M+ pps)</td><td>Linux 4.18+, NIC driver support, CAP_NET_ADMIN</td>
+</tr>
+<tr>
+<td><strong>eBPF XDP</strong></td><td><code>ebpf</code></td><td>Kernel XDP hook + perf events</td><td>High (5-8M pps)</td><td>Linux 5.4+, BTF, CAP_BPF</td>
+</tr>
+<tr>
+<td><strong>AF_PACKET</strong></td><td>(default)</td><td>Traditional socket + mmap rings</td><td>Moderate (2-3M pps)</td><td>Linux 2.6+, any NIC</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<div class="key-insight">
+<strong>Auto mode</strong> (<code class="code-ref">CaptureMode::Auto</code>) tries XDP → eBPF → AF_PACKET in order, falling back on failure. This is the recommended default for production deployments.
+</div>
+
+<figure class="code-figure">
+<figcaption><code>engine/crates/capture/src/lib.rs:58-72</code> — Backend selection logic</figcaption>
+<pre><code>let backend: Box<dyn CaptureBackend> = match config.mode {
+    CaptureMode::Xdp => Box::new(xdp::XdpBackend::new(&config)?),
+    CaptureMode::Ebpf => Box::new(ebpf::EbpfBackend::new(&config)?),
+    CaptureMode::AfPacket => Box::new(afpacket::AfPacketBackend::new(&config)?),
+    CaptureMode::Auto => {
+        // Try XDP first, fallback to eBPF, then AF_PACKET
+        if let Ok(b) = xdp::XdpBackend::new(&config) {
+            Box::new(b)
+        } else if let Ok(b) = ebpf::EbpfBackend::new(&config) {
+            Box::new(b)
+        } else {
+            Box::new(afpacket::AfPacketBackend::new(&config)?)
+        }
+    }
+};</code></pre>
+</figure>
+</section>
+
+<section class="section">
+<h2>🔄 Zero-Copy Path: NIC → UMEM → Userspace</h2>
+
+<p>The AF_XDP path achieves zero-copy by sharing memory between kernel and userspace through <strong>UMEM</strong> (User Memory):</p>
+
+<div class="flow-diagram">
+<div class="flow-step">
+<div class="num">1</div>
+<div class="info">
+<h4>UMEM Creation</h4>
+<p><code class="code-ref">Umem::new()</code> allocates <code class="code-ref">num_frames</code> × <code class="code-ref">frame_size</code> bytes, registers with kernel via <code class="code-ref">XDP_UMEM_REG</code></p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">2</div>
+<div class="info">
+<h4>Fill Ring</h4>
+<p>Userspace posts frame addresses to <strong>fill ring</strong> — kernel pulls from here to receive packets</p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">3</div>
+<div class="info">
+<h4>NIC DMA</h4>
+<p>Packet arrives → NIC DMA writes directly into UMEM frame (no kernel copy)</p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">4</div>
+<div class="info">
+<h4>RX Ring</h4>
+<p>Kernel posts <code class="code-ref">PacketDesc</code> (addr + len) to <strong>RX ring</strong> — userspace consumes</p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">5</div>
+<div class="info">
+<h4>Process & Recycle</h4>
+<p>Userspace reads frame, processes packet, returns address to <strong>free list</strong> → back to fill ring</p>
+</div>
+</div>
+<div class="flow-arrow">▼</div>
+<div class="flow-step">
+<div class="num">6</div>
+<div class="info">
+<h4>Completion Ring</h4>
+<p>For TX: kernel posts completed TX descriptors to <strong>completion ring</strong></p>
+</div>
+</div>
+</div>
+
+<figure class="code-figure">
+<figcaption><code>engine/crates/capture/src/ring.rs:23-54</code> — UMEM structure</figcaption>
+<pre><code>pub struct Umem {
+    frames: Vec<BytesMut>,           // Actual packet buffers
+    frame_size: usize,
+    frame_headroom: usize,           // XDP headroom (256 bytes for headers)
+    free_list: Vec<u64>,             // Available frame addresses
+    fill_ring: FillRing,             // Frames submitted to kernel
+    comp_ring: CompletionRing,       // Frames returned from kernel (TX)
+}</code></pre>
+</figure>
+
+<div class="key-insight">
+<strong>Headroom (256 bytes):</strong> Reserved at start of each frame for XDP to push/pop headers (e.g., for tunneling, encapsulation). The parser sees packet data at <code class="code-ref">frame[headroom..headroom+len]</code>.
+</div>
+</section>
+
+<section class="section">
+<h2>📦 Ring Buffer Mechanics</h2>
+
+<p>All rings are single-producer/single-consumer lock-free circular buffers using atomic indices:</p>
+
+<figure class="code-figure">
+<figcaption><code>engine/crates/capture/src/ring.rs:86-129</code> — FillRing & CompletionRing</figcaption>
+<pre><code>pub struct FillRing {
+    entries: Vec<u64>,               // Frame addresses
+    producer: AtomicU32,             // Userspace writes here
+    consumer: AtomicU32,             // Kernel reads here
+    mask: u32,                       // size - 1 (power of two)
+}
+
+impl FillRing {
+    pub fn produce(&self, addrs: &[u64]) -> usize {
+        let mut prod = self.producer.load(Ordering::Acquire);
+        let cons = self.consumer.load(Ordering::Acquire);
+        let available = self.entries.len() - (prod.wrapping_sub(cons) as usize);
+        // ... write entries[prod & mask] = addr; prod++
+        self.producer.store(prod, Ordering::Release);
+        produced
+    }
+
+    pub fn needs_wakeup(&self) -> bool {
+        // Kernel needs wakeup when fill ring was empty
+        let prod = self.producer.load(Ordering::Acquire);
+        let cons = self.consumer.load(Ordering::Acquire);
+        prod.wrapping_sub(cons) == 0
+    }
+}</code></pre>
+</figure>
+
+<figure class="code-figure">
+<figcaption><code>engine/crates/capture/src/ring.rs:170-215</code> — RxRing consuming packet descriptors</figcaption>
+<pre><code>pub struct RxRing {
+    descs: Vec<PacketDesc>,          // Array of {addr, len, options}
+    producer: AtomicU32,             // Kernel writes here
+    consumer: AtomicU32,             // Userspace reads here
+    mask: u32,
+}
+
+impl RxRing {
+    pub fn consume(&self, descs: &mut [PacketDesc]) -> usize {
+        let mut cons = self.consumer.load(Ordering::Acquire);
+        let prod = self.producer.load(Ordering::Acquire);
+        let available = prod.wrapping_sub(cons) as usize;
+        // ... copy descs[cons & mask] to output; cons++
+        self.consumer.store(cons, Ordering::Release);
+        consumed
+    }
+}</code></pre>
+</figure>
+
+<div class="interactive-demo">
+<h4>🔍 Ring Buffer Visualization</h4>
+<div id="ring-viz" class="ring-viz"></div>
+<p class="demo-hint">Click "Step" to watch a packet flow through the rings</p>
+<button id="ring-step" class="demo-btn">Step</button>
+<button id="ring-reset" class="demo-btn">Reset</button>
+<div id="ring-status" class="demo-status"></div>
+</div>
+</section>
+
+<section class="section">
+<h2>🔥 eBPF XDP Program: The Kernel Fast Path</h2>
+
+<p>The eBPF backend loads a compiled XDP program (<code class="code-ref">xdp_capture</code>) that runs at the <strong>XDP hook</strong> — earliest possible point in the kernel network stack, before SKB allocation.</p>
+
+<figure class="code-figure">
+<figcaption><code>engine/crates/capture/ebpf/src/xdp.bpf.c:172-250</code> — XDP program entry point</figcaption>
+<pre><code>SEC("xdp")
+int xdp_capture(struct xdp_md *ctx) {
+    void *data = (void *)(long)ctx->data;
+    void *data_end = (void *)(long)ctx->data_end;
+
+    // 1. Check config map — dynamic enable/disable without reload
+    struct config *cfg = bpf_map_lookup_elem(&config_map, &key);
+    if (!cfg || !cfg->capture_enabled)
+        return XDP_PASS;
+
+    // 2. Parse Ethernet header
+    struct ethhdr *eth = data;
+    if ((void *)(eth + 1) > data_end)
+        return XDP_PASS;
+
+    // 3. Build metadata (timestamp, ifindex, lengths, ethertype)
+    struct packet_metadata meta = {};
+    meta.timestamp = bpf_ktime_get_ns();
+    meta.ifindex = ctx->ingress_ifindex;
+    meta.len = data_end - data;
+    meta.eth_type = bpf_ntohs(eth->h_proto);
+
+    // 4. Parse L3/L4 (IPv4/IPv6 → TCP/UDP)
+    if (eth->h_proto == bpf_htons(ETH_P_IP)) {
+        parse_ipv4((void *)(eth + 1), data_end, &meta);
+    } else if (eth->h_proto == bpf_htons(ETH_P_IPV6)) {
+        parse_ipv6((void *)(eth + 1), data_end, &meta);
+    } else {
+        return XDP_PASS;  // Non-IP (ARP, etc.) — pass up stack
+    }
+
+    // 5. Flow tracking in LRU hash map (100k entries)
+    struct flow_key fkey = { ... };
+    struct flow_info *finfo = bpf_map_lookup_elem(&flows, &fkey);
+    if (finfo) {
+        __sync_fetch_and_add(&finfo->packets, 1);
+        __sync_fetch_and_add(&finfo->bytes, meta.len);
+    } else {
+        bpf_map_update_elem(&flows, &fkey, &new_info, BPF_ANY);
+    }
+
+    // 6. Global statistics (per-CPU array)
+    struct stats *s = bpf_map_lookup_elem(&stats_map, &key);
+    if (s) { __sync_fetch_and_add(&s->total_packets, 1); ... }
+
+    // 7. Emit to userspace via perf event array
+    bpf_perf_event_output(ctx, &packets, BPF_F_CURRENT_CPU, &meta, sizeof(meta));
+
+    return XDP_PASS;  // Continue normal kernel processing
+}</code></pre>
+</figure>
+
+<div class="key-insight">
+<strong>XDP_PASS vs XDP_DROP:</strong> Returning <code class="code-ref">XDP_PASS</code> lets the packet continue up the kernel stack (normal processing). <code class="code-ref">XDP_DROP</code> would silently discard it. <code class="code-ref">XDP_TX</code> bounces it back out the same NIC. <code class="code-ref">XDP_REDIRECT</code> sends to another interface. netsword uses <code class="code-ref">XDP_PASS</code> for passive monitoring.
+</div>
+
+<figure class="code-figure">
+<figcaption><code>engine/crates/capture/ebpf/src/xdp.bpf.c:18-46</code> — eBPF maps definition</figcaption>
+<pre><code>// Perf event array — one per CPU, sends metadata to userspace
+struct {
+    __uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
+    __uint(max_entries, 1024);
+} packets SEC(".maps");
+
+// LRU hash map for flow tracking — 100k concurrent flows
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, struct flow_key);
+    __type(value, struct flow_info);
+    __uint(max_entries, 100000);
+} flows SEC(".maps");
+
+// Statistics array (single element, per-CPU)
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, u32);
+    __type(value, struct stats);
+    __uint(max_entries, 1);
+} stats_map SEC(".maps");
+
+// Runtime configuration (enable/disable, sampling, max packet size)
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, u32);
+    __type(value, struct config);
+    __uint(max_entries, 1);
+} config_map SEC(".maps");</code></pre>
+</figure>
+</section>
+
+<section class="section">
+<h2>🔗 From Capture → Parsers → Detection</h2>
+
+<p>The <code class="code-ref">CaptureEngine::run()</code> loop pushes <code class="code-ref">(BytesMut, PacketMeta)</code> tuples to an <code class="code-ref">mpsc</code> channel. The parser engine consumes from the other end:</p>
+
+<figure class="code-figure">
+<figcaption><code>engine/crates/capture/src/lib.rs:82-123</code> — Capture engine main loop</figcaption>
+<pre><code>pub async fn run(&mut self) -> Result<()> {
+    self.backend.start().await?;
+
+    // Pre-allocate buffer pool
+    let mut buffers: Vec<BytesMut> = (0..self.config.batch_size)
+        .map(|_| BytesMut::with_capacity(self.config.frame_size))
+        .collect();
+
+    loop {
+        // Receive batch from backend (XDP/eBPF/AF_PACKET)
+        let count = self.backend.receive(&mut buffers).await?;
+
+        if count == 0 {
+            tokio::time::sleep(Duration::from_millis(self.config.batch_timeout_ms)).await;
+            continue;
+        }
+
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
+
+        for i in 0..count {
+            let mut meta = PacketMeta {
+                timestamp_ns: timestamp,
+                interface_index: self.backend.interface_index(),
+                queue_id: self.config.queue_id,
+                length: buffers[i].len(),
+                truncated: buffers[i].len() >= self.config.frame_size,
+                direction: PacketDirection::Ingress,
+            };
+
+            // Send to parser pipeline
+            if self.tx.send((std::mem::take(&mut buffers[i]), meta)).await.is_err() {
+                return Ok(());  // Channel closed
+            }
+        }
+        // Update stats...
+    }
+}</code></pre>
+</figure>
+
+<p>The <code class="code-ref">ParserEngine::parse()</code> then walks the protocol stack (Ethernet → IPv4/IPv6 → TCP/UDP → App layer), producing a <code class="code-ref">ParsedPacket</code> with optional headers for each layer. This feeds directly into <code class="code-ref">DetectionEngine::process()</code>.</p>
+
+<div class="flow-diagram">
+<div class="flow-step">
+<div class="num">Capture</div>
+<div class="info"><code>CaptureEngine::run()</code><br>AF_XDP / eBPF / AF_PACKET</div>
+</div>
+<div class="flow-arrow">→</div>
+<div class="flow-step">
+<div class="num">Channel</div>
+<div class="info"><code>mpsc::Sender<(BytesMut, PacketMeta)></code><br>Bounded, backpressure</div>
+</div>
+<div class="flow-arrow">→</div>
+<div class="flow-step">
+<div class="num">Parse</div>
+<div class="info"><code>ParserEngine::parse()</code><br>Ethernet → IP → TCP/UDP → App</div>
+</div>
+<div class="flow-arrow">→</div>
+<div class="flow-step">
+<div class="num">Detect</div>
+<div class="info"><code>DetectionEngine::process()</code><br>Sigma / DSL / WASM rules</div>
+</div>
+<div class="flow-arrow">→</div>
+<div class="flow-step">
+<div class="num">Respond</div>
+<div class="info"><code>ResponseEngine::handle()</code><br>Playbooks, actions, approvals</div>
+</div>
+</div>
+</section>
+
+<section class="section">
+<h2>🧠 Knowledge Check</h2>
+
+<div class="quiz">
+<div class="quiz-question" data-q="1">
+<h4>Q1: What is the purpose of the 256-byte headroom in AF_XDP frames?</h4>
+<div class="quiz-options">
+<label><input type="radio" name="q1" value="a"> A) Store packet timestamps</label>
+<label><input type="radio" name="q1" value="b"> B) Allow XDP to push/pop headers (encapsulation, tunneling)</label>
+<label><input type="radio" name="q1" value="c"> C) Align frames to cache lines</label>
+<label><input type="radio" name="q1" value="d"> D) Store flow tracking metadata</label>
+</div>
+<button class="quiz-check" data-answer="b">Check</button>
+<div class="quiz-feedback"></div>
+</div>
+
+<div class="quiz-question" data-q="2">
+<h4>Q2: In the XDP program, what does returning <code>XDP_PASS</code> do?</h4>
+<div class="quiz-options">
+<label><input type="radio" name="q2" value="a"> A) Drop the packet silently</label>
+<label><input type="radio" name="q2" value="b"> B) Transmit the packet back out the same interface</label>
+<label><input type="radio" name="q2" value="c"> C) Continue normal kernel network stack processing</label>
+<label><input type="radio" name="q2" value="d"> D) Redirect to another network interface</label>
+</div>
+<button class="quiz-check" data-answer="c">Check</button>
+<div class="quiz-feedback"></div>
+</div>
+
+<div class="quiz-question" data-q="3">
+<h4>Q3: Which ring does the kernel write packet descriptors (addr + len) to?</h4>
+<div class="quiz-options">
+<label><input type="radio" name="q3" value="a"> A) Fill ring</label>
+<label><input type="radio" name="q3" value="b"> B) RX ring</label>
+<label><input type="radio" name="q3" value="c"> C) Completion ring</label>
+<label><input type="radio" name="q3" value="d"> D) TX ring</label>
+</div>
+<button class="quiz-check" data-answer="b">Check</button>
+<div class="quiz-feedback"></div>
+</div>
+
+<div class="quiz-question" data-q="4">
+<h4>Q4: What eBPF map type is used for per-CPU packet emission to userspace?</h4>
+<div class="quiz-options">
+<label><input type="radio" name="q4" value="a"> A) BPF_MAP_TYPE_ARRAY</label>
+<label><input type="radio" name="q4" value="b"> B) BPF_MAP_TYPE_PERF_EVENT_ARRAY</label>
+<label><input type="radio" name="q4" value="c"> C) BPF_MAP_TYPE_LRU_HASH</label>
+<label><input type="radio" name="q4" value="d"> D) BPF_MAP_TYPE_HASH</label>
+</div>
+<button class="quiz-check" data-answer="b">Check</button>
+<div class="quiz-feedback"></div>
+</div>
+</div>
+</section>
+
+<section class="section">
+<h2>🔬 Hands-On: Inspect the Running Capture</h2>
+<p>If you have a netsword sensor running with the <code>xdp</code> feature:</p>
+
+<div class="code-block">
+<pre><code># Check which backend is active
+curl -s http://localhost:8080/api/v1/capture/status | jq
+
+# View XDP statistics from the eBPF maps
+sudo bpftool map dump name stats_map
+
+# View flow table (top 10 flows)
+sudo bpftool map dump name flows | head -20
+
+# Trace XDP program attach
+sudo bpftool prog show | grep xdp_capture
+
+# Live packet capture with netsword CLI
+netsword capture --interface eth0 --mode xdp --count 100</code></pre>
+</div>
+
+<div class="key-insight">
+<strong>Requires root/CAP_BPF:</strong> eBPF/XDP operations need elevated privileges. In production, netsword runs the capture engine as a systemd service with <code>AmbientCapabilities=CAP_NET_ADMIN CAP_BPF CAP_PERFMON</code>.
+</div>
+</section>
+
+<section class="section">
+<h2>📚 Primary Source</h2>
+<p>Read the <strong>XDP Tutorial</strong> for deep understanding of the kernel/userspace contract:</p>
+<blockquote>
+<a href="https://xdp-tutorial.readthedocs.io/" target="_blank">XDP Tutorial — xdp-tutorial.readthedocs.io</a><br>
+Covers AF_XDP, UMEM, ring buffers, and XDP program patterns with runnable examples.
+</blockquote>
+
+<h2>🔗 Related Resources</h2>
+<ul class="resource-list">
+<li><a href="https://www.kernel.org/doc/html/latest/networking/af_xdp.html" target="_blank">AF_XDP Kernel Documentation</a> — Official kernel docs</li>
+<li><a href="https://ebpf.io/" target="_blank">eBPF.io</a> — eBPF ecosystem, verifier, BTF, CO-RE</li>
+<li><a href="https://docs.kernel.org/bpf/index.html" target="_blank">Kernel BPF Documentation</a> — Map types, helpers, program types</li>
+<li><code class="code-ref">engine/crates/capture/ebpf/build.rs</code> — Build script compiling C → eBPF bytecode with clang</li>
+</ul>
+</section>
+
+</main>
+
+<footer class="lesson-footer">
+<nav class="lesson-nav">
+<a href="0001-netsword-architecture-overview.html" class="nav-link prev">← Previous: Architecture Overview</a>
+<a href="#" class="nav-link next">Next: Detection Engine →</a>
+</nav>
+<p class="lesson-reminder">💡 Ask follow-up questions! Your teacher agent can clarify anything unclear, dive deeper into ring buffer mechanics, or show how to extend the XDP program.</p>
+</footer>
+</div>
+
+<script src="../assets/teach.js"></script>
+<script>
+// Ring buffer visualization
+const ringViz = document.getElementById('ring-viz');
+const ringStatus = document.getElementById('ring-status');
+const stepBtn = document.getElementById('ring-step');
+const resetBtn = document.getElementById('ring-reset');
+
+let step = 0;
+const steps = [
+    { title: 'Start', desc: 'UMEM allocated, fill ring empty, free list has all frames', fill: 0, rx: 0, free: 8 },
+    { title: 'Fill Ring', desc: 'Userspace posts 8 frame addresses to fill ring', fill: 8, rx: 0, free: 0 },
+    { title: 'Packet Arrives', desc: 'NIC DMA writes packet into frame 0 (zero-copy)', fill: 7, rx: 0, free: 0 },
+    { title: 'RX Descriptor', desc: 'Kernel posts PacketDesc{addr=frame0, len=1514} to RX ring', fill: 7, rx: 1, free: 0 },
+    { title: 'Consume', desc: 'Userspace reads RX ring, processes packet from frame 0', fill: 7, rx: 0, free: 0 },
+    { title: 'Recycle', desc: 'Frame 0 returned to free list → posted back to fill ring', fill: 8, rx: 0, free: 0 },
+];
+
+function renderRing(stepIdx) {
+    const s = steps[stepIdx];
+    ringViz.innerHTML = `
+        <div class="ring-row">
+            <div class="ring-box">
+                <h5>Fill Ring (user→kernel)</h5>
+                <div class="ring-slots">${renderSlots(s.fill, 8)}</div>
+                <small>${s.fill}/8 frames</small>
+            </div>
+            <div class="ring-box">
+                <h5>UMEM Frames</h5>
+                <div class="ring-slots">${renderFrames(s.free)}</div>
+                <small>${s.free} free</small>
+            </div>
+            <div class="ring-box">
+                <h5>RX Ring (kernel→user)</h5>
+                <div class="ring-slots">${renderSlots(s.rx, 8)}</div>
+                <small>${s.rx}/8 descs</small>
+            </div>
+        </div>
+        <div class="ring-desc">${s.title}: ${s.desc}</div>
+    `;
+    ringStatus.textContent = `Step ${stepIdx + 1} of ${steps.length}`;
+}
+
+function renderSlots(count, total) {
+    return Array.from({length: total}, (_, i) =>
+        `<div class="slot ${i < count ? 'filled' : 'empty'}">${i < count ? '📦' : '□'}</div>`
+    ).join('');
+}
+
+function renderFrames(freeCount) {
+    return Array.from({length: 8}, (_, i) =>
+        `<div class="slot ${i < freeCount ? 'free' : 'used'}">${i < freeCount ? '🟢' : '🔴'}</div>`
+    ).join('');
+}
+
+stepBtn.addEventListener('click', () => {
+    step = (step + 1) % steps.length;
+    renderRing(step);
+});
+
+resetBtn.addEventListener('click', () => {
+    step = 0;
+    renderRing(step);
+});
+
+renderRing(0);
+
+// Quiz logic
+document.querySelectorAll('.quiz-check').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const q = btn.closest('.quiz-question');
+        const answer = btn.dataset.answer;
+        const selected = q.querySelector('input:checked');
+        const feedback = q.querySelector('.quiz-feedback');
+        if (!selected) {
+            feedback.textContent = 'Select an option first';
+            feedback.className = 'quiz-feedback incorrect';
+            return;
+        }
+        if (selected.value === answer) {
+            feedback.textContent = '✅ Correct!';
+            feedback.className = 'quiz-feedback correct';
+        } else {
+            feedback.textContent = `❌ Incorrect. The answer is ${answer.toUpperCase()}.`;
+            feedback.className = 'quiz-feedback incorrect';
+        }
+    });
+});
+</script>
+</body>
+</html>

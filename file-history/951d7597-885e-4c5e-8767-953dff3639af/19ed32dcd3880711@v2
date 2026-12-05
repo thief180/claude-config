@@ -1,0 +1,281 @@
+//! Trace provider with OpenTelemetry
+
+use anyhow::Result;
+use opentelemetry::trace::{Span, SpanKind, Status, Tracer, TracerProvider as _};
+use opentelemetry::KeyValue;
+use opentelemetry_sdk::trace::{SdkTracerProvider, BatchSpanProcessor, Config, RandomIdGenerator, Sampler};
+use opentelemetry_sdk::Resource;
+use opentelemetry_semantic_conventions::resource::SERVICE_NAME;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing::info;
+use tracing_opentelemetry::OpenTelemetryLayer;
+
+use crate::exporters::TelemetryExporters;
+use crate::redaction::RedactionEngine;
+use crate::types::{TracesConfig, TelemetryAttributes};
+
+/// Trace provider
+pub struct TraceProvider {
+    config: TracesConfig,
+    exporters: Arc<TelemetryExporters>,
+    redaction: Arc<RedactionEngine>,
+    provider: SdkTracerProvider,
+    tracer: Arc<dyn Tracer + Send + Sync>,
+}
+
+impl TraceProvider {
+    /// Create a new trace provider
+    pub fn new(
+        config: TracesConfig,
+        exporters: Arc<TelemetryExporters>,
+        redaction: Arc<RedactionEngine>,
+    ) -> Self {
+        let resource = Resource::builder()
+            .with_attribute(SERVICE_NAME.string("netsword"))
+            .build();
+
+        // Create span processor for OTLP export
+        let span_processor = if let Some(otlp_exporter) = exporters.otlp_trace_exporter() {
+            BatchSpanProcessor::builder(otlp_exporter)
+                .with_batch_timeout(Duration::from_secs(5))
+                .with_max_queue_size(2048)
+                .with_max_export_batch_size(512)
+                .build()
+        } else {
+            BatchSpanProcessor::builder(opentelemetry_sdk::trace::SpanExporter::new(std::io::sink()))
+                .build()
+        };
+
+        // Configure sampler
+        let sampler = Sampler::TraceIdRatioBased(config.sample_rate);
+
+        // Create provider
+        let provider = SdkTracerProvider::builder()
+            .with_resource(resource)
+            .with_span_processor(span_processor)
+            .with_config(Config::default().with_sampler(sampler))
+            .with_id_generator(RandomIdGenerator::default())
+            .build();
+
+        let tracer = Arc::new(provider.tracer("netsword"));
+
+        Self {
+            config,
+            exporters,
+            redaction,
+            provider,
+            tracer,
+        }
+    }
+
+    /// Create a new span
+    pub fn create_span(&self, name: &str) -> tracing::Span {
+        let span = self.tracer.start(name);
+        tracing::Span::current().with_subscriber(span)
+    }
+
+    /// Start a span with attributes
+    pub fn start_span(
+        &self,
+        name: &str,
+        kind: SpanKind,
+        attributes: Vec<(String, String)>,
+    ) -> Box<dyn Span> {
+        let mut span = self.tracer
+            .span_builder(name)
+            .with_kind(kind)
+            .start(&self.tracer);
+
+        // Add attributes
+        for (key, value) in attributes {
+            let mut redacted_value = value;
+            self.redaction.redact_string(&mut redacted_value, &key);
+            span.set_attribute(KeyValue::new(key, redacted_value));
+        }
+
+        Box::new(span)
+    }
+
+    /// Get the OpenTelemetry layer for tracing-subscriber
+    pub fn layer(&self) -> OpenTelemetryLayer<tracing_subscriber::Registry, opentelemetry_sdk::trace::Tracer> {
+        tracing_opentelemetry::layer().with_tracer(self.tracer.clone())
+    }
+
+    /// Get tracer
+    pub fn tracer(&self) -> Arc<dyn Tracer + Send + Sync> {
+        self.tracer.clone()
+    }
+
+    /// Shutdown the trace provider
+    pub async fn shutdown(&self) -> Result<()> {
+        info!("Shutting down trace provider");
+        self.provider.shutdown()?;
+        Ok(())
+    }
+}
+
+/// Span builder for common operations
+pub struct SpanBuilder {
+    tracer: Arc<dyn Tracer + Send + Sync>,
+    name: String,
+    kind: SpanKind,
+    attributes: Vec<KeyValue>,
+    parent: Option<opentelemetry::Context>,
+}
+
+impl SpanBuilder {
+    pub fn new(tracer: Arc<dyn Tracer + Send + Sync>, name: impl Into<String>) -> Self {
+        Self {
+            tracer,
+            name: name.into(),
+            kind: SpanKind::Internal,
+            attributes: Vec::new(),
+            parent: None,
+        }
+    }
+
+    pub fn kind(mut self, kind: SpanKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn attribute(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.push(KeyValue::new(key.into(), value.into()));
+        self
+    }
+
+    pub fn parent(mut self, parent: opentelemetry::Context) -> Self {
+        self.parent = Some(parent);
+        self
+    }
+
+    pub fn start(self) -> Box<dyn Span> {
+        let mut builder = self.tracer.span_builder(self.name).with_kind(self.kind);
+
+        if let Some(parent) = self.parent {
+            builder = builder.with_parent(parent);
+        }
+
+        let mut span = builder.start(&self.tracer);
+
+        for attr in self.attributes {
+            span.set_attribute(attr);
+        }
+
+        Box::new(span)
+    }
+}
+
+/// Common span attributes for network operations
+pub mod network_attributes {
+    use opentelemetry::KeyValue;
+    use std::net::IpAddr;
+
+    pub fn src_ip(ip: IpAddr) -> KeyValue {
+        KeyValue::new("net.peer.ip", ip.to_string())
+    }
+
+    pub fn dst_ip(ip: IpAddr) -> KeyValue {
+        KeyValue::new("net.host.ip", ip.to_string())
+    }
+
+    pub fn src_port(port: u16) -> KeyValue {
+        KeyValue::new("net.peer.port", port as i64)
+    }
+
+    pub fn dst_port(port: u16) -> KeyValue {
+        KeyValue::new("net.host.port", port as i64)
+    }
+
+    pub fn protocol(proto: u8) -> KeyValue {
+        let name = match proto {
+            6 => "tcp",
+            17 => "udp",
+            1 => "icmp",
+            58 => "icmpv6",
+            _ => "unknown",
+        };
+        KeyValue::new("network.protocol.name", name)
+    }
+
+    pub fn flow_id(id: &str) -> KeyValue {
+        KeyValue::new("netsword.flow_id", id)
+    }
+
+    pub fn direction(dir: &str) -> KeyValue {
+        KeyValue::new("network.direction", dir)
+    }
+
+    pub fn bytes(bytes: u64) -> KeyValue {
+        KeyValue::new("network.bytes", bytes as i64)
+    }
+
+    pub fn packets(packets: u64) -> KeyValue {
+        KeyValue::new("network.packets", packets as i64)
+    }
+}
+
+/// Common span attributes for detection operations
+pub mod detection_attributes {
+    use opentelemetry::KeyValue;
+
+    pub fn rule_id(id: &str) -> KeyValue {
+        KeyValue::new("netsword.rule_id", id)
+    }
+
+    pub fn rule_type(rule_type: &str) -> KeyValue {
+        KeyValue::new("netsword.rule_type", rule_type)
+    }
+
+    pub fn severity(severity: &str) -> KeyValue {
+        KeyValue::new("netsword.severity", severity)
+    }
+
+    pub fn mitre_technique(technique: &str) -> KeyValue {
+        KeyValue::new("attack.technique", technique)
+    }
+
+    pub fn action_taken(action: &str) -> KeyValue {
+        KeyValue::new("netsword.action_taken", action)
+    }
+
+    pub fn action_status(status: &str) -> KeyValue {
+        KeyValue::new("netsword.action_status", status)
+    }
+}
+
+/// Common span attributes for response operations
+pub mod response_attributes {
+    use opentelemetry::KeyValue;
+
+    pub fn action_type(action: &str) -> KeyValue {
+        KeyValue::new("netsword.response.action_type", action)
+    }
+
+    pub fn target(target: &str) -> KeyValue {
+        KeyValue::new("netsword.response.target", target)
+    }
+
+    pub fn approval_required(required: bool) -> KeyValue {
+        KeyValue::new("netsword.response.approval_required", required)
+    }
+
+    pub fn approval_status(status: &str) -> KeyValue {
+        KeyValue::new("netsword.response.approval_status", status)
+    }
+
+    pub fn rollback_performed(performed: bool) -> KeyValue {
+        KeyValue::new("netsword.response.rollback", performed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_trace_provider() {
+        // Would need full telemetry setup
+    }
+}

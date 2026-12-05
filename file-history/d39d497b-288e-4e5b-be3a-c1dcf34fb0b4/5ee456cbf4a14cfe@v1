@@ -1,0 +1,503 @@
+//! RBAC (Role-Based Access Control) implementation
+
+use anyhow::{Context, Result};
+use dashmap::DashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tracing::{debug, info, warn};
+
+use crate::types::{Permission, RbacConfig, Role};
+
+/// RBAC manager for authorization decisions
+pub struct RbacManager {
+    config: RbacConfig,
+    roles: Arc<DashMap<String, Role>>,
+    user_roles: Arc<DashMap<String, HashSet<String>>>,
+    resource_permissions: Arc<DashMap<String, Vec<Permission>>>,
+}
+
+impl RbacManager {
+    /// Create a new RBAC manager
+    pub fn new(config: &RbacConfig) -> Result<Self> {
+        info!("Initializing RBAC manager");
+
+        let roles = Arc::new(DashMap::new());
+        let user_roles = Arc::new(DashMap::new());
+        let resource_permissions = Arc::new(DashMap::new());
+
+        // Load roles from config
+        for (name, role) in &config.roles {
+            roles.insert(name.clone(), role.clone());
+        }
+
+        // Load resource permissions
+        for (resource, permissions) in &config.resource_permissions {
+            resource_permissions.insert(resource.clone(), permissions.clone());
+        }
+
+        let manager = Self {
+            config: config.clone(),
+            roles,
+            user_roles,
+            resource_permissions,
+        };
+
+        info!("RBAC manager initialized with {} roles", manager.roles.len());
+        Ok(manager)
+    }
+
+    /// Check if a user has a specific permission
+    pub fn check_permission(&self, user_id: &str, permission: Permission) -> bool {
+        if !self.config.enabled {
+            return true; // RBAC disabled, allow all
+        }
+
+        // Get user's roles
+        let user_roles = self.user_roles.get(user_id);
+        let roles = user_roles.map(|r| r.clone()).unwrap_or_else(|| {
+            // Default role if user has no explicit roles
+            let mut set = HashSet::new();
+            set.insert(self.config.default_role.clone());
+            set
+        });
+
+        // Check each role for the permission
+        for role_name in &roles {
+            if self.role_has_permission(role_name, permission) {
+                debug!("User {} granted permission {:?} via role {}", user_id, permission, role_name);
+                return true;
+            }
+        }
+
+        debug!("User {} denied permission {:?}", user_id, permission);
+        false
+    }
+
+    /// Check if a role has a permission (including inherited)
+    fn role_has_permission(&self, role_name: &str, permission: Permission) -> bool {
+        let mut visited = HashSet::new();
+        self.role_has_permission_recursive(role_name, permission, &mut visited)
+    }
+
+    /// Recursive permission check with cycle detection
+    fn role_has_permission_recursive(
+        &self,
+        role_name: &str,
+        permission: Permission,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        if !visited.insert(role_name.to_string()) {
+            warn!("Cycle detected in role inheritance: {}", role_name);
+            return false;
+        }
+
+        let Some(role) = self.roles.get(role_name) else {
+            return false;
+        };
+
+        // Check direct permissions
+        if role.permissions.contains(&permission) || role.permissions.contains(&Permission::All) {
+            return true;
+        }
+
+        // Check inherited roles
+        for inherited_role in &role.inherits {
+            if self.role_has_permission_recursive(inherited_role, permission, visited) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Check if user has permission for a specific resource
+    pub fn check_resource_permission(&self, user_id: &str, resource: &str, permission: Permission) -> bool {
+        if !self.config.enabled {
+            return true;
+        }
+
+        // First check if the permission is valid for this resource
+        if let Some(allowed_permissions) = self.resource_permissions.get(resource) {
+            if !allowed_permissions.contains(&permission) && !allowed_permissions.contains(&Permission::All) {
+                debug!("Permission {:?} not allowed for resource {}", permission, resource);
+                return false;
+            }
+        }
+
+        // Then check user's permission
+        self.check_permission(user_id, permission)
+    }
+
+    /// Assign a role to a user
+    pub fn assign_role(&self, user_id: &str, role_name: &str) -> Result<()> {
+        if !self.roles.contains_key(role_name) {
+            anyhow::bail!("Role '{}' does not exist", role_name);
+        }
+
+        self.user_roles
+            .entry(user_id.to_string())
+            .or_default()
+            .insert(role_name.to_string());
+
+        info!("Assigned role '{}' to user '{}'", role_name, user_id);
+        Ok(())
+    }
+
+    /// Remove a role from a user
+    pub fn remove_role(&self, user_id: &str, role_name: &str) -> Result<()> {
+        if let Some(mut roles) = self.user_roles.get_mut(user_id) {
+            roles.remove(role_name);
+            info!("Removed role '{}' from user '{}'", role_name, user_id);
+        }
+        Ok(())
+    }
+
+    /// Get all roles for a user
+    pub fn get_user_roles(&self, user_id: &str) -> Vec<String> {
+        self.user_roles
+            .get(user_id)
+            .map(|r| r.iter().cloned().collect())
+            .unwrap_or_else(|| vec![self.config.default_role.clone()])
+    }
+
+    /// Create a new role
+    pub fn create_role(&self, role: Role) -> Result<()> {
+        if self.roles.contains_key(&role.name) {
+            anyhow::bail!("Role '{}' already exists", role.name);
+        }
+
+        // Validate inherited roles exist
+        for inherited in &role.inherits {
+            if !self.roles.contains_key(inherited) {
+                anyhow::bail!("Inherited role '{}' does not exist", inherited);
+            }
+        }
+
+        // Validate permissions
+        for perm in &role.permissions {
+            if !self.is_valid_permission(*perm) {
+                anyhow::bail!("Invalid permission: {:?}", perm);
+            }
+        }
+
+        self.roles.insert(role.name.clone(), role.clone());
+        info!("Created role '{}'", role.name);
+        Ok(())
+    }
+
+    /// Update an existing role
+    pub fn update_role(&self, role: Role) -> Result<()> {
+        if !self.roles.contains_key(&role.name) {
+            anyhow::bail!("Role '{}' does not exist", role.name);
+        }
+
+        // Validate inherited roles exist
+        for inherited in &role.inherits {
+            if !self.roles.contains_key(inherited) {
+                anyhow::bail!("Inherited role '{}' does not exist", inherited);
+            }
+        }
+
+        self.roles.insert(role.name.clone(), role.clone());
+        info!("Updated role '{}'", role.name);
+        Ok(())
+    }
+
+    /// Delete a role
+    pub fn delete_role(&self, role_name: &str) -> Result<()> {
+        if role_name == "admin" {
+            anyhow::bail!("Cannot delete built-in admin role");
+        }
+
+        // Check if any users have this role
+        for entry in self.user_roles.iter() {
+            if entry.value().contains(role_name) {
+                anyhow::bail!("Cannot delete role '{}': assigned to user '{}'", role_name, entry.key());
+            }
+        }
+
+        self.roles.remove(role_name);
+        info!("Deleted role '{}'", role_name);
+        Ok(())
+    }
+
+    /// Get all roles
+    pub fn list_roles(&self) -> Vec<Role> {
+        self.roles.iter().map(|r| r.value().clone()).collect()
+    }
+
+    /// Get a specific role
+    pub fn get_role(&self, role_name: &str) -> Option<Role> {
+        self.roles.get(role_name).map(|r| r.value().clone())
+    }
+
+    /// Get resource permissions
+    pub fn get_resource_permissions(&self, resource: &str) -> Option<Vec<Permission>> {
+        self.resource_permissions.get(resource).map(|p| p.value().clone())
+    }
+
+    /// Set resource permissions
+    pub fn set_resource_permissions(&self, resource: &str, permissions: Vec<Permission>) {
+        self.resource_permissions.insert(resource.to_string(), permissions);
+    }
+
+    /// Validate a permission is known
+    fn is_valid_permission(&self, permission: Permission) -> bool {
+        // All enum variants are valid
+        true
+    }
+
+    /// Check if user can manage another user's roles
+    pub fn can_manage_user(&self, manager_id: &str, target_id: &str) -> bool {
+        if manager_id == target_id {
+            return false; // Can't manage self
+        }
+        self.check_permission(manager_id, Permission::ManageUsers)
+    }
+
+    /// Check if user can manage roles
+    pub fn can_manage_roles(&self, user_id: &str) -> bool {
+        self.check_permission(user_id, Permission::ManageRoles)
+    }
+
+    /// Initialize default roles for a new user
+    pub fn initialize_user(&self, user_id: &str) -> Result<()> {
+        self.assign_role(user_id, &self.config.default_role)
+    }
+}
+
+/// Policy engine for complex authorization decisions
+pub struct PolicyEngine {
+    rbac: Arc<RbacManager>,
+    policies: Arc<DashMap<String, Policy>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Policy {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub effect: PolicyEffect,
+    pub conditions: Vec<PolicyCondition>,
+    pub resources: Vec<String>,
+    pub actions: Vec<String>,
+    pub roles: Vec<String>,
+    pub priority: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PolicyEffect {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PolicyCondition {
+    pub attribute: String,
+    pub operator: ConditionOperator,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ConditionOperator {
+    Equals,
+    NotEquals,
+    Contains,
+    NotContains,
+    StartsWith,
+    EndsWith,
+    GreaterThan,
+    LessThan,
+    In,
+    NotIn,
+}
+
+impl PolicyEngine {
+    /// Create a new policy engine
+    pub fn new(rbac: Arc<RbacManager>) -> Self {
+        Self {
+            rbac,
+            policies: Arc::new(DashMap::new()),
+        }
+    }
+
+    /// Add a policy
+    pub fn add_policy(&self, policy: Policy) -> Result<()> {
+        if self.policies.contains_key(&policy.id) {
+            anyhow::bail!("Policy '{}' already exists", policy.id);
+        }
+        self.policies.insert(policy.id.clone(), policy);
+        Ok(())
+    }
+
+    /// Remove a policy
+    pub fn remove_policy(&self, policy_id: &str) -> Result<()> {
+        self.policies.remove(policy_id);
+        Ok(())
+    }
+
+    /// Evaluate authorization request
+    pub fn evaluate(&self, request: &AuthorizationRequest) -> AuthorizationDecision {
+        let mut explicit_deny = false;
+        let mut explicit_allow = false;
+
+        // First check RBAC
+        if !self.rbac.check_resource_permission(&request.user_id, &request.resource, request.permission) {
+            return AuthorizationDecision::Deny("RBAC check failed".to_string());
+        }
+
+        // Then evaluate policies
+        for policy in self.policies.iter() {
+            if self.policy_matches(policy.value(), request) {
+                match policy.effect {
+                    PolicyEffect::Deny => {
+                        explicit_deny = true;
+                    }
+                    PolicyEffect::Allow => {
+                        explicit_allow = true;
+                    }
+                }
+            }
+        }
+
+        if explicit_deny {
+            AuthorizationDecision::Deny("Explicit deny policy matched".to_string())
+        } else if explicit_allow {
+            AuthorizationDecision::Allow
+        } else {
+            AuthorizationDecision::Allow // Default allow after RBAC
+        }
+    }
+
+    /// Check if policy matches request
+    fn policy_matches(&self, policy: &Policy, request: &AuthorizationRequest) -> bool {
+        // Check resource
+        if !policy.resources.is_empty() && !policy.resources.contains(&request.resource) {
+            return false;
+        }
+
+        // Check action
+        if !policy.actions.is_empty() && !policy.actions.contains(&request.action) {
+            return false;
+        }
+
+        // Check role
+        if !policy.roles.is_empty() {
+            let user_roles = self.rbac.get_user_roles(&request.user_id);
+            if !policy.roles.iter().any(|r| user_roles.contains(r)) {
+                return false;
+            }
+        }
+
+        // Check conditions
+        for condition in &policy.conditions {
+            if !self.evaluate_condition(condition, request) {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    /// Evaluate a condition
+    fn evaluate_condition(&self, condition: &PolicyCondition, request: &AuthorizationRequest) -> bool {
+        let request_value = self.get_request_attribute(request, &condition.attribute);
+
+        match condition.operator {
+            ConditionOperator::Equals => request_value == condition.value,
+            ConditionOperator::NotEquals => request_value != condition.value,
+            ConditionOperator::Contains => {
+                if let (Some(req_str), Some(cond_str)) = (request_value.as_str(), condition.value.as_str()) {
+                    req_str.contains(cond_str)
+                } else {
+                    false
+                }
+            }
+            ConditionOperator::NotContains => {
+                if let (Some(req_str), Some(cond_str)) = (request_value.as_str(), condition.value.as_str()) {
+                    !req_str.contains(cond_str)
+                } else {
+                    true
+                }
+            }
+            ConditionOperator::StartsWith => {
+                if let (Some(req_str), Some(cond_str)) = (request_value.as_str(), condition.value.as_str()) {
+                    req_str.starts_with(cond_str)
+                } else {
+                    false
+                }
+            }
+            ConditionOperator::EndsWith => {
+                if let (Some(req_str), Some(cond_str)) = (request_value.as_str(), condition.value.as_str()) {
+                    req_str.ends_with(cond_str)
+                } else {
+                    false
+                }
+            }
+            ConditionOperator::In => {
+                if let Some(arr) = condition.value.as_array() {
+                    arr.contains(&request_value)
+                } else {
+                    false
+                }
+            }
+            ConditionOperator::NotIn => {
+                if let Some(arr) = condition.value.as_array() {
+                    !arr.contains(&request_value)
+                } else {
+                    true
+                }
+            }
+            ConditionOperator::GreaterThan => {
+                if let (Some(req_num), Some(cond_num)) = (request_value.as_f64(), condition.value.as_f64()) {
+                    req_num > cond_num
+                } else {
+                    false
+                }
+            }
+            ConditionOperator::LessThan => {
+                if let (Some(req_num), Some(cond_num)) = (request_value.as_f64(), condition.value.as_f64()) {
+                    req_num < cond_num
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// Get attribute value from request
+    fn get_request_attribute(&self, request: &AuthorizationRequest, attribute: &str) -> serde_json::Value {
+        match attribute {
+            "user_id" => serde_json::Value::String(request.user_id.clone()),
+            "resource" => serde_json::Value::String(request.resource.clone()),
+            "action" => serde_json::Value::String(request.action.clone()),
+            "permission" => serde_json::Value::String(format!("{:?}", request.permission)),
+            _ => {
+                request.context.get(attribute).cloned().unwrap_or(serde_json::Value::Null)
+            }
+        }
+    }
+}
+
+/// Authorization request
+#[derive(Debug, Clone)]
+pub struct AuthorizationRequest {
+    pub user_id: String,
+    pub resource: String,
+    pub action: String,
+    pub permission: Permission,
+    pub context: HashMap<String, serde_json::Value>,
+}
+
+/// Authorization decision
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthorizationDecision {
+    Allow,
+    Deny(String),
+}
+
+impl AuthorizationDecision {
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, AuthorizationDecision::Allow)
+    }
+}

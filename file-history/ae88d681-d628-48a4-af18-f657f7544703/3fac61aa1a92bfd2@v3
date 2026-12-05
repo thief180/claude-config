@@ -1,0 +1,482 @@
+"""
+Laborum job scraper using Apify actor for search results and Scrapling for job details.
+"""
+import asyncio
+import os
+import re
+from typing import Any, Optional
+from urllib.parse import urljoin
+from concurrent.futures import ThreadPoolExecutor
+
+from core.models import Job, SiteConfig, SearchCriteria, ScrapingResult, JobSource
+from core.scrapers.base import BaseJobScraper
+
+
+class LaborumScraper(BaseJobScraper):
+    """Scraper for Laborum (Chile) using Apify actor for search and Scrapling for details."""
+
+    def __init__(self, config: SiteConfig, browser_context=None):
+        super().__init__(config, browser_context)
+        self.selectors = config.search.get('selectors', {})
+        self.detail_selectors = config.job_detail.get('selectors', {})
+        self.scrapling_config = config.anti_bot.get('scrapling_config', {})
+        self._fetcher = None
+        self._executor = ThreadPoolExecutor(max_workers=1)
+        self._apify_client = None
+        self._actor_id = "corvuslab/laborum-scraper"
+
+    def _get_source(self) -> JobSource:
+        return JobSource.LABORUM
+
+    async def initialize(self) -> bool:
+        """Initialize Scrapling fetcher and Apify client."""
+        try:
+            from scrapling.fetchers import StealthyFetcher
+            self._fetcher = StealthyFetcher
+        except ImportError:
+            print("  Scrapling not installed. Install with: pip install 'scrapling[all]'")
+            return False
+        except Exception as e:
+            print(f"  Failed to initialize Scrapling: {e}")
+            return False
+
+        # Initialize Apify client
+        try:
+            from apify_client import ApifyClient
+            api_token = os.getenv("APIFY_API_TOKEN")
+            if not api_token:
+                print("  APIFY_API_TOKEN not set. Apify actor will not be available.")
+            else:
+                self._apify_client = ApifyClient(api_token)
+                print("  Apify client initialized")
+        except ImportError:
+            print("  apify-client not installed. Install with: pip install apify-client")
+        except Exception as e:
+            print(f"  Failed to initialize Apify client: {e}")
+
+        return True
+
+    async def cleanup(self):
+        """Clean up Scrapling fetcher."""
+        self._fetcher = None
+        if self._executor:
+            self._executor.shutdown(wait=False)
+            self._executor = None
+
+    def _build_apify_input(self, criteria: SearchCriteria) -> dict:
+        """Build input for Apify actor from search criteria."""
+        input_data = {
+            "maxResults": criteria.max_pages_per_source * 20,  # Approximate
+            "includeDetails": False,
+            "maxResultsPerSearch": criteria.max_pages_per_source * 20,
+        }
+
+        # Add keywords as search queries
+        if criteria.keywords:
+            input_data["searchQueries"] = criteria.keywords[:5]  # Limit to 5 keywords
+
+        # Add locations - map to regions/cities
+        if criteria.locations:
+            # Map common locations to Laborum regions
+            region_map = {
+                "santiago": "region-metropolitana",
+                "region-metropolitana": "region-metropolitana",
+                "valparaiso": "region-v",
+                "viña del mar": "region-v",
+                "concepcion": "region-viii",
+                "la serena": "region-iv",
+                "antofagasta": "region-ii",
+            }
+            city_map = {
+                "santiago": ["santiago", "providencia", "las condes", "ñuñoa", "san joaquín"],
+                "valparaiso": ["valparaiso", "viña del mar"],
+                "concepcion": ["concepcion"],
+            }
+
+            regions = []
+            cities = []
+            for loc in criteria.locations:
+                loc_lower = loc.lower()
+                if loc_lower in region_map:
+                    regions.append(region_map[loc_lower])
+                if loc_lower in city_map:
+                    cities.extend(city_map[loc_lower])
+
+            if regions:
+                input_data["regions"] = list(set(regions))[:3]  # Limit to 3 regions
+            if cities:
+                input_data["cities"] = list(set(cities))[:10]  # Limit to 10 cities
+
+        return input_data
+
+    async def _search_with_apify(self, criteria: SearchCriteria) -> list[Job]:
+        """Search for jobs using Apify actor."""
+        if not self._apify_client:
+            return []
+
+        try:
+            input_data = self._build_apify_input(criteria)
+            print(f"  Calling Apify actor with input: {input_data}")
+
+            # Run the actor
+            run = self._apify_client.actor(self._actor_id).call(run_input=input_data)
+
+            # Wait for completion and get dataset
+            dataset_id = run.get("defaultDatasetId")
+            if not dataset_id:
+                print("  No dataset returned from Apify actor")
+                return []
+
+            # Fetch results
+            items = self._apify_client.dataset(dataset_id).list_items().items
+            print(f"  Apify returned {len(items)} jobs")
+
+            # Convert to Job objects
+            jobs = []
+            for item in items:
+                try:
+                    job_url = item.get("url", "")
+                    job_id = item.get("id", "")
+                    if not job_id and job_url:
+                        # Extract ID from URL
+                        match = re.search(r'-(\d+)\.html$', job_url)
+                        if match:
+                            job_id = match.group(1)
+                        else:
+                            job_id = job_url.split('/')[-1].split('.')[0]
+
+                    title = item.get("title", "")
+                    company = item.get("company", "")
+                    location = item.get("location", "")
+                    area = item.get("area", "")
+                    subarea = item.get("subarea", "")
+                    work_modality = item.get("workModality", "")
+                    job_type = item.get("jobType", "")
+                    seniority = item.get("seniority", "")
+                    contract_type = item.get("contractType", "")
+                    posted_at = item.get("postedAt", "")
+                    description = item.get("description", "")
+                    salary = item.get("salary")
+                    salary_min = item.get("salaryMin")
+                    salary_max = item.get("salaryMax")
+
+                    # Build raw data with all available fields
+                    raw_data = {
+                        'source_url': job_url,
+                        'company_id': item.get("companyId"),
+                        'company_verified': item.get("companyVerified"),
+                        'company_rating': item.get("companyRating"),
+                        'city': item.get("city"),
+                        'region': item.get("region"),
+                        'country': item.get("country"),
+                        'area': area,
+                        'subarea': subarea,
+                        'work_modality': work_modality,
+                        'job_type': job_type,
+                        'seniority': seniority,
+                        'contract_type': contract_type,
+                        'vacancies': item.get("vacancies"),
+                        'posted_at': posted_at,
+                        'updated_at': item.get("updatedAt"),
+                        'expires_at': item.get("expiresAt"),
+                        'is_featured': item.get("isFeatured"),
+                        'is_disability_friendly': item.get("isDisabilityFriendly"),
+                        'quick_apply': item.get("quickApply"),
+                        'has_screening_questions': item.get("hasScreeningQuestions"),
+                        'salary': salary,
+                        'salary_min': salary_min,
+                        'salary_max': salary_max,
+                        'salary_currency': item.get("salaryCurrency"),
+                        'salary_period': item.get("salaryPeriod"),
+                        'salary_type': item.get("salaryType"),
+                        'min_experience_years': item.get("minExperienceYears"),
+                        'education': item.get("education"),
+                        'min_age': item.get("minAge"),
+                        'max_age': item.get("maxAge"),
+                        'languages': item.get("languages"),
+                        'skills': item.get("skills"),
+                        'screening_questions': item.get("screeningQuestions"),
+                        'normalized_title': item.get("normalizedTitle"),
+                        'company_industry': item.get("companyIndustry"),
+                        'company_size': item.get("companySize"),
+                        'company_description': item.get("companyDescription"),
+                        'external_apply_url': item.get("externalApplyUrl"),
+                        'content_hash': item.get("contentHash"),
+                    }
+
+                    job = self._create_job(
+                        job_id=job_id,
+                        title=title,
+                        company=company,
+                        url=job_url,
+                        location=location,
+                        description=description,
+                        work_mode=work_modality,
+                        contract_type=contract_type,
+                        raw_data=raw_data
+                    )
+                    jobs.append(job)
+
+                except Exception as e:
+                    print(f"    Error converting Apify item to Job: {e}")
+                    continue
+
+            return jobs
+
+        except Exception as e:
+            print(f"  Apify actor error: {e}")
+            return []
+
+    async def search(self, criteria: SearchCriteria) -> ScrapingResult:
+        """Search for jobs on Laborum using Apify actor."""
+        jobs = []
+        errors = []
+        pages_scraped = 0
+        total_found = 0
+
+        # Try Apify first
+        apify_jobs = await self._search_with_apify(criteria)
+        if apify_jobs:
+            jobs.extend(apify_jobs)
+            total_found += len(apify_jobs)
+            pages_scraped = 1
+            print(f"  Found {len(apify_jobs)} jobs via Apify")
+        else:
+            # Fallback to Scrapling (will likely return 0 jobs due to API issues)
+            print("  Apify unavailable, falling back to Scrapling...")
+            scrapling_jobs = await self._search_with_scrapling(criteria)
+            jobs.extend(scrapling_jobs)
+            total_found += len(scrapling_jobs)
+            pages_scraped = 1
+
+        return ScrapingResult(
+            jobs=jobs,
+            total_found=total_found,
+            pages_scraped=pages_scraped,
+            errors=errors
+        )
+
+    async def _search_with_scrapling(self, criteria: SearchCriteria) -> list[Job]:
+        """Fallback search using Scrapling (limited - only gets job URLs from search page)."""
+        jobs = []
+
+        if not self._fetcher:
+            return jobs
+
+        keyword = criteria.keywords[0] if criteria.keywords else "desarrollador"
+        location = criteria.locations[0] if criteria.locations else ""
+
+        # Build search URL
+        search_url = self.config.search['url_template'].format(keyword=keyword)
+        if location:
+            search_url += f"&location={location}"
+
+        max_pages = min(criteria.max_pages_per_source, self.config.search['pagination']['max_pages'])
+
+        for page_num in range(1, max_pages + 1):
+            try:
+                await self._rate_limit(self.config.rate_limits.get('min_search_interval_sec', 30))
+
+                page_url = f"{search_url}&page={page_num}" if page_num > 1 else search_url
+                print(f"  Scraping page {page_num} with Scrapling: {page_url}")
+
+                loop = asyncio.get_event_loop()
+                page = await loop.run_in_executor(
+                    self._executor,
+                    lambda: self._fetcher.fetch(
+                        page_url,
+                        headless=self.scrapling_config.get('headless', True),
+                        disable_resources=self.scrapling_config.get('disable_resources', False),
+                        block_ads=self.scrapling_config.get('block_ads', True),
+                        solve_cloudflare=self.scrapling_config.get('solve_cloudflare', True),
+                        timeout=self.scrapling_config.get('timeout', 60000),
+                        network_idle=True,
+                        wait=10,
+                    )
+                )
+
+                # Extract job links from HTML (limited - React app doesn't render jobs in HTML)
+                page_jobs = await self._extract_job_links_from_html(page, page_url)
+                if not page_jobs:
+                    print(f"  No jobs found on page {page_num}, stopping.")
+                    break
+
+                jobs.extend(page_jobs)
+                print(f"  Found {len(page_jobs)} job links on page {page_num}")
+
+            except Exception as e:
+                error_msg = f"Error on page {page_num}: {str(e)}"
+                print(f"  {error_msg}")
+                continue
+
+        return jobs
+
+    async def _extract_job_links_from_html(self, page, page_url: str) -> list[Job]:
+        """Extract job links from HTML (fallback)."""
+        jobs = []
+
+        # Try to find any links to job details
+        job_links = page.css('a[href*="/empleos/"]')
+        for link in job_links.getall()[:20]:
+            href = link.css('::attr(href)').get()
+            if href and '/empleos/' in href:
+                job_id = href.split('/')[-1].split('?')[0].split('.')[0]
+                jobs.append(self._create_job(
+                    job_id=job_id,
+                    title="",
+                    company="",
+                    url=urljoin(self.config.base_url, href),
+                    raw_data={'source_url': page_url}
+                ))
+
+        return jobs
+
+    async def get_job_detail(self, job_url: str) -> Job:
+        """Get detailed job information from job URL using Scrapling."""
+        await self._rate_limit(self.config.rate_limits.get('min_detail_interval_sec', 10))
+
+        if not self._fetcher:
+            return self._create_job(
+                job_id=job_url.split('/')[-1],
+                title="",
+                company="",
+                url=job_url,
+                raw_data={'error': 'Scrapling not initialized'}
+            )
+
+        try:
+            loop = asyncio.get_event_loop()
+            page = await loop.run_in_executor(
+                self._executor,
+                lambda: self._fetcher.fetch(
+                    job_url,
+                    headless=self.scrapling_config.get('headless', True),
+                    disable_resources=self.scrapling_config.get('disable_resources', False),
+                    block_ads=self.scrapling_config.get('block_ads', True),
+                    solve_cloudflare=self.scrapling_config.get('solve_cloudflare', True),
+                    timeout=self.scrapling_config.get('timeout', 60000),
+                    network_idle=True,
+                    wait=5,
+                )
+            )
+
+            # Extract job ID from URL
+            job_id = job_url.split('/')[-1].split('?')[0].split('.')[0]
+            # Try to extract numeric ID from pattern like "title-company-123456789.html"
+            match = re.search(r'-(\d+)\.html$', job_url)
+            if match:
+                job_id = match.group(1)
+
+            # Get title
+            title = ""
+            title_selectors = ['h1', '[data-testid*="title"]', 'h1[class*="title"]']
+            for sel in title_selectors:
+                el = page.css(sel).first
+                if el:
+                    title = (el.css('::text').get() or '').strip()
+                    if title:
+                        break
+
+            # Get company
+            company = ""
+            company_selectors = ['[data-testid*="company"]', '[class*="company-name"]', '[class*="company"]', '[class*="empresa"]']
+            for sel in company_selectors:
+                el = page.css(sel).first
+                if el:
+                    company = (el.css('::text').get() or '').strip()
+                    if company:
+                        break
+
+            # Get location
+            location = ""
+            location_selectors = ['[data-testid*="location"]', '[class*="location"]', '[class*="ubicacion"]', '[class*="city"]']
+            for sel in location_selectors:
+                el = page.css(sel).first
+                if el:
+                    location = (el.css('::text').get() or '').strip()
+                    if location:
+                        break
+
+            # Get description
+            description = ""
+            desc_selectors = ['[data-testid*="description"]', '[class*="description"]', '[class*="detalle"]']
+            for sel in desc_selectors:
+                el = page.css(sel).first
+                if el:
+                    description = (el.css('::text').get() or '').strip()
+                    if description:
+                        break
+
+            # Get requirements
+            requirements = []
+            req_selectors = ['[data-testid*="requirements"] li', '[class*="requirements"] li', '[class*="requisitos"] li']
+            for sel in req_selectors:
+                elements = page.css(sel)
+                for req_el in elements:
+                    req_text = (req_el.css('::text').get() or '').strip()
+                    if req_text:
+                        requirements.append(req_text)
+
+            # Get salary
+            salary = ""
+            salary_selectors = ['[data-testid*="salary"]', '[class*="salary"]', '[class*="sueldo"]', '[class*="renta"]']
+            for sel in salary_selectors:
+                el = page.css(sel).first
+                if el:
+                    salary = (el.css('::text').get() or '').strip()
+                    if salary:
+                        break
+
+            # Get apply URL
+            apply_url = ""
+            apply_selectors = ['[data-testid*="apply"]@href', 'a:has-text("Postular")@href', 'button:has-text("Postular")@onclick', 'a[href*="postular"]@href']
+            for sel in apply_selectors:
+                if '@' in sel:
+                    css_sel, attr = sel.split('@')
+                    el = page.css(css_sel).first
+                    if el:
+                        apply_url = el.css(f'::{attr}').get() or ''
+                        if apply_url:
+                            break
+                else:
+                    el = page.css(sel).first
+                    if el:
+                        apply_url = el.css('::attr(href)').get() or ''
+                        if apply_url:
+                            break
+
+            # Get work modality
+            work_mode = ""
+            modality_selectors = ['[data-testid*="modality"]', '[class*="modality"]', '[class*="modalidad"]', '[class*="work-mode"]']
+            for sel in modality_selectors:
+                el = page.css(sel).first
+                if el:
+                    work_mode = (el.css('::text').get() or '').strip()
+                    if work_mode:
+                        break
+
+            return self._create_job(
+                job_id=job_id,
+                title=title,
+                company=company,
+                url=job_url,
+                location=location,
+                description=description,
+                requirements=requirements,
+                work_mode=work_mode,
+                raw_data={
+                    'apply_url': apply_url,
+                    'salary': salary,
+                    'detail_html': page.html_content
+                }
+            )
+
+        except Exception as e:
+            print(f"  Error fetching job detail: {e}")
+            return self._create_job(
+                job_id=job_url.split('/')[-1],
+                title="",
+                company="",
+                url=job_url,
+                raw_data={'error': str(e)}
+            )

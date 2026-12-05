@@ -1,0 +1,289 @@
+//! DNS parser
+
+use anyhow::Result;
+use dns_parser::{Packet, RData, PacketFlags, OpCode, RCode, ResourceRecord};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Parsed DNS packet with analysis
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsPacket {
+    pub transaction_id: u16,
+    pub flags: DnsFlags,
+    pub questions: Vec<DnsQuestion>,
+    pub answers: Vec<DnsRecord>,
+    pub authorities: Vec<DnsRecord>,
+    pub additionals: Vec<DnsRecord>,
+    pub is_response: bool,
+    pub opcode: DnsOpcode,
+    pub rcode: DnsRcode,
+    pub entropy: Option<f64>,
+    pub suspected_tunneling: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DnsOpcode {
+    Query = 0,
+    InverseQuery = 1,
+    Status = 2,
+    Notify = 4,
+    Update = 5,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DnsRcode {
+    NoError = 0,
+    FormatError = 1,
+    ServerFailure = 2,
+    NameError = 3,
+    NotImplemented = 4,
+    Refused = 5,
+    YXDomain = 6,
+    YXRRSet = 7,
+    NXRRSet = 8,
+    NotAuth = 9,
+    NotZone = 10,
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DnsFlags: u16 {
+        const QR = 0x8000; // Query/Response
+        const AA = 0x0400; // Authoritative Answer
+        const TC = 0x0200; // Truncated
+        const RD = 0x0100; // Recursion Desired
+        const RA = 0x0080; // Recursion Available
+        const AD = 0x0020; // Authentic Data
+        const CD = 0x0010; // Checking Disabled
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsQuestion {
+    pub name: String,
+    pub qtype: u16,
+    pub qclass: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DnsRecord {
+    pub name: String,
+    pub rtype: u16,
+    pub rclass: u16,
+    pub ttl: u32,
+    pub data: DnsRecordData,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DnsRecordData {
+    A(std::net::Ipv4Addr),
+    AAAA(std::net::Ipv6Addr),
+    CNAME(String),
+    MX { preference: u16, exchange: String },
+    NS(String),
+    PTR(String),
+    SOA { mname: String, rname: String, serial: u32, refresh: u32, retry: u32, expire: u32, minimum: u32 },
+    TXT(Vec<String>),
+    SRV { priority: u16, weight: u16, port: u16, target: String },
+    CAA { flags: u8, tag: String, value: String },
+    UNKNOWN(Vec<u8>),
+}
+
+/// Parse DNS packet
+pub fn parse(data: &[u8]) -> Result<DnsPacket> {
+    let packet = Packet::parse(data)
+        .map_err(|e| anyhow::anyhow!("DNS parse error: {}", e))?;
+
+    let mut questions = Vec::new();
+    for q in packet.questions {
+        questions.push(DnsQuestion {
+            name: q.name.to_string(),
+            qtype: q.qtype as u16,
+            qclass: q.qclass as u16,
+        });
+    }
+
+    let mut parse_records = |records: &[ResourceRecord]| -> Vec<DnsRecord> {
+        records.iter().map(|r| DnsRecord {
+            name: r.name.to_string(),
+            rtype: r.rtype as u16,
+            rclass: r.rclass as u16,
+            ttl: r.ttl,
+            data: parse_rdata(&r.rdata),
+        }).collect()
+    };
+
+    let answers = parse_records(&packet.answers);
+    let authorities = parse_records(&packet.authorities);
+    let additionals = parse_records(&packet.additionals);
+
+    // Calculate entropy for tunneling detection
+    let entropy = calculate_entropy(&questions);
+    let suspected_tunneling = entropy > 3.5; // Configurable threshold
+
+    Ok(DnsPacket {
+        transaction_id: packet.id,
+        flags: DnsFlags::from_bits_retain(packet.flags.bits()),
+        questions,
+        answers,
+        authorities,
+        additionals,
+        is_response: packet.flags.contains(PacketFlags::RESPONSE),
+        opcode: match packet.opcode {
+            OpCode::Query => DnsOpcode::Query,
+            OpCode::InverseQuery => DnsOpcode::InverseQuery,
+            OpCode::Status => DnsOpcode::Status,
+            OpCode::Notify => DnsOpcode::Notify,
+            OpCode::Update => DnsOpcode::Update,
+        },
+        rcode: match packet.rcode {
+            RCode::NoError => DnsRcode::NoError,
+            RCode::FormatError => DnsRcode::FormatError,
+            RCode::ServerFailure => DnsRcode::ServerFailure,
+            RCode::NameError => DnsRcode::NameError,
+            RCode::NotImplemented => DnsRcode::NotImplemented,
+            RCode::Refused => DnsRcode::Refused,
+            RCode::YXDomain => DnsRcode::YXDomain,
+            RCode::YXRRSet => DnsRcode::YXRRSet,
+            RCode::NXRRSet => DnsRcode::NXRRSet,
+            RCode::NotAuth => DnsRcode::NotAuth,
+            RCode::NotZone => DnsRcode::NotZone,
+        },
+        entropy,
+        suspected_tunneling,
+    })
+}
+
+fn parse_rdata(rdata: &RData) -> DnsRecordData {
+    match rdata {
+        RData::A(addr) => DnsRecordData::A(*addr),
+        RData::AAAA(addr) => DnsRecordData::AAAA(*addr),
+        RData::CNAME(name) => DnsRecordData::CNAME(name.to_string()),
+        RData::MX(mx) => DnsRecordData::MX { preference: mx.preference, exchange: mx.exchange.to_string() },
+        RData::NS(name) => DnsRecordData::NS(name.to_string()),
+        RData::PTR(name) => DnsRecordData::PTR(name.to_string()),
+        RData::SOA(soa) => DnsRecordData::SOA {
+            mname: soa.mname.to_string(),
+            rname: soa.rname.to_string(),
+            serial: soa.serial,
+            refresh: soa.refresh,
+            retry: soa.retry,
+            expire: soa.expire,
+            minimum: soa.minimum,
+        },
+        RData::TXT(txt) => DnsRecordData::TXT(txt.iter().map(|s| s.to_string()).collect()),
+        RData::SRV(srv) => DnsRecordData::SRV {
+            priority: srv.priority,
+            weight: srv.weight,
+            port: srv.port,
+            target: srv.target.to_string(),
+        },
+        RData::CAA(caa) => DnsRecordData::CAA {
+            flags: caa.flags,
+            tag: caa.tag.to_string(),
+            value: caa.value.to_string(),
+        },
+        _ => DnsRecordData::UNKNOWN(Vec::new()),
+    }
+}
+
+fn calculate_entropy(questions: &[DnsQuestion]) -> Option<f64> {
+    if questions.is_empty() {
+        return None;
+    }
+
+    let mut total_entropy = 0.0;
+    let mut count = 0;
+
+    for q in questions {
+        // Calculate entropy of domain name (subdomain part)
+        let parts: Vec<&str> = q.name.split('.').collect();
+        if parts.len() >= 2 {
+            let subdomain = parts[0];
+            if subdomain.len() > 10 {
+                let entropy = shannon_entropy(subdomain);
+                total_entropy += entropy;
+                count += 1;
+            }
+        }
+    }
+
+    if count > 0 {
+        Some(total_entropy / count as f64)
+    } else {
+        None
+    }
+}
+
+fn shannon_entropy(data: &str) -> f64 {
+    let mut freq = HashMap::new();
+    for c in data.chars() {
+        *freq.entry(c).or_insert(0) += 1;
+    }
+
+    let len = data.len() as f64;
+    freq.values().fold(0.0, |acc, &count| {
+        let p = count as f64 / len;
+        acc - p * p.log2()
+    })
+}
+
+/// Check if domain looks like DGA (Domain Generation Algorithm)
+pub fn is_suspicious_domain(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let subdomain = parts[0];
+
+    // High entropy
+    if shannon_entropy(subdomain) > 3.5 {
+        return true;
+    }
+
+    // Very long subdomain
+    if subdomain.len() > 50 {
+        return true;
+    }
+
+    // Repeated patterns
+    if subdomain.chars().collect::<std::collections::HashSet<_>>().len() < 5 && subdomain.len() > 15 {
+        return true;
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_dns_query() {
+        // Standard DNS query for example.com
+        let packet = vec![
+            0x12, 0x34, // Transaction ID
+            0x01, 0x00, // Flags: standard query
+            0x00, 0x01, // Questions: 1
+            0x00, 0x00, // Answer RRs: 0
+            0x00, 0x00, // Authority RRs: 0
+            0x00, 0x00, // Additional RRs: 0
+            0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', // example
+            0x03, b'c', b'o', b'm', // com
+            0x00, // root
+            0x00, 0x01, // Type A
+            0x00, 0x01, // Class IN
+        ];
+        let dns = parse(&packet).unwrap();
+        assert_eq!(dns.transaction_id, 0x1234);
+        assert!(!dns.is_response);
+        assert_eq!(dns.questions.len(), 1);
+        assert_eq!(dns.questions[0].name, "example.com");
+    }
+
+    #[test]
+    fn test_entropy_calculation() {
+        assert!(shannon_entropy("aaaaaaaaaa") < 1.0);
+        assert!(shannon_entropy("abcdefghij") > 3.0);
+    }
+}

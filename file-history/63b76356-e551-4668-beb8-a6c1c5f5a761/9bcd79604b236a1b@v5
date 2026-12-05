@@ -1,0 +1,225 @@
+import { WebSocketServer, WebSocket } from 'ws';
+import { verifyToken } from '../auth.js';
+import { getOrCreateSession, sendMessage, closeSession, getSessionInfo } from '../claude-pool.js';
+import { queries, db } from '../db.js';
+import { randomUUID } from 'crypto';
+import { parse } from 'cookie';
+
+interface WSMessage {
+  type: string;
+  payload: any;
+  requestId?: number;
+}
+
+interface AuthenticatedWebSocket extends WebSocket {
+  userId?: string;
+  currentSessionId?: string;
+}
+
+const pendingRequests = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timestamp: number }>();
+let requestIdCounter = 0;
+
+function getTokenFromCookie(req: any): string | null {
+  const cookieHeader = req.headers?.cookie;
+  if (!cookieHeader) return null;
+  const cookies = parse(cookieHeader);
+  return cookies.token || null;
+}
+
+export function setupWebSocket(server: any) {
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  console.log('[WS] WebSocket server iniciado en /ws');
+
+  wss.on('connection', (ws: AuthenticatedWebSocket, req) => {
+    console.log('[WS] Nueva conexión');
+
+    // Auto-auth desde cookie en upgrade
+    const token = getTokenFromCookie(req);
+    if (token) {
+      const user = verifyToken(token);
+      if (user) {
+        ws.userId = user.userId;
+        console.log(`[WS] Auto-autenticado via cookie: ${user.userId}`);
+      }
+    }
+
+    ws.on('message', async (data: Buffer) => {
+      try {
+        const msg: WSMessage = JSON.parse(data.toString());
+        await handleMessage(ws, msg);
+      } catch (e: any) {
+        console.error('[WS] Error parseando mensaje:', e);
+        sendError(ws, 'Mensaje inválido', undefined);
+      }
+    });
+
+    ws.on('close', () => {
+      console.log('[WS] Conexión cerrada', ws.userId ? `user=${ws.userId}` : 'sin auth');
+      for (const [id, req] of pendingRequests) {
+        if (req.timestamp < Date.now() - 300000) {
+          req.reject(new Error('Conexión cerrada'));
+          pendingRequests.delete(id);
+        }
+      }
+    });
+
+    ws.on('error', (err) => {
+      console.error('[WS] Error:', err);
+    });
+  });
+
+  setInterval(() => {
+    wss.clients.forEach((client) => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.ping();
+      }
+    });
+  }, 30000);
+}
+
+async function handleMessage(ws: AuthenticatedWebSocket, msg: WSMessage) {
+  const { type, payload, requestId } = msg;
+
+  switch (type) {
+    case 'auth':
+      await handleAuth(ws, payload, requestId);
+      break;
+
+    case 'chat':
+      if (!ws.userId) return sendError(ws, 'No autenticado', requestId);
+      await handleChat(ws, payload, requestId);
+      break;
+
+    case 'ping':
+      send(ws, { type: 'pong', payload: {}, requestId });
+      break;
+
+    default:
+      sendError(ws, `Tipo desconocido: ${type}`, requestId);
+  }
+}
+
+async function handleAuth(ws: AuthenticatedWebSocket, payload: any, requestId?: number) {
+  const token = payload?.token;
+  if (!token) return sendError(ws, 'Token requerido', requestId);
+
+  const user = verifyToken(token);
+  if (!user) return sendError(ws, 'Token inválido o expirado', requestId);
+
+  ws.userId = user.userId;
+  console.log(`[WS] Autenticado: ${user.userId}`);
+
+  send(ws, { type: 'auth_ok', payload: { userId: user.userId }, requestId });
+}
+
+async function handleChat(ws: AuthenticatedWebSocket, payload: any, requestId?: number) {
+  const { sessionId, content, action, title } = payload;
+  const userId = ws.userId!;
+
+  if (action === 'create_session') {
+    await handleCreateSession(ws, title, requestId);
+    return;
+  }
+
+  if (!sessionId) return sendError(ws, 'sessionId requerido', requestId);
+
+  const session = queries.getSession.get(sessionId, userId);
+  if (!session) return sendError(ws, 'Sesión no encontrada', requestId);
+
+  switch (action) {
+    case 'delete':
+      await handleDeleteSession(ws, sessionId, requestId);
+      break;
+    case 'select':
+      ws.currentSessionId = sessionId;
+      send(ws, { type: 'session_selected', payload: { sessionId }, requestId });
+      break;
+    default:
+      await handleSendMessage(ws, session, content, requestId);
+  }
+}
+
+async function handleCreateSession(ws: AuthenticatedWebSocket, title?: string, requestId?: number) {
+  const id = randomUUID();
+  const sessionTitle = title?.slice(0, 60) || 'Nueva conversación';
+  queries.createSession.run(id, ws.userId!, sessionTitle, null);
+  const session = queries.getSession.get(id, ws.userId!);
+  ws.currentSessionId = id;
+  send(ws, { type: 'session_created', payload: session, requestId });
+}
+
+async function handleDeleteSession(ws: AuthenticatedWebSocket, sessionId: string, requestId?: number) {
+  closeSession(sessionId);
+  queries.deleteSession.run(sessionId, ws.userId!);
+  if (ws.currentSessionId === sessionId) ws.currentSessionId = undefined;
+  send(ws, { type: 'session_deleted', payload: { sessionId }, requestId });
+}
+
+async function handleSendMessage(ws: AuthenticatedWebSocket, session: any, content: string, requestId?: number) {
+  const sessionId = session.id;
+  const userId = ws.userId!;
+
+  try {
+    const userMsgId = randomUUID();
+    queries.addMessage.run(userMsgId, sessionId, 'user', content, null);
+
+    send(ws, {
+      type: 'message',
+      payload: { id: userMsgId, role: 'user', content, sessionId },
+      requestId
+    });
+
+    const claudeSession = getOrCreateSession(userId, sessionId, session.claude_session_id || undefined);
+    const response = await sendMessage(sessionId, content);
+
+    let fullContent = '';
+    if (response.message?.content) {
+      for (const block of response.message.content) {
+        if (block.type === 'text') {
+          fullContent += block.text;
+          send(ws, {
+            type: 'stream',
+            payload: { sessionId, delta: block.text, done: false },
+            requestId
+          });
+        }
+      }
+    }
+
+    const asstMsgId = randomUUID();
+    queries.addMessage.run(asstMsgId, sessionId, 'assistant', fullContent, JSON.stringify(response));
+
+    const msgCount = db.prepare('SELECT COUNT(*) as c FROM messages WHERE session_id = ?').get(sessionId) as { c: number };
+    if (msgCount.c <= 2 && session.title === 'Nueva conversación') {
+      const newTitle = content.slice(0, 60);
+      queries.updateSessionTitle.run(newTitle, Date.now(), sessionId, userId);
+      send(ws, { type: 'title_updated', payload: { sessionId, title: newTitle } });
+    }
+
+    const info = getSessionInfo(sessionId);
+    if (info?.claudeSessionId && info.claudeSessionId !== session.claude_session_id) {
+      queries.updateClaudeSessionId.run(info.claudeSessionId, Date.now(), sessionId);
+    }
+
+    send(ws, {
+      type: 'stream',
+      payload: { sessionId, delta: '', done: true, messageId: asstMsgId },
+      requestId
+    });
+
+  } catch (e: any) {
+    console.error('[WS Chat] Error:', e);
+    sendError(ws, e.message, requestId);
+  }
+}
+
+function send(ws: WebSocket, msg: WSMessage) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function sendError(ws: WebSocket, error: string, requestId?: number) {
+  send(ws, { type: 'error', payload: error, requestId });
+}

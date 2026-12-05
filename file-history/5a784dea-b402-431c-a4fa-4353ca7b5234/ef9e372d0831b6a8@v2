@@ -1,0 +1,61 @@
+#!/bin/bash
+# Debug script: run ONE skill at a time with full logging
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+LOG_FILE="$SCRIPT_DIR/debug.log"
+RATE_LIMITER="$SCRIPT_DIR/fcc-claude-ratelimited"
+
+echo "=== Egregore Debug Run: $(date) ===" | tee -a "$LOG_FILE"
+
+# Clear rate limit state
+rm -f /tmp/fcc-claude-ratelimit.state
+rm -f "$HOME/.claude/skill_ratelimit.state"
+
+# Read manifest to see current state
+echo "Current manifest state:" | tee -a "$LOG_FILE"
+jq '.work_items[] | select(.status=="active") | {id, title, pipeline_stage, pipeline_step, status}' .egregore/manifest.json | tee -a "$LOG_FILE"
+
+# Check cooldown
+echo "" | tee -a "$LOG_FILE"
+echo "Budget status:" | tee -a "$LOG_FILE"
+cat .egregore/budget.json | tee -a "$LOG_FILE"
+
+# Function to run a single skill with logging
+run_skill() {
+    local skill_name="$1"
+    local prompt="$2"
+
+    echo "" | tee -a "$LOG_FILE"
+    echo ">>> RUNNING SKILL: $skill_name at $(date)" | tee -a "$LOG_FILE"
+    echo "Prompt: $prompt" | tee -a "$LOG_FILE"
+
+    # Run with rate limiter, capture full output
+    "$RATE_LIMITER" --print "$prompt" 2>&1 | tee -a "$LOG_FILE"
+
+    local exit_code=${PIPESTATUS[0]}
+    echo "<<< SKILL DONE (exit: $exit_code) at $(date)" | tee -a "$LOG_FILE"
+    return $exit_code
+}
+
+# Check if we're in cooldown
+cooldown=$(jq -r '.cooldown_until // empty' .egregore/budget.json 2>/dev/null)
+if [ -n "$cooldown" ] && [ "$cooldown" != "null" ]; then
+    now=$(date +%s)
+    until_ts=$(date -d "$cooldown" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%S" "${cooldown:0:19}" +%s 2>/dev/null)
+    if [ -n "$until_ts" ] && [ "$now" -lt "$until_ts" ]; then
+        wait_min=$(( (until_ts - now) / 60 ))
+        echo ">>> IN COOLDOWN until $cooldown (${wait_min} min). Exiting." | tee -a "$LOG_FILE"
+        exit 0
+    fi
+fi
+
+# Run ONE step: attune:project-architect for strategy-threat-model
+# This is what the orchestrator would do for step 0
+run_skill "attune:project-architect" "/egregore:summon --bounded"
+
+echo "" | tee -a "$LOG_FILE"
+echo "=== Debug run complete: $(date) ===" | tee -a "$LOG_FILE"

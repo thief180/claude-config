@@ -1,0 +1,329 @@
+import { create } from 'zustand';
+import { useAuth } from './useAuth';
+import { api, Session, Message } from '../api';
+
+interface PendingRequest {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timestamp: number;
+}
+
+interface ChatState {
+  sessions: Session[];
+  messages: Record<string, Message[]>;
+  currentSessionId: string | null;
+  loading: boolean;
+  error: string | null;
+  ws: WebSocket | null;
+  connecting: boolean;
+  requestId: number;
+  pending: Map<number, PendingRequest>;
+
+  connect: () => void;
+  disconnect: () => void;
+  loadSessions: () => Promise<void>;
+  createSession: (title?: string) => Promise<string>;
+  selectSession: (id: string) => Promise<void>;
+  sendMessage: (content: string) => Promise<void>;
+  deleteSession: (id: string) => Promise<void>;
+  updateSessionTitle: (id: string, title: string) => Promise<void>;
+  clearError: () => void;
+}
+
+const API_URL = (import.meta as any).env?.VITE_API_URL || '';
+const WS_URL = API_URL.replace(/^http/, 'ws') + '/ws';
+
+export const useChat = create<ChatState>((set, get) => ({
+  sessions: [],
+  messages: {},
+  currentSessionId: null,
+  loading: false,
+  error: null,
+  ws: null,
+  connecting: false,
+  requestId: 0,
+  pending: new Map(),
+
+  connect: () => {
+    const { user } = useAuth.getState();
+    if (!user || get().ws?.readyState === WebSocket.OPEN) return;
+
+    set({ connecting: true });
+    const ws = new WebSocket(WS_URL);
+
+    ws.onopen = () => {
+      // El servidor auto-autentica via cookie httpOnly en el upgrade
+      // No necesitamos enviar mensaje auth manual
+      set({ connecting: false });
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        handleWSMessage(msg, get, set);
+      } catch (e) {
+        console.error('[WS] Error parseando:', e);
+      }
+    };
+
+    ws.onclose = () => {
+      set({ ws: null, connecting: false });
+      if (useAuth.getState().user) {
+        setTimeout(() => get().connect(), 3000);
+      }
+    };
+
+    ws.onerror = (err) => {
+      console.error('[WS] Error:', err);
+      set({ connecting: false });
+    };
+
+    set({ ws });
+  },
+
+  disconnect: () => {
+    get().ws?.close();
+    set({ ws: null });
+  },
+
+  loadSessions: async () => {
+    set({ loading: true, error: null });
+    try {
+      const { sessions } = await api.chat.listSessions();
+      set({ sessions, loading: false });
+    } catch (e: any) {
+      set({ error: e.message, loading: false });
+    }
+  },
+
+  createSession: async (title) => {
+    return new Promise<string>((resolve, reject) => {
+      const id = ++get().requestId;
+      get().pending.set(id, { resolve, reject, timestamp: Date.now() });
+      get().ws?.send(JSON.stringify({ type: 'chat', payload: { action: 'create_session', content: title }, requestId: id }));
+      setTimeout(() => {
+        if (get().pending.has(id)) {
+          get().pending.delete(id);
+          reject(new Error('Timeout creando sesión'));
+        }
+      }, 10000);
+    });
+  },
+
+  selectSession: async (id) => {
+    set({ currentSessionId: id, loading: true, error: null });
+    try {
+      const { messages } = await api.chat.getMessages(id);
+      set((state: ChatState) => ({
+        messages: { ...state.messages, [id]: messages },
+        loading: false,
+      }));
+    } catch (e: any) {
+      set({ error: e.message, loading: false });
+    }
+  },
+
+  sendMessage: async (content) => {
+    let sessionId = get().currentSessionId;
+
+    // Auto-crear sesión si no existe
+    if (!sessionId) {
+      try {
+        sessionId = await get().createSession();
+        set({ currentSessionId: sessionId });
+      } catch (e) {
+        throw new Error('No se pudo crear la sesión');
+      }
+    }
+
+    const tempId = `temp-${Date.now()}`;
+    set((state: ChatState) => ({
+      messages: {
+        ...state.messages,
+        [sessionId]: [...(state.messages[sessionId] || []), {
+          id: tempId,
+          session_id: sessionId,
+          role: 'user',
+          content,
+          created_at: Date.now(),
+        }]
+      },
+      loading: true,
+    }));
+
+    return new Promise<void>((resolve, reject) => {
+      const id = ++get().requestId;
+      get().pending.set(id, { resolve, reject, timestamp: Date.now() });
+      get().ws?.send(JSON.stringify({ type: 'chat', payload: { sessionId, content }, requestId: id }));
+      setTimeout(() => {
+        if (get().pending.has(id)) {
+          get().pending.delete(id);
+          set({ loading: false });
+          reject(new Error('Timeout enviando mensaje'));
+        }
+      }, 120000);
+    });
+  },
+
+  deleteSession: async (id) => {
+    return new Promise<void>((resolve, reject) => {
+      const reqId = ++get().requestId;
+      get().pending.set(reqId, { resolve, reject, timestamp: Date.now() });
+      get().ws?.send(JSON.stringify({ type: 'chat', payload: { sessionId: id, action: 'delete' }, requestId: reqId }));
+      setTimeout(() => {
+        if (get().pending.has(reqId)) {
+          get().pending.delete(reqId);
+          reject(new Error('Timeout eliminando sesión'));
+        }
+      }, 10000);
+    });
+  },
+
+  updateSessionTitle: async (id, title) => {
+    await api.chat.updateSession(id, title);
+    set((state: ChatState) => ({
+      sessions: state.sessions.map(s => s.id === id ? { ...s, title } : s)
+    }));
+  },
+
+  clearError: () => set({ error: null }),
+}));
+
+function handleWSMessage(msg: any, get: () => ChatState, set: (partial: Partial<ChatState>) => void) {
+  const { type, payload, requestId } = msg;
+
+  if (requestId && get().pending.has(requestId)) {
+    const pending = get().pending.get(requestId)!;
+    get().pending.delete(requestId);
+    if (type === 'error') {
+      pending.reject(new Error(payload));
+    } else {
+      pending.resolve(payload);
+    }
+  }
+
+  switch (type) {
+    case 'auth_ok':
+      break;
+
+    case 'session_created': {
+      const state = get();
+      set({
+        sessions: [payload, ...state.sessions],
+        currentSessionId: payload.id,
+      });
+      break;
+    }
+
+    case 'session_deleted': {
+      const state = get();
+      set({
+        sessions: state.sessions.filter(s => s.id !== payload.sessionId),
+        currentSessionId: state.currentSessionId === payload.sessionId ? null : state.currentSessionId,
+        messages: Object.fromEntries(
+          Object.entries(state.messages).filter(([k]) => k !== payload.sessionId)
+        ),
+      });
+      break;
+    }
+
+    case 'session_selected':
+      set({ currentSessionId: payload.sessionId });
+      break;
+
+    case 'message_ack': {
+      // El frontend ya agregó el mensaje user optimísticamente
+      // Solo podemos usar el ACK para reemplazar el tempId con el real si queremos
+      break;
+    }
+
+    case 'stream': {
+      const state = get();
+      if (payload.done) {
+        const msgs = state.messages[payload.sessionId] || [];
+        const lastIdx = msgs.findIndex(m => m.id === payload.messageId);
+        if (lastIdx >= 0) {
+          // Mensaje ya existe, solo marcamos loading false
+          set({ loading: false });
+        } else {
+          // No debería pasar, pero por si acaso
+          set({
+            messages: {
+              ...state.messages,
+              [payload.sessionId]: [...msgs, {
+                id: payload.messageId,
+                session_id: payload.sessionId,
+                role: 'assistant',
+                content: '',
+                created_at: Date.now(),
+              }]
+            },
+            loading: false,
+          });
+        }
+      } else {
+        const msgs = state.messages[payload.sessionId] || [];
+        if (msgs.length === 0) {
+          // Primera delta - crear mensaje assistant vacío
+          const asstId = `assistant-${Date.now()}`;
+          set({
+            messages: {
+              ...state.messages,
+              [payload.sessionId]: [...msgs, {
+                id: asstId,
+                session_id: payload.sessionId,
+                role: 'assistant',
+                content: payload.delta,
+                created_at: Date.now(),
+              }]
+            }
+          });
+        } else {
+          const last = msgs[msgs.length - 1];
+          if (last.role !== 'assistant') {
+            // Si el último no es assistant, crear uno nuevo
+            const asstId = `assistant-${Date.now()}`;
+            set({
+              messages: {
+                ...state.messages,
+                [payload.sessionId]: [...msgs, {
+                  id: asstId,
+                  session_id: payload.sessionId,
+                  role: 'assistant',
+                  content: payload.delta,
+                  created_at: Date.now(),
+                }]
+              }
+            });
+          } else {
+            set({
+              messages: {
+                ...state.messages,
+                [payload.sessionId]: [
+                  ...msgs.slice(0, -1),
+                  { ...last, content: last.content + payload.delta }
+                ]
+              }
+            });
+          }
+        }
+      }
+      break;
+    }
+
+    case 'title_updated': {
+      const state = get();
+      set({
+        sessions: state.sessions.map(s =>
+          s.id === payload.sessionId ? { ...s, title: payload.title } : s
+        ),
+      });
+      break;
+    }
+
+    case 'error':
+      console.error('[WS] Error del servidor:', payload);
+      set({ error: payload });
+      break;
+  }
+}

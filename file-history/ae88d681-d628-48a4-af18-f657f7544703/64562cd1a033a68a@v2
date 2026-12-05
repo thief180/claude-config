@@ -1,0 +1,275 @@
+"""
+Computrabajo job scraper using Playwright.
+"""
+import asyncio
+import re
+from typing import Any
+from urllib.parse import urljoin, quote_plus
+
+from playwright.async_api import Page, BrowserContext
+
+from core.models import Job, SiteConfig, SearchCriteria, ScrapingResult, JobSource, JobStatus
+from core.scrapers.base import BaseJobScraper
+
+
+class ComputrabajoScraper(BaseJobScraper):
+    """Scraper for Computrabajo (Argentina, Latam)."""
+
+    def __init__(self, config: SiteConfig, browser_context: BrowserContext = None):
+        super().__init__(config, browser_context)
+        self.selectors = config.search.get('selectors', {})
+        self.detail_selectors = config.job_detail.get('selectors', {})
+
+    def _get_source(self) -> JobSource:
+        return JobSource.COMPUTRABAJO
+
+    async def initialize(self) -> bool:
+        """Initialize browser context and load cookies."""
+        if self.browser_context:
+            self.page = await self.browser_context.new_page()
+            # Set up stealth
+            await self.page.add_init_script("""
+                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+            """)
+            return True
+        return False
+
+    async def cleanup(self):
+        """Clean up page."""
+        if self.page:
+            await self.page.close()
+            self.page = None
+
+    async def search(self, criteria: SearchCriteria) -> ScrapingResult:
+        """Search for jobs on Computrabajo."""
+        jobs = []
+        errors = []
+        pages_scraped = 0
+        total_found = 0
+
+        # Build search URL
+        keyword = criteria.keywords[0] if criteria.keywords else "python"
+        location = criteria.locations[0] if criteria.locations else "buenos-aires"
+
+        search_url = self.config.search['url_template'].format(
+            keyword=quote_plus(keyword.lower()),
+            location=quote_plus(location.lower())
+        )
+
+        max_pages = min(criteria.max_pages_per_source, self.config.search['pagination']['max_pages'])
+
+        for page_num in range(1, max_pages + 1):
+            try:
+                # Apply rate limit
+                await self._rate_limit(self.config.rate_limits.get('min_search_interval_sec', 30))
+
+                # Build page URL
+                if page_num == 1:
+                    page_url = search_url
+                else:
+                    page_url = f"{search_url}?p={page_num}"
+
+                print(f"  Scraping page {page_num}: {page_url}")
+
+                await self.page.goto(page_url, wait_until='domcontentloaded', timeout=60000)
+                await self.page.wait_for_timeout(3000)
+
+                # Extract job cards
+                page_jobs = await self._extract_job_cards()
+
+                if not page_jobs:
+                    print(f"  No jobs found on page {page_num}, stopping.")
+                    break
+
+                jobs.extend(page_jobs)
+                total_found += len(page_jobs)
+                pages_scraped += 1
+
+                print(f"  Found {len(page_jobs)} jobs on page {page_num}")
+
+            except Exception as e:
+                error_msg = f"Error on page {page_num}: {str(e)}"
+                print(f"  {error_msg}")
+                errors.append(error_msg)
+                continue
+
+        return ScrapingResult(
+            jobs=jobs,
+            total_found=total_found,
+            pages_scraped=pages_scraped,
+            errors=errors
+        )
+
+    async def _extract_job_cards(self) -> list[Job]:
+        """Extract job cards from current page."""
+        jobs = []
+
+        try:
+            # Wait for job cards to load
+            await self.page.wait_for_selector('.box_offer', timeout=10000)
+        except:
+            return jobs
+
+        cards = await self.page.locator('.box_offer').all()
+
+        for card in cards:
+            try:
+                # Get job link
+                link_el = card.locator('a').first
+                href = await link_el.get_attribute('href')
+                if not href:
+                    continue
+
+                job_url = urljoin(self.config.base_url, href)
+
+                # Extract job ID from URL
+                job_id_match = re.search(r'([A-F0-9]{32})', href)
+                job_id = job_id_match.group(1) if job_id_match else href.split('-')[-1].split('#')[0]
+
+                # Get title
+                title = ""
+                title_selectors = ['h2', '.title', '[class*="title"]', 'a']
+                for sel in title_selectors:
+                    el = card.locator(sel).first
+                    if await el.count() > 0:
+                        title = (await el.text_content() or '').strip()
+                        if title:
+                            break
+
+                # Get company
+                company = ""
+                company_selectors = ['[class*="company"]', '[class*="empresa"]', '.company']
+                for sel in company_selectors:
+                    el = card.locator(sel).first
+                    if await el.count() > 0:
+                        company = (await el.text_content() or '').strip()
+                        if company:
+                            break
+
+                # Get location
+                location = ""
+                location_selectors = ['[class*="location"]', '[class*="ubication"]', '[class*="place"]']
+                for sel in location_selectors:
+                    el = card.locator(sel).first
+                    if await el.count() > 0:
+                        location = (await el.text_content() or '').strip()
+                        if location:
+                            break
+
+                if not title or not company:
+                    continue
+
+                job = self._create_job(
+                    job_id=job_id,
+                    title=title,
+                    company=company,
+                    url=job_url,
+                    location=location,
+                    raw_data={'card_html': await card.inner_html()}
+                )
+                jobs.append(job)
+
+            except Exception as e:
+                print(f"    Error extracting card: {e}")
+                continue
+
+        return jobs
+
+    async def get_job_detail(self, job_url: str) -> Job:
+        """Get detailed job information from job URL."""
+        await self._rate_limit(self.config.rate_limits.get('min_detail_interval_sec', 10))
+
+        # Navigate to job detail (opens as modal on search page)
+        # We need to be on a search results page first
+        if 'trabajo-de-' not in self.page.url and 'oferta' not in self.page.url:
+            # Go to a search page first
+            await self.page.goto('https://ar.computrabajo.com/trabajo-de-python-en-buenos-aires',
+                                wait_until='domcontentloaded', timeout=60000)
+            await self.page.wait_for_timeout(2000)
+
+        # Extract job ID from URL
+        job_id_match = re.search(r'([A-F0-9]{32})', job_url)
+        job_id = job_id_match.group(1) if job_id_match else job_url.split('-')[-1].split('#')[0]
+
+        # Click the job card to open modal
+        # Find the card with matching job ID
+        card = self.page.locator(f'.box_offer a[href*="{job_id}"]').first
+        if await card.count() > 0:
+            await card.click()
+            await self.page.wait_for_timeout(2000)
+
+        # Wait for modal to appear
+        try:
+            await self.page.wait_for_selector('.box_detail[data-offers-grid-box-detail]:not(.hide)', timeout=10000)
+        except:
+            pass
+
+        # Extract detail from modal
+        detail_container = self.page.locator('.box_detail[data-offers-grid-box-detail]').first
+
+        # Get title
+        title_el = detail_container.locator('.title_offer[data-offers-grid-detail-title]').first
+        title = (await title_el.text_content() or '').strip() if await title_el.count() > 0 else ""
+
+        # Get company
+        company_el = detail_container.locator('.header_detail a[href*="/empleos"]').first
+        company = (await company_el.text_content() or '').strip() if await company_el.count() > 0 else ""
+        company_url = await company_el.get_attribute('href') if await company_el.count() > 0 else ""
+
+        # Get location
+        location_el = detail_container.locator('.header_detail p.fs16.mb5').first
+        location = (await location_el.text_content() or '').strip() if await location_el.count() > 0 else ""
+
+        # Get description
+        desc_el = detail_container.locator('.description_offer[data-testid="offer-description"]').first
+        description = (await desc_el.text_content() or '').strip() if await desc_el.count() > 0 else ""
+
+        # Get requirements
+        requirements = []
+        req_elements = await detail_container.locator('.description_offer ul.fs16.disc.mbB li').all()
+        for req_el in req_elements:
+            req_text = (await req_el.text_content() or '').strip()
+            if req_text:
+                requirements.append(req_text)
+
+        # Get contract type, schedule, modality
+        contract_type = ""
+        schedule = ""
+        modality = ""
+        info_elements = await detail_container.locator('.description_offer .dFlex.mb10').all()
+        for info_el in info_elements:
+            text = (await info_el.text_content() or '').strip().lower()
+            if 'contrato' in text:
+                contract_type = text.replace('contrato', '').strip()
+            elif 'jornada' in text:
+                schedule = text.replace('jornada', '').strip()
+            elif 'presencial' in text or 'remoto' in text or 'hibrido' in text:
+                modality = text
+
+        # Get apply URL
+        apply_el = detail_container.locator('span[data-href-offer-apply]').first
+        apply_url = await apply_el.get_attribute('data-href-offer-apply') if await apply_el.count() > 0 else ""
+
+        # Check if already applied
+        already_applied = await detail_container.locator('.b_primary.big.postulated[offer-detail-applied]').count() > 0
+
+        # Get job ID from container
+        container_div = detail_container.locator('div[data-id]').first
+        detail_job_id = await container_div.get_attribute('data-id') if await container_div.count() > 0 else job_id
+
+        return self._create_job(
+            job_id=detail_job_id,
+            title=title,
+            company=company,
+            url=job_url,
+            location=location,
+            description=description,
+            requirements=requirements,
+            contract_type=contract_type,
+            work_mode=modality,
+            raw_data={
+                'apply_url': apply_url,
+                'already_applied': already_applied,
+                'company_url': company_url
+            }
+        )

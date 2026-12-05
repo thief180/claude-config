@@ -1,0 +1,366 @@
+'use client';
+
+import { useState, useCallback } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Filter, Download, RefreshCw, AlertTriangle, Plus } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kbeauty/ui-components/components/select';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@kbeauty/ui-components/components/tabs';
+import { toast } from 'sonner';
+import { InventoryTable } from '@/components/inventory/inventory-table';
+import { StockAlerts } from '@/components/inventory/stock-alerts';
+import { AdjustmentForm } from '@/components/inventory/adjustment-form';
+import { useInventoryApi } from '@/lib/api/inventory';
+import { useProductsApi } from '@/lib/api/products';
+import type { InventoryItem, StockAdjustment } from '@/lib/api/client';
+
+export default function InventoryPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const inventoryApi = useInventoryApi();
+  const productsApi = useProductsApi();
+
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const [lowStock, setLowStock] = useState(searchParams.get('lowStock') === 'true');
+  const [outOfStock, setOutOfStock] = useState(searchParams.get('outOfStock') === 'true');
+  const [hasIncoming, setHasIncoming] = useState(searchParams.get('hasIncoming') === 'true');
+  const [sortBy, setSortBy] = useState(searchParams.get('sortBy') || 'product.name');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(
+    (searchParams.get('sortOrder') as 'asc' | 'desc') || 'asc'
+  );
+  const [selectedRows, setSelectedRows] = useState<Record<string, boolean>>({});
+  const [isExporting, setIsExporting] = useState(false);
+  const [adjustmentItem, setAdjustmentItem] = useState<InventoryItem | null>(null);
+  const [isAdjustmentOpen, setIsAdjustmentOpen] = useState(false);
+
+  const { data: inventoryData, isLoading: inventoryLoading, error: inventoryError, refetch: refetchInventory } = inventoryApi.list({
+    page,
+    limit,
+    search: search || undefined,
+    lowStock: lowStock || undefined,
+    outOfStock: outOfStock || undefined,
+    hasIncoming: hasIncoming || undefined,
+    sortBy,
+    sortOrder,
+  });
+
+  const { data: alertsData } = inventoryApi.getAlerts();
+  const { data: lowStockData } = inventoryApi.getLowStock({ threshold: 10 });
+
+  const handlePageChange = useCallback((newPage: number) => {
+    setPage(newPage);
+  }, []);
+
+  const handlePageSizeChange = useCallback((newLimit: number) => {
+    setLimit(newLimit);
+    setPage(1);
+  }, []);
+
+  const handleSortingChange = useCallback((sorting: any[]) => {
+    if (sorting.length > 0) {
+      setSortBy(sorting[0].id);
+      setSortOrder(sorting[0].desc ? 'desc' : 'asc');
+    }
+  }, []);
+
+  const handleFilterChange = useCallback((filters: any[]) => {
+    // Handle column filters if needed
+  }, []);
+
+  const handleGlobalFilterChange = useCallback((filter: string) => {
+    setSearch(filter);
+    setPage(1);
+  }, []);
+
+  const handleRowSelectionChange = useCallback((rows: Record<string, boolean>) => {
+    setSelectedRows(rows);
+  }, []);
+
+  const handleSelectAllChange = useCallback((selected: boolean) => {
+    if (inventoryData?.data) {
+      const newSelection: Record<string, boolean> = {};
+      inventoryData.data.forEach(item => {
+        newSelection[item.id] = selected;
+      });
+      setSelectedRows(newSelection);
+    }
+  }, [inventoryData?.data]);
+
+  const handleRowClick = useCallback((item: InventoryItem) => {
+    // Could navigate to detail view
+  }, []);
+
+  const handleAdjust = useCallback((item: InventoryItem) => {
+    setAdjustmentItem(item);
+    setIsAdjustmentOpen(true);
+  }, []);
+
+  const handleAdjustmentSubmit = async (data: any) => {
+    if (!adjustmentItem) return;
+    try {
+      await inventoryApi.adjust({
+        inventoryId: adjustmentItem.id,
+        type: data.type,
+        quantity: data.quantity,
+        reason: data.reason,
+        note: data.note,
+      });
+      toast.success('Stock adjusted successfully');
+      setIsAdjustmentOpen(false);
+      setAdjustmentItem(null);
+      refetchInventory();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to adjust stock');
+    }
+  };
+
+  const handleAdjustmentCancel = () => {
+    setIsAdjustmentOpen(false);
+    setAdjustmentItem(null);
+  };
+
+  const handleExport = async () => {
+    setIsExporting(true);
+    try {
+      toast.info('Export functionality to be implemented');
+    } catch (err) {
+      toast.error('Export failed');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const hasActiveFilters = search || lowStock || outOfStock || hasIncoming;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Inventory</h1>
+          <p className="text-muted-foreground">Manage stock levels and inventory</p>
+        </div>
+      </div>
+
+      <Tabs defaultValue="list" className="space-y-6">
+        <TabsList className="grid w-full grid-cols-3">
+          <TabsTrigger value="list">Inventory List</TabsTrigger>
+          <TabsTrigger value="alerts">Stock Alerts</TabsTrigger>
+          <TabsTrigger value="adjustments">Adjustments</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="list" className="space-y-6">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+              <CardTitle className="text-lg">Filters</CardTitle>
+              <div className="flex items-center gap-2">
+                {hasActiveFilters && (
+                  <Button variant="ghost" size="sm" onClick={() => {
+                    setSearch('');
+                    setLowStock(false);
+                    setOutOfStock(false);
+                    setHasIncoming(false);
+                    setPage(1);
+                  }}>
+                    Clear filters
+                  </Button>
+                )}
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-col sm:flex-row gap-4">
+                <div className="relative flex-1 max-w-md">
+                  <Input
+                    placeholder="Search inventory..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && setPage(1)}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={lowStock}
+                      onChange={(e) => setLowStock(e.target.checked)}
+                      className="rounded border-input"
+                    />
+                    <span className="text-sm">Low Stock Only</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={outOfStock}
+                      onChange={(e) => setOutOfStock(e.target.checked)}
+                      className="rounded border-input"
+                    />
+                    <span className="text-sm">Out of Stock</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hasIncoming}
+                      onChange={(e) => setHasIncoming(e.target.checked)}
+                      className="rounded border-input"
+                    />
+                    <span className="text-sm">Has Incoming</span>
+                  </label>
+                </div>
+                <Select value={sortBy} onValueChange={setSortBy}>
+                  <SelectTrigger className="w-[180px]">
+                    <SelectValue placeholder="Sort by" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="product.name">Product Name</SelectItem>
+                    <SelectItem value="quantity">Total Quantity</SelectItem>
+                    <SelectItem value="available">Available</SelectItem>
+                    <SelectItem value="reserved">Reserved</SelectItem>
+                    <SelectItem value="minStockLevel">Min Stock Level</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={sortOrder} onValueChange={setSortOrder}>
+                  <SelectTrigger className="w-[160px]">
+                    <SelectValue placeholder="Order" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="asc">Ascending</SelectItem>
+                    <SelectItem value="desc">Descending</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Inventory ({inventoryData?.pagination.total || 0})</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {inventoryError ? (
+                <div className="text-center py-8 text-destructive">
+                  <p>Failed to load inventory</p>
+                  <Button variant="outline" size="sm" onClick={() => refetchInventory()} className="mt-2">
+                    <RefreshCw className="h-4 w-4 mr-2" />
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                <InventoryTable
+                  data={inventoryData?.data || []}
+                  isLoading={inventoryLoading}
+                  error={inventoryError}
+                  pagination={{
+                    pageIndex: page - 1,
+                    pageSize: limit,
+                    total: inventoryData?.pagination.total || 0,
+                    onPageChange: handlePageChange,
+                    onPageSizeChange: handlePageSizeChange,
+                  }}
+                  sorting={{
+                    sorting: [{ id: sortBy, desc: sortOrder === 'desc' }],
+                    onSortingChange: handleSortingChange,
+                  }}
+                  filtering={{
+                    columnFilters: [],
+                    onColumnFiltersChange: handleFilterChange,
+                    globalFilter: search,
+                    onGlobalFilterChange: handleGlobalFilterChange,
+                  }}
+                  selection={{
+                    selectedRows,
+                    onRowSelectionChange: handleRowSelectionChange,
+                    onSelectAllChange: handleSelectAllChange,
+                  }}
+                  onRowClick={handleRowClick}
+                  onAdjust={handleAdjust}
+                  toolbar={{
+                    title: 'Inventory',
+                    showSearch: false,
+                    showExport: true,
+                    showColumnVisibility: true,
+                    onExport: handleExport,
+                  }}
+                />
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="alerts" className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-destructive" />
+                Stock Alerts
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <StockAlerts
+                alerts={alertsData?.alerts || []}
+                onAdjust={handleAdjust}
+              />
+            </CardContent>
+          </Card>
+
+          {lowStockData?.items && lowStockData.items.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Low Stock Items ({lowStockData.items.length})</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <InventoryTable
+                  data={lowStockData.items}
+                  isLoading={false}
+                  pagination={{
+                    pageIndex: 0,
+                    pageSize: 10,
+                    total: lowStockData.items.length,
+                    onPageChange: () => {},
+                    onPageSizeChange: () => {},
+                  }}
+                  onAdjust={handleAdjust}
+                  toolbar={{
+                    title: 'Low Stock Items',
+                    showSearch: false,
+                    showExport: false,
+                    showColumnVisibility: false,
+                  }}
+                />
+              </CardContent>
+            </Card>
+          )}
+        </TabsContent>
+
+        <TabsContent value="adjustments" className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle>Stock Adjustments History</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="text-center py-8 text-muted-foreground">
+                <Plus className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                <p>Stock adjustment history will be displayed here</p>
+                <Button onClick={() => handleAdjust(inventoryData?.data?.[0]!)} className="mt-4" disabled={!inventoryData?.data?.length}>
+                  Create Adjustment
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      <AdjustmentForm
+        inventoryItem={adjustmentItem!}
+        onSubmit={handleAdjustmentSubmit}
+        onCancel={handleAdjustmentCancel}
+        isLoading={false}
+        isOpen={isAdjustmentOpen}
+      />
+    </div>
+  );
+}

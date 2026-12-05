@@ -1,0 +1,180 @@
+[+] Building 20.9s (14/24)
+ => [internal] load local bake definitions                                                                         0.0s
+ => => reading from stdin 563B                                                                                     0.0s
+ => [internal] load build definition from Dockerfile                                                               0.0s
+ => => transferring dockerfile: 1.68kB                                                                             0.0s
+ => [internal] load metadata for docker.io/library/node:20-alpine                                                  0.7s
+ => [internal] load .dockerignore                                                                                  0.0s
+ => => transferring context: 438B                                                                                  0.0s
+ => [internal] load build context                                                                                  0.0s
+ => => transferring context: 1.77kB                                                                                0.0s
+ => [builder  1/11] FROM docker.io/library/node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0  0.1s
+ => => resolve docker.io/library/node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609  0.0s
+ => CACHED [builder  2/11] WORKDIR /app                                                                            0.0s
+ => [production  3/10] RUN apk add --no-cache sqlite libstdc++ powershell                                         11.2s
+ => [builder  3/11] RUN apk add --no-cache python3 make g++ sqlite                                                15.0s
+ => [production  4/10] RUN addgroup -g 1000 -S nodejs 2>/dev/null || true &&     adduser -S nodejs -u 1000 -G nod  0.5s
+ => ERROR [production  5/10] RUN pwsh -Command "& ([scriptblock]::Create((irm \"https://raw.githubusercontent.com  8.0s
+ => [builder  4/11] COPY server/package*.json ./server/                                                            0.2s
+ => [builder  5/11] COPY client/package*.json ./client/                                                            0.1s
+ => CANCELED [builder  6/11] RUN cd server && npm install --omit=dev                                               4.5s
+------
+ > [production  5/10] RUN pwsh -Command "& ([scriptblock]::Create((irm \"https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.ps1\")))"     && echo "free-claude-code instalado"     && fcc-claude --version:
+6.664 WARNING: Could not create the installer log. Installation will continue. Cannot bind argument to parameter 'Path' because it is null.
+7.011
+7.012 ==> Checking for running Free Claude Code processes
+7.124 + /usr/local/bin/node --version
+7.218
+7.218 Installation plan:
+7.218   Install or update Free Claude Code.
+7.219   Verify or install: Claude Code, Codex, Pi, OpenCode, Cline, Hermes, Grok, Muse, Aider, Antigravity CLI.
+7.223 Press Ctrl+C to cancel. You can rerun the installer afterward.
+7.554
+7.554 Installation did not finish.
+7.595 Failed: Preflight
+7.601 Not attempted: uv, Claude Code, Codex, Pi, OpenCode, Cline, Hermes, Grok, Muse, Aider, Antigravity CLI, FCC package, PATH configuration, FCC verification, Desktop integration
+7.601 Completed changes have been kept. Rerun the installer to try again.
+7.618 Retry: $env:FCC_INSTALL_VERSION = '6.19.41'; & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/Alishahryar1/free-claude-code/v6.19.41/scripts/install.ps1')))
+7.618 For help, include the terminal error and the installer log.
+7.823 Join-Path:
+7.824 Line |
+7.824 1174 |      $nativePath = Join-Path $env:USERPROFILE ".opencode\bin\opencode. …
+7.824      |                              ~~~~~~~~~~~~~~~~
+7.824      | Cannot bind argument to parameter 'Path' because it is null.
+------
+Dockerfile:33
+
+--------------------
+
+  32 |     # Instalar free-claude-code via PowerShell
+
+  33 | >>> RUN pwsh -Command "& ([scriptblock]::Create((irm \"https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.ps1\")))" \
+
+  34 | >>>     && echo "free-claude-code instalado" \
+
+  35 | >>>     && fcc-claude --version
+
+  36 |
+
+--------------------
+
+failed to solve: process "/bin/sh -c pwsh -Command \"& ([scriptblock]::Create((irm \\\"https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.ps1\\\")))\"     && echo \"free-claude-code instalado\"     && fcc-claude --version" did not complete successfully: exit code: 1
+
+
+What's next:
+    Debug this Compose error with Gordon → docker ai "help me fix this compose error"
+
+[+] Building 44.5s (9/24)
+ => [internal] load local bake definitions                                                                         0.0s
+ => => reading from stdin 563B                                                                                     0.0s
+ => [internal] load build definition from Dockerfile                                                               0.0s
+ => => transferring dockerfile: 1.79kB                                                                             0.0s
+ => [internal] load metadata for docker.io/library/node:20                                                         1.6s
+ => [internal] load .dockerignore                                                                                  0.0s
+ => => transferring context: 438B                                                                                  0.0s
+ => [builder  1/11] FROM docker.io/library/node:20@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7  35.7s
+ => => resolve docker.io/library/node:20@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5   0.0s
+ => => sha256:0b22ec2d9b1a1a0e906e301b5ef08efe7774d5fc001b9cfa08e4e980152a0357 448B / 448B                         0.2s
+ => => sha256:2f2ab6e4eb4619f7b8506c38dc79c8adf77acffb7622bc15ceeabb0fbc73b8a1 1.25MB / 1.25MB                     0.5s
+ => => sha256:76e6b8204a89d20e7915fdc9a98ff33cb65fd7ce44ecf5a84b6cfca4bdb3d6d0 48.62MB / 48.62MB                   8.2s
+ => => sha256:c83419f4430962505175b565eb8a24aafeaa4d441c0b22234e94c6e8160848ba 3.32kB / 3.32kB                     0.6s
+ => => sha256:2933ecab0f11302fd71f29aa83ad2904683246f7a8320ad0dc3a60b23f05fee9 211.55MB / 211.55MB                24.0s
+ => => sha256:8fcda2b4d7993820b00c5488d173051e76d01ba6b85620617ba77001b0f9e2fa 64.40MB / 64.40MB                  11.1s
+ => => sha256:e5203b2bfeff92b72e816dc6cbb1f16856f0cd592e521e3c0cfa195a78fe180e 24.04MB / 24.04MB                   5.0s
+ => => sha256:db53381ee51f9e43304e236099ba097ae1b33ae41a8007e0b6319992eb55fd00 48.49MB / 48.49MB                   7.2s
+ => => extracting sha256:db53381ee51f9e43304e236099ba097ae1b33ae41a8007e0b6319992eb55fd00                          4.2s
+ => => extracting sha256:e5203b2bfeff92b72e816dc6cbb1f16856f0cd592e521e3c0cfa195a78fe180e                          1.7s
+ => => extracting sha256:8fcda2b4d7993820b00c5488d173051e76d01ba6b85620617ba77001b0f9e2fa                          5.8s
+ => => extracting sha256:2933ecab0f11302fd71f29aa83ad2904683246f7a8320ad0dc3a60b23f05fee9                          7.2s
+ => => extracting sha256:c83419f4430962505175b565eb8a24aafeaa4d441c0b22234e94c6e8160848ba                          0.0s
+ => => extracting sha256:76e6b8204a89d20e7915fdc9a98ff33cb65fd7ce44ecf5a84b6cfca4bdb3d6d0                          3.2s
+ => => extracting sha256:2f2ab6e4eb4619f7b8506c38dc79c8adf77acffb7622bc15ceeabb0fbc73b8a1                          0.1s
+ => => extracting sha256:0b22ec2d9b1a1a0e906e301b5ef08efe7774d5fc001b9cfa08e4e980152a0357                          0.0s
+ => [internal] load build context                                                                                  0.1s
+ => => transferring context: 1.77kB                                                                                0.0s
+ => [builder  2/11] WORKDIR /app                                                                                   0.9s
+ => ERROR [production  3/10] RUN apt-get update && apt-get install -y --no-install-recommends     sqlite3 libstdc  5.9s
+ => CANCELED [builder  3/11] RUN apt-get update && apt-get install -y --no-install-recommends     python3 make g+  6.0s
+------
+ > [production  3/10] RUN apt-get update && apt-get install -y --no-install-recommends     sqlite3 libstdc++6 powershell     && rm -rf /var/lib/apt/lists/*:
+0.583 Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]
+0.658 Get:2 http://deb.debian.org/debian bookworm-updates InRelease [55.4 kB]
+0.691 Get:3 http://deb.debian.org/debian-security bookworm-security InRelease [34.8 kB]
+0.768 Get:4 http://deb.debian.org/debian bookworm/main amd64 Packages [8790 kB]
+2.024 Get:5 http://deb.debian.org/debian bookworm-updates/main amd64 Packages [6924 B]
+2.024 Get:6 http://deb.debian.org/debian-security bookworm-security/main amd64 Packages [378 kB]
+3.595 Fetched 9416 kB in 3s (2917 kB/s)
+3.595 Reading package lists...
+4.585 Reading package lists...
+5.557 Building dependency tree...
+5.762 Reading state information...
+5.774 E: Unable to locate package powershell
+------
+Dockerfile:27
+
+--------------------
+
+  26 |
+
+  27 | >>> RUN apt-get update && apt-get install -y --no-install-recommends \
+
+  28 | >>>     sqlite3 libstdc++6 powershell \
+
+  29 | >>>     && rm -rf /var/lib/apt/lists/*
+
+  30 |
+
+--------------------
+
+failed to solve: process "/bin/sh -c apt-get update && apt-get install -y --no-install-recommends     sqlite3 libstdc++6 powershell     && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100
+
+
+What's next:
+    Debug this Compose error with Gordon → docker ai "help me fix this compose error"
+
+[+] Building 8.3s (13/25)
+ => [internal] load local bake definitions                                                                         0.0s
+ => => reading from stdin 563B                                                                                     0.0s
+ => [internal] load build definition from Dockerfile                                                               0.0s
+ => => transferring dockerfile: 1.74kB                                                                             0.0s
+ => [internal] load metadata for docker.io/library/node:20                                                         1.3s
+ => [auth] library/node:pull token for registry-1.docker.io                                                        0.0s
+ => [internal] load .dockerignore                                                                                  0.0s
+ => => transferring context: 438B                                                                                  0.0s
+ => [builder  1/11] FROM docker.io/library/node:20@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d  0.0s
+ => => resolve docker.io/library/node:20@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5   0.0s
+ => [internal] load build context                                                                                  0.0s
+ => => transferring context: 9.85kB                                                                                0.0s
+ => CACHED [builder  2/11] WORKDIR /app                                                                            0.0s
+ => [production  3/10] RUN apt-get update && apt-get install -y --no-install-recommends     sqlite3 libstdc++6     6.1s
+ => [builder  3/11] RUN apt-get update && apt-get install -y --no-install-recommends     python3 make g++ sqlite3  6.3s
+ => ERROR [production  4/10] RUN groupadd -g 1000 nodejs 2>/dev/null || true &&     useradd -u 1000 -g nodejs -M   0.5s
+ => [builder  4/11] COPY server/package*.json ./server/                                                            0.1s
+ => [builder  5/11] COPY client/package*.json ./client/                                                            0.1s
+------
+ > [production  4/10] RUN groupadd -g 1000 nodejs 2>/dev/null || true &&     useradd -u 1000 -g nodejs -M -s /bin/bash -d /home/nodejs nodejs 2>/dev/null || true &&     mkdir -p /home/nodejs && chown nodejs:nodejs /home/nodejs:
+0.430 chown: invalid user: 'nodejs:nodejs'
+------
+Dockerfile:32
+
+--------------------
+
+  31 |     # Crear usuario no-root
+
+  32 | >>> RUN groupadd -g 1000 nodejs 2>/dev/null || true && \
+
+  33 | >>>     useradd -u 1000 -g nodejs -M -s /bin/bash -d /home/nodejs nodejs 2>/dev/null || true && \
+
+  34 | >>>     mkdir -p /home/nodejs && chown nodejs:nodejs /home/nodejs
+
+  35 |
+
+--------------------
+
+failed to solve: process "/bin/sh -c groupadd -g 1000 nodejs 2>/dev/null || true &&     useradd -u 1000 -g nodejs -M -s /bin/bash -d /home/nodejs nodejs 2>/dev/null || true &&     mkdir -p /home/nodejs && chown nodejs:nodejs /home/nodejs" did not complete successfully: exit code: 1
+
+
+What's next:
+    Debug this Compose error with Gordon → docker ai "help me fix this compose error"
+
+C:\projects\proyectoprueba\claude-web-ui>

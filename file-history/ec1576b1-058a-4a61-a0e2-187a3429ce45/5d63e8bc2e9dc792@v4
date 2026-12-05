@@ -1,0 +1,468 @@
+"""
+OAuth 2.0 authentication for Instagram Graph API and Facebook Marketing API
+"""
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+from pydantic import BaseModel, Field
+
+from .models import TokenData, User
+
+
+class InstagramAuthConfig(BaseModel):
+    """Instagram/Facebook OAuth configuration"""
+    app_id: str
+    app_secret: str
+    redirect_uri: str
+    scopes: list[str] = Field(default_factory=lambda: [
+        "instagram_basic",
+        "instagram_content_publish",
+        "instagram_manage_comments",
+        "instagram_manage_insights",
+        "pages_show_list",
+        "pages_read_engagement",
+        "pages_manage_metadata",
+        "ads_management",
+        "ads_read",
+        "business_management",
+    ])
+    auth_base_url: str = "https://www.facebook.com/v20.0/dialog/oauth"
+    token_url: str = "https://graph.facebook.com/v20.0/oauth/access_token"
+    graph_url: str = "https://graph.facebook.com/v20.0"
+    debug_token_url: str = "https://graph.facebook.com/debug_token"
+
+
+class TokenStorage(BaseModel):
+    """Token storage with metadata"""
+    user_id: str
+    instagram_token: TokenData | None = None
+    facebook_token: TokenData | None = None
+    page_tokens: dict[str, TokenData] = Field(default_factory=dict)
+    instagram_business_account_id: str | None = None
+    facebook_page_ids: list[str] = Field(default_factory=list)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class OAuthState(BaseModel):
+    """OAuth state for CSRF protection"""
+    state: str
+    code_verifier: str | None = None  # For PKCE
+    redirect_uri: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    used: bool = False
+
+    @classmethod
+    def generate(cls, redirect_uri: str, use_pkce: bool = True) -> OAuthState:
+        state = secrets.token_urlsafe(32)
+        code_verifier = secrets.token_urlsafe(32) if use_pkce else None
+        return cls(state=state, code_verifier=code_verifier, redirect_uri=redirect_uri)
+
+    def get_code_challenge(self) -> str | None:
+        """Generate PKCE code challenge (S256)"""
+        if not self.code_verifier:
+            return None
+        import base64
+        import hashlib
+        digest = hashlib.sha256(self.code_verifier.encode()).digest()
+        return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+class InstagramAuth:
+    """
+    Instagram Graph API OAuth 2.0 client with token management.
+    Supports short-lived -> long-lived token exchange and automatic refresh.
+    """
+
+    def __init__(self, config: InstagramAuthConfig, storage_path: str | Path | None = None):
+        self.config = config
+        self.storage_path = Path(storage_path) if storage_path else Path("tokens.json")
+        self._client: httpx.AsyncClient | None = None
+        self._tokens: TokenStorage | None = None
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(30.0, connect=10.0),
+                headers={"User-Agent": "PerfumeMarketingBot/1.0"},
+            )
+        return self._client
+
+    async def close(self) -> None:
+        if self._client:
+            await self._client.aclose()
+            self._client = None
+
+    def get_authorization_url(self, state: OAuthState | None = None, use_pkce: bool = True) -> tuple[str, OAuthState]:
+        """
+        Generate Instagram OAuth authorization URL.
+        Returns (url, state) for CSRF protection.
+        """
+        if state is None:
+            state = OAuthState.generate(self.config.redirect_uri, use_pkce)
+
+        params = {
+            "client_id": self.config.app_id,
+            "redirect_uri": self.config.redirect_uri,
+            "scope": ",".join(self.config.scopes),
+            "response_type": "code",
+            "state": state.state,
+            "auth_type": "rerequest",  # Re-request declined permissions
+        }
+
+        if use_pkce and state.code_verifier:
+            params["code_challenge"] = state.get_code_challenge()
+            params["code_challenge_method"] = "S256"
+
+        url = f"{self.config.auth_base_url}?{urlencode(params)}"
+        return url, state
+
+    async def exchange_code_for_token(self, code: str, state: OAuthState) -> TokenData:
+        """
+        Exchange authorization code for short-lived access token.
+        """
+        data = {
+            "client_id": self.config.app_id,
+            "client_secret": self.config.app_secret,
+            "redirect_uri": self.config.redirect_uri,
+            "code": code,
+        }
+
+        if state.code_verifier:
+            data["code_verifier"] = state.code_verifier
+
+        response = await self.client.post(self.config.token_url, data=data)
+        response.raise_for_status()
+        token_data = response.json()
+
+        return TokenData(
+            access_token=token_data["access_token"],
+            token_type=token_data.get("token_type", "Bearer"),
+            expires_in=token_data.get("expires_in"),
+            refresh_token=token_data.get("refresh_token"),
+            scope=token_data.get("scope"),
+        )
+
+    async def exchange_short_for_long_lived(self, short_token: str) -> TokenData:
+        """
+        Exchange short-lived token for long-lived token (60 days).
+        """
+        params = {
+            "grant_type": "fb_exchange_token",
+            "client_id": self.config.app_id,
+            "client_secret": self.config.app_secret,
+            "fb_exchange_token": short_token,
+        }
+
+        response = await self.client.get(self.config.token_url, params=params)
+        response.raise_for_status()
+        token_data = response.json()
+
+        return TokenData(
+            access_token=token_data["access_token"],
+            token_type=token_data.get("token_type", "Bearer"),
+            expires_in=token_data.get("expires_in", 5184000),  # 60 days default
+            refresh_token=token_data.get("refresh_token"),
+            scope=token_data.get("scope"),
+        )
+
+    async def refresh_long_lived_token(self, long_token: str) -> TokenData:
+        """
+        Refresh long-lived token (extends by 60 days from refresh date).
+        Must be called at least once per 60 days.
+        """
+        params = {
+            "grant_type": "fb_refresh_token",
+            "client_id": self.config.app_id,
+            "client_secret": self.config.app_secret,
+            "fb_refresh_token": long_token,
+        }
+
+        response = await self.client.get(self.config.token_url, params=params)
+        response.raise_for_status()
+        token_data = response.json()
+
+        return TokenData(
+            access_token=token_data["access_token"],
+            token_type=token_data.get("token_type", "Bearer"),
+            expires_in=token_data.get("expires_in", 5184000),
+            refresh_token=token_data.get("refresh_token"),
+            scope=token_data.get("scope"),
+        )
+
+    async def debug_token(self, token: str) -> dict[str, Any]:
+        """
+        Debug token to get metadata (user_id, scopes, expires_at, etc.)
+        """
+        params = {
+            "input_token": token,
+            "access_token": f"{self.config.app_id}|{self.config.app_secret}",
+        }
+
+        response = await self.client.get(self.config.debug_token_url, params=params)
+        response.raise_for_status()
+        return response.json()["data"]
+
+    async def get_user_info(self, token: str) -> User:
+        """
+        Get Instagram user info from access token.
+        """
+        params = {
+            "fields": "id,username,name,profile_picture_url,followers_count,follows_count,media_count,biography,website,is_business_account,is_verified",
+            "access_token": token,
+        }
+
+        response = await self.client.get(f"{self.config.graph_url}/me", params=params)
+        response.raise_for_status()
+        data = response.json()
+
+        return User(
+            id=data["id"],
+            username=data["username"],
+            name=data.get("name"),
+            profile_picture_url=data.get("profile_picture_url"),
+            followers_count=data.get("followers_count", 0),
+            follows_count=data.get("follows_count", 0),
+            media_count=data.get("media_count", 0),
+            biography=data.get("biography"),
+            website=data.get("website"),
+            is_business_account=data.get("is_business_account", False),
+            is_verified=data.get("is_verified", False),
+        )
+
+    async def get_page_tokens(self, user_token: str) -> dict[str, TokenData]:
+        """
+        Get page access tokens for all pages user manages.
+        """
+        params = {
+            "fields": "id,name,access_token,instagram_business_account{id}",
+            "access_token": user_token,
+        }
+
+        response = await self.client.get(f"{self.config.graph_url}/me/accounts", params=params)
+        response.raise_for_status()
+        data = response.json()
+
+        page_tokens = {}
+        instagram_business_account_id = None
+
+        for page in data.get("data", []):
+            page_id = page["id"]
+            page_token = TokenData(
+                access_token=page["access_token"],
+                expires_in=5184000,  # Page tokens are long-lived
+            )
+            page_tokens[page_id] = page_token
+
+            if "instagram_business_account" in page:
+                instagram_business_account_id = page["instagram_business_account"]["id"]
+
+        return {
+            "page_tokens": page_tokens,
+            "instagram_business_account_id": instagram_business_account_id,
+        }
+
+    async def get_instagram_account(self, page_token: str, page_id: str) -> dict[str, Any] | None:
+        """
+        Get Instagram Business Account linked to a Facebook Page.
+        """
+        params = {
+            "fields": "instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}",
+            "access_token": page_token,
+        }
+
+        response = await self.client.get(f"{self.config.graph_url}/{page_id}", params=params)
+        response.raise_for_status()
+        data = response.json()
+
+        return data.get("instagram_business_account")
+
+    def load_tokens(self) -> TokenStorage | None:
+        """Load tokens from storage file."""
+        if not self.storage_path.exists():
+            return None
+
+        with open(self.storage_path) as f:
+            data = json.load(f)
+
+        tokens = TokenStorage(
+            user_id=data["user_id"],
+            instagram_token=TokenData.from_dict(data["instagram_token"]) if data.get("instagram_token") else None,
+            facebook_token=TokenData.from_dict(data["facebook_token"]) if data.get("facebook_token") else None,
+            page_tokens={k: TokenData.from_dict(v) for k, v in data.get("page_tokens", {}).items()},
+            instagram_business_account_id=data.get("instagram_business_account_id"),
+            facebook_page_ids=data.get("facebook_page_ids", []),
+            updated_at=datetime.fromisoformat(data["updated_at"]),
+        )
+        self._tokens = tokens
+        return tokens
+
+    def save_tokens(self, tokens: TokenStorage) -> None:
+        """Save tokens to storage file."""
+        tokens.updated_at = datetime.utcnow()
+        data = {
+            "user_id": tokens.user_id,
+            "instagram_token": tokens.instagram_token.to_dict() if tokens.instagram_token else None,
+            "facebook_token": tokens.facebook_token.to_dict() if tokens.facebook_token else None,
+            "page_tokens": {k: v.to_dict() for k, v in tokens.page_tokens.items()},
+            "instagram_business_account_id": tokens.instagram_business_account_id,
+            "facebook_page_ids": tokens.facebook_page_ids,
+            "updated_at": tokens.updated_at.isoformat(),
+        }
+
+        # Write atomically
+        temp_path = self.storage_path.with_suffix(".tmp")
+        with open(temp_path, "w") as f:
+            json.dump(data, f, indent=2)
+        temp_path.replace(self.storage_path)
+        self._tokens = tokens
+
+    async def ensure_valid_token(self, token: TokenData, refresh_func) -> TokenData:
+        """
+        Ensure token is valid, refresh if needed.
+        """
+        if not token.is_expired:
+            return token
+
+        # Try to refresh
+        try:
+            new_token = await refresh_func(token.access_token)
+            return new_token
+        except Exception:
+            # If refresh fails, return original (will fail on use)
+            return token
+
+    async def get_valid_instagram_token(self) -> TokenData | None:
+        """Get valid Instagram token, refreshing if needed."""
+        if not self._tokens:
+            self.load_tokens()
+
+        if not self._tokens or not self._tokens.instagram_token:
+            return None
+
+        return await self.ensure_valid_token(
+            self._tokens.instagram_token,
+            self.refresh_long_lived_token,
+        )
+
+    async def get_valid_facebook_token(self) -> TokenData | None:
+        """Get valid Facebook user token, refreshing if needed."""
+        if not self._tokens:
+            self.load_tokens()
+
+        if not self._tokens or not self._tokens.facebook_token:
+            return None
+
+        return await self.ensure_valid_token(
+            self._tokens.facebook_token,
+            self.refresh_long_lived_token,
+        )
+
+    async def get_valid_page_token(self, page_id: str) -> TokenData | None:
+        """Get valid page token, refreshing if needed."""
+        if not self._tokens:
+            self.load_tokens()
+
+        if not self._tokens or page_id not in self._tokens.page_tokens:
+            return None
+
+        return await self.ensure_valid_token(
+            self._tokens.page_tokens[page_id],
+            self.refresh_long_lived_token,
+        )
+
+
+class TokenManager:
+    """
+    High-level token manager for multi-account setups.
+    Handles token rotation, storage, and validation.
+    """
+
+    def __init__(self, auth: InstagramAuth):
+        self.auth = auth
+
+    async def initialize_from_code(self, code: str, state: OAuthState) -> TokenStorage:
+        """
+        Complete OAuth flow: code -> short token -> long token -> page tokens.
+        """
+        # Exchange code for short-lived token
+        short_token = await self.auth.exchange_code_for_token(code, state)
+
+        # Exchange for long-lived token
+        long_token = await self.auth.exchange_short_for_long_lived(short_token.access_token)
+
+        # Get user info
+        user = await self.auth.get_user_info(long_token.access_token)
+
+        # Get page tokens
+        page_data = await self.auth.get_page_tokens(long_token.access_token)
+
+        # Create storage
+        storage = TokenStorage(
+            user_id=user.id,
+            instagram_token=long_token,
+            facebook_token=long_token,  # Same token works for both
+            page_tokens=page_data["page_tokens"],
+            instagram_business_account_id=page_data["instagram_business_account_id"],
+            facebook_page_ids=list(page_data["page_tokens"].keys()),
+        )
+
+        self.auth.save_tokens(storage)
+        return storage
+
+    async def refresh_all_tokens(self) -> TokenStorage:
+        """Refresh all stored tokens."""
+        if not self.auth._tokens:
+            self.auth.load_tokens()
+
+        if not self.auth._tokens:
+            raise ValueError("No tokens stored")
+
+        tokens = self.auth._tokens
+
+        # Refresh Instagram token
+        if tokens.instagram_token and tokens.instagram_token.is_expired:
+            tokens.instagram_token = await self.auth.refresh_long_lived_token(tokens.instagram_token.access_token)
+
+        # Refresh Facebook token
+        if tokens.facebook_token and tokens.facebook_token.is_expired:
+            tokens.facebook_token = await self.auth.refresh_long_lived_token(tokens.facebook_token.access_token)
+
+        # Refresh page tokens
+        for page_id, page_token in tokens.page_tokens.items():
+            if page_token.is_expired:
+                tokens.page_tokens[page_id] = await self.auth.refresh_long_lived_token(page_token.access_token)
+
+        tokens.updated_at = datetime.utcnow()
+        self.auth.save_tokens(tokens)
+        return tokens
+
+    def get_active_tokens(self) -> dict[str, TokenData]:
+        """Get all non-expired tokens."""
+        if not self.auth._tokens:
+            self.auth.load_tokens()
+
+        if not self.auth._tokens:
+            return {}
+
+        active = {}
+        tokens = self.auth._tokens
+
+        if tokens.instagram_token and not tokens.instagram_token.is_expired:
+            active["instagram"] = tokens.instagram_token
+
+        if tokens.facebook_token and not tokens.facebook_token.is_expired:
+            active["facebook"] = tokens.facebook_token
+
+        for page_id, page_token in tokens.page_tokens.items():
+            if not page_token.is_expired:
+                active[f"page_{page_id}"] = page_token
+
+        return active

@@ -1,0 +1,387 @@
+"""
+Recruiter Responder - handles inbound messages from recruiters.
+"""
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class MessageType(Enum):
+    INBOUND = "inbound"
+    OUTBOUND = "outbound"
+    AUTO_REPLY = "auto_reply"
+
+
+class MessageIntent(Enum):
+    INTEREST = "interest"
+    INTERVIEW_REQUEST = "interview_request"
+    OFFER = "offer"
+    REJECTION = "rejection"
+    MORE_INFO = "more_info"
+    SCHEDULING = "scheduling"
+    NEGOTIATION = "negotiation"
+    SPAM = "spam"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class RecruiterMessage:
+    """Recruiter message with analysis."""
+    message_id: str
+    source: str  # linkedin, email, etc.
+    recruiter_name: str
+    company: str
+    job_title: str = ""
+    job_id: str = ""
+    content: str = ""
+    received_date: datetime = None
+    intent: MessageIntent = MessageIntent.UNKNOWN
+    sentiment: str = "neutral"
+    requires_response: bool = True
+    response_template: str = ""
+    metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.received_date is None:
+            self.received_date = datetime.now()
+
+
+@dataclass
+class ResponseDraft:
+    """Draft response to recruiter."""
+    message_id: str
+    template: str
+    content: str
+    tone: str = "professional"
+    placeholders: dict = field(default_factory=dict)
+    approved: bool = False
+
+
+class RecruiterResponder:
+    """Analyze and respond to recruiter messages."""
+
+    INTENT_KEYWORDS = {
+        MessageIntent.INTEREST: ['interested', 'interest', 'profile', 'background', 'experience', 'reach out', 'connect'],
+        MessageIntent.INTERVIEW_REQUEST: ['interview', 'chat', 'call', 'meet', 'schedule', 'availability', 'time', 'calendar'],
+        MessageIntent.OFFER: ['offer', 'compensation', 'salary', 'package', 'benefits', 'join', 'welcome'],
+        MessageIntent.REJECTION: ['unfortunately', 'not selected', 'not moving forward', 'other candidates', 'reject'],
+        MessageIntent.MORE_INFO: ['more information', 'details', 'cv', 'resume', 'portfolio', 'linkedin', 'github'],
+        MessageIntent.SCHEDULING: ['schedule', 'calendar', 'availability', 'time slot', 'zoom', 'teams', 'meet'],
+        MessageIntent.NEGOTIATION: ['negotiate', 'salary', 'compensation', 'counter', 'expectations', 'range'],
+    }
+
+    TEMPLATES = {
+        'interest_thanks': {
+            'name': 'Thank You for Interest',
+            'content': """Hi {recruiter_name},
+
+Thank you for reaching out about the {job_title} position at {company}. I appreciate your interest in my background.
+
+{match_statement}
+
+I'd be happy to learn more about the role and the team. What would be the next steps?
+
+Best regards,
+{candidate_name}""",
+            'placeholders': ['recruiter_name', 'job_title', 'company', 'match_statement', 'candidate_name']
+        },
+        'interview_confirm': {
+            'name': 'Interview Confirmation',
+            'content': """Hi {recruiter_name},
+
+Thank you for the interview invitation for the {job_title} role at {company}. I'm excited about the opportunity.
+
+{availability_statement}
+
+Please let me know if you need any additional information from my side before our conversation.
+
+Best regards,
+{candidate_name}""",
+            'placeholders': ['recruiter_name', 'job_title', 'company', 'availability_statement', 'candidate_name']
+        },
+        'info_request': {
+            'name': 'Provide Additional Information',
+            'content': """Hi {recruiter_name},
+
+Thank you for your message. As requested, here's additional information:
+
+{additional_info}
+
+Please let me know if you need anything else.
+
+Best regards,
+{candidate_name}""",
+            'placeholders': ['recruiter_name', 'additional_info', 'candidate_name']
+        },
+        'negotiation': {
+            'name': 'Salary Negotiation',
+            'content': """Hi {recruiter_name},
+
+Thank you for the offer for the {job_title} position. I'm very excited about the opportunity to join {company}.
+
+{counter_statement}
+
+I'm confident we can find a package that works for both of us. Looking forward to your thoughts.
+
+Best regards,
+{candidate_name}""",
+            'placeholders': ['recruiter_name', 'job_title', 'company', 'counter_statement', 'candidate_name']
+        },
+        'polite_decline': {
+            'name': 'Polite Decline',
+            'content': """Hi {recruiter_name},
+
+Thank you for thinking of me for the {job_title} role at {company}.
+
+{decline_reason}
+
+I wish you the best in finding the right candidate.
+
+Best regards,
+{candidate_name}""",
+            'placeholders': ['recruiter_name', 'job_title', 'company', 'decline_reason', 'candidate_name']
+        }
+    }
+
+    def __init__(self, cv_path: str = None, templates_dir: str = None):
+        self.cv_path = cv_path
+        self.cv_data = {}
+        if cv_path:
+            from core.cv.parser import CVParser
+            parser = CVParser()
+            self.cv_data = parser.parse(cv_path)
+
+        self.messages_log = Path("output") / "recruiter" / "messages.jsonl"
+        self.messages_log.parent.mkdir(parents=True, exist_ok=True)
+
+    def analyze_message(self, message: RecruiterMessage) -> RecruiterMessage:
+        """Analyze incoming message for intent and sentiment."""
+        content_lower = message.content.lower()
+
+        # Detect intent
+        intent_scores = {}
+        for intent, keywords in self.INTENT_KEYWORDS.items():
+            score = sum(1 for kw in keywords if kw in content_lower)
+            if score > 0:
+                intent_scores[intent] = score
+
+        if intent_scores:
+            message.intent = max(intent_scores, key=intent_scores.get)
+
+        # Detect sentiment
+        positive_words = ['excited', 'great', 'impressed', 'strong', 'excellent', 'perfect', 'love', 'happy', 'pleased', 'thrilled']
+        negative_words = ['unfortunately', 'reject', 'decline', 'not selected', 'disappointed', 'sorry', 'regret']
+
+        pos_count = sum(1 for w in positive_words if w in content_lower)
+        neg_count = sum(1 for w in negative_words if w in content_lower)
+
+        if pos_count > neg_count:
+            message.sentiment = "positive"
+        elif neg_count > pos_count:
+            message.sentiment = "negative"
+        else:
+            message.sentiment = "neutral"
+
+        # Determine if response needed
+        message.requires_response = message.intent in [
+            MessageIntent.INTEREST, MessageIntent.INTERVIEW_REQUEST,
+            MessageIntent.MORE_INFO, MessageIntent.SCHEDULING,
+            MessageIntent.NEGOTIATION, MessageIntent.OFFER
+        ]
+
+        # Select appropriate template
+        message.response_template = self._select_template(message.intent)
+
+        return message
+
+    def _select_template(self, intent: MessageIntent) -> str:
+        """Select response template based on intent."""
+        template_map = {
+            MessageIntent.INTEREST: 'interest_thanks',
+            MessageIntent.INTERVIEW_REQUEST: 'interview_confirm',
+            MessageIntent.MORE_INFO: 'info_request',
+            MessageIntent.SCHEDULING: 'interview_confirm',
+            MessageIntent.NEGOTIATION: 'negotiation',
+            MessageIntent.OFFER: 'negotiation',
+            MessageIntent.REJECTION: 'polite_decline'
+        }
+        return template_map.get(intent, 'interest_thanks')
+
+    def generate_response(self, message: RecruiterMessage, candidate_name: str = None) -> ResponseDraft:
+        """Generate a response draft for a message."""
+        if not candidate_name:
+            candidate_name = self.cv_data.get('personal_info', {}).get('name', 'Candidate')
+
+        template_name = message.response_template
+        template = self.TEMPLATES.get(template_name, self.TEMPLATES['interest_thanks'])
+
+        # Build placeholders
+        placeholders = {
+            'candidate_name': candidate_name,
+            'recruiter_name': message.recruiter_name or 'there',
+            'job_title': message.job_title or 'the position',
+            'company': message.company or 'your company'
+        }
+
+        # Add intent-specific placeholders
+        if template_name == 'interest_thanks':
+            placeholders['match_statement'] = self._generate_match_statement(message)
+        elif template_name == 'interview_confirm':
+            placeholders['availability_statement'] = self._generate_availability()
+        elif template_name == 'info_request':
+            placeholders['additional_info'] = self._generate_additional_info(message)
+        elif template_name == 'negotiation':
+            placeholders['counter_statement'] = self._generate_counter_statement(message)
+        elif template_name == 'polite_decline':
+            placeholders['decline_reason'] = self._generate_decline_reason(message)
+
+        # Fill template
+        content = template['content']
+        for key, value in placeholders.items():
+            content = content.replace(f'{{{key}}}', value)
+
+        return ResponseDraft(
+            message_id=message.message_id,
+            template=template_name,
+            content=content,
+            placeholders=placeholders
+        )
+
+    def _generate_match_statement(self, message: RecruiterMessage) -> str:
+        """Generate a statement about skill match."""
+        if not self.cv_data:
+            return "My background aligns well with what you're looking for."
+
+        skills = self.cv_data.get('skills', [])[:3]
+        if skills:
+            return f"My experience with {', '.join(skills)} aligns well with this role."
+        return "My background aligns well with what you're looking for."
+
+    def _generate_availability(self) -> str:
+        return "I'm available for a call most weekdays between 9 AM - 6 PM EST. Please let me know what works best for your schedule."
+
+    def _generate_additional_info(self, message: RecruiterMessage) -> str:
+        info = []
+        personal = self.cv_data.get('personal_info', {})
+
+        if personal.get('linkedin'):
+            info.append(f"LinkedIn: {personal['linkedin']}")
+        if personal.get('github'):
+            info.append(f"GitHub: {personal['github']}")
+
+        skills = self.cv_data.get('skills', [])[:10]
+        if skills:
+            info.append(f"Key skills: {', '.join(skills)}")
+
+        return "\n".join(info) if info else "Please find my CV attached for more details."
+
+    def _generate_counter_statement(self, message: RecruiterMessage) -> str:
+        return "Based on my experience and market research, I was expecting a salary in the range of $X-$Y. However, I'm open to discussing the total compensation package including equity, benefits, and growth opportunities."
+
+    def _generate_decline_reason(self, message: RecruiterMessage) -> str:
+        reasons = [
+            "I'm currently focused on opportunities that align more closely with my specialization in {top_skills}.",
+            "I've decided to pursue another opportunity that better matches my current career goals.",
+            "The role doesn't align with my preferred work mode/location at this time."
+        ]
+        return reasons[0].format(top_skills=', '.join(self.cv_data.get('skills', [])[:2]))
+
+    def log_message(self, message: RecruiterMessage):
+        """Log message to file."""
+        data = {
+            'message_id': message.message_id,
+            'source': message.source,
+            'recruiter_name': message.recruiter_name,
+            'company': message.company,
+            'job_title': message.job_title,
+            'job_id': message.job_id,
+            'content': message.content,
+            'received_date': message.received_date.isoformat(),
+            'intent': message.intent.value,
+            'sentiment': message.sentiment,
+            'requires_response': message.requires_response,
+            'response_template': message.response_template,
+            'metadata': message.metadata
+        }
+
+        with open(self.messages_log, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(data, ensure_ascii=False) + '\n')
+
+    def get_message_history(self, company: str = None, recruiter: str = None) -> list[RecruiterMessage]:
+        """Get message history, optionally filtered."""
+        messages = []
+        if self.messages_log.exists():
+            with open(self.messages_log, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            data = json.loads(line)
+                            if company and data['company'].lower() != company.lower():
+                                continue
+                            if recruiter and data['recruiter_name'].lower() != recruiter.lower():
+                                continue
+                            data['received_date'] = datetime.fromisoformat(data['received_date'])
+                            data['intent'] = MessageIntent(data['intent'])
+                            messages.append(RecruiterMessage(**data))
+                        except:
+                            pass
+        return messages
+
+    def prepare_negotiation_points(self, job_title: str, company: str) -> dict:
+        """Prepare talking points for salary negotiation."""
+        cv_years = 0
+        for exp in self.cv_data.get('experience', []):
+            if exp.get('start_date') and exp.get('end_date'):
+                try:
+                    start = int(exp['start_date'][:4])
+                    end_str = exp['end_date'].lower()
+                    if 'present' in end_str:
+                        end = 2025
+                    else:
+                        end = int(end_str[:4])
+                    cv_years += max(0, end - start)
+                except:
+                    pass
+
+        return {
+            'years_experience': cv_years,
+            'key_skills': self.cv_data.get('skills', [])[:5],
+            'achievements': [exp.get('description', '')[:200] for exp in self.cv_data.get('experience', [])[:2]],
+            'market_research_note': f"Research {job_title} salaries at {company} on Glassdoor/Levels.fyi",
+            'total_comp_components': ['base salary', 'equity/RSUs', 'bonus', 'benefits', 'learning budget', 'remote work'],
+            'talking_points': [
+                f"{cv_years}+ years of relevant experience",
+                f"Proven track record in {', '.join(self.cv_data.get('skills', [])[:3])}",
+                "Strong alignment with role requirements",
+                "Commitment to long-term growth at company"
+            ]
+        }
+
+
+if __name__ == "__main__":
+    import sys
+
+    responder = RecruiterResponder("cv.pdf")
+
+    # Test message
+    msg = RecruiterMessage(
+        message_id="msg_001",
+        source="linkedin",
+        recruiter_name="John Smith",
+        company="TechCorp",
+        job_title="Senior Python Engineer",
+        content="Hi, I came across your profile and was impressed by your Python and AWS experience. We have a Senior Python Engineer role that might be a great fit. Interested in a quick chat?"
+    )
+
+    analyzed = responder.analyze_message(msg)
+    print(f"Intent: {analyzed.intent}")
+    print(f"Sentiment: {analyzed.sentiment}")
+    print(f"Requires response: {analyzed.requires_response}")
+
+    draft = responder.generate_response(analyzed)
+    print(f"\nDraft:\n{draft.content}")

@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""
+Jinja2 template syntax validation for pre-commit hook.
+Validates all .j2 and .jinja2 template files for syntax errors.
+"""
+
+import sys
+from pathlib import Path
+
+try:
+    from jinja2 import Environment, TemplateSyntaxError, meta
+except ImportError:
+    print("ERROR: jinja2 not installed. Run: pip install jinja2")
+    sys.exit(1)
+
+
+def validate_template(filepath: Path) -> tuple[bool, list[str]]:
+    """Validate a single Jinja2 template file."""
+    errors = []
+    try:
+        content = filepath.read_text(encoding='utf-8')
+        env = Environment()
+        env.parse(content)
+    except TemplateSyntaxError as e:
+        errors.append(f"Line {e.lineno}: {e.message}")
+    except Exception as e:
+        errors.append(f"Parse error: {e}")
+
+    return len(errors) == 0, errors
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: lint_jinja2.py <file1.j2> [file2.j2 ...]")
+        return 1
+
+    all_passed = True
+
+    for arg in sys.argv[1:]:
+        filepath = Path(arg)
+        if not filepath.exists():
+            print(f"❌ {arg}: File not found")
+            all_passed = False
+            continue
+
+        passed, errors = validate_template(filepath)
+        if passed:
+            print(f"✅ {arg}")
+        else:
+            print(f"❌ {arg}")
+            for error in errors:
+                print(f"   {error}")
+            all_passed = False
+
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

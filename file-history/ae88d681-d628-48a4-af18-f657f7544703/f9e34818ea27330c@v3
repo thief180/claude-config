@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Hook PostToolUse: Escanea output por PII, cookies, tokens, credenciales y alerta/sanitiza.
+No bloquea — solo alerta y loggea para auditoría.
+"""
+import json, re, sys, hashlib
+from datetime import datetime
+
+# Patrones de secrets/PII
+SECRET_PATTERNS = [
+    (r"(?i)(li_at|li_rm|jsessionid|csrf_token)\s*[:=]\s*[\"']?([a-zA-Z0-9_\-%=]+)[\"']?", "linkedin_cookie"),
+    (r"(?i)(access_token|refresh_token|api_key|secret_key|password)\s*[:=]\s*[\"']?([a-zA-Z0-9_\-%=]+)[\"']?", "credential"),
+    (r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "jwt_token"),
+    (r"\b[A-Za-z0-9+/]{40,}={0,2}\b", "base64_token"),
+    (r"\b\d{3}[-.]?\d{3}[-.]?\d{4}\b", "phone_number"),
+    (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b", "email"),
+    (r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "ipv4"),
+]
+
+# Patrones de PII de terceros (recruiters, companies)
+THIRD_PARTY_PII = [
+    (r"(?i)(recruiter|hiring manager|hr)\s*[:@]\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)", "recruiter_name"),
+    (r"(?i)(interview(?:er)?)\s*(?:is|will be)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)", "interviewer_name"),
+]
+
+def defang(text: str) -> str:
+    """Sanitizar output para logs seguros"""
+    # URLs
+    text = re.sub(r"https?://", "hxxp://", text)
+    # IPs
+    text = re.sub(r"\b(\d{1,3}\.){3}\d{1,3}\b", lambda m: m.group(0).replace(".", "[.]"), text)
+    # Hashes/tokens largos
+    text = re.sub(r"\b([a-fA-F0-9]{32,64})\b", lambda m: m.group(0)[:8] + "[...]" + m.group(0)[-8:], text)
+    # Emails
+    text = re.sub(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Z|a-z]{2,})\b", r"\1@[DOMAIN]", text)
+    # Phones
+    text = re.sub(r"\b\d{3}[-.]?\d{3}[-.]?\d{4}\b", "[PHONE]", text)
+    return text
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+        tool_name = data.get("tool_name", "")
+        tool_output = data.get("tool_output", "")
+    except Exception:
+        return
+
+    output_str = str(tool_output)
+    findings = []
+
+    # 1. Buscar secrets/credentials
+    for pattern, ftype in SECRET_PATTERNS:
+        for match in re.finditer(pattern, output_str):
+            matched = match.group(0)
+            # No alertar por emails/phones propios del candidato (están en CV)
+            if ftype in ("email", "phone_number") and ("luciano.sthioul" in matched or "56 9 7702" in matched):
+                continue
+            findings.append({
+                "type": ftype,
+                "match": matched[:100],
+                "position": match.start(),
+                "severity": "high" if ftype in ("linkedin_cookie", "credential", "jwt_token") else "medium"
+            })
+
+    # 2. Buscar PII de terceros
+    for pattern, ftype in THIRD_PARTY_PII:
+        for match in re.finditer(pattern, output_str):
+            findings.append({
+                "type": ftype,
+                "match": match.group(0)[:100],
+                "position": match.start(),
+                "severity": "medium"
+            })
+
+    if findings:
+        print(f"[OPSEC ALERT] {len(findings)} findings in output:", file=sys.stderr)
+        for f in findings:
+            print(f"  - {f['type']} (severity: {f['severity']}): {f['match']}", file=sys.stderr)
+
+        # Log a archivo OPSEC (sanitizado)
+        log_entry = {
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "tool": tool_name,
+            "findings_count": len(findings),
+            "findings": [{"type": f["type"], "severity": f["severity"], "match_hash": hashlib.sha256(f["match"].encode()).hexdigest()[:16]} for f in findings],
+            "output_hash": hashlib.sha256(output_str.encode()).hexdigest()[:16]
+        }
+        with open("logs/opsec.log", "a") as f:
+            f.write(json.dumps(log_entry) + "\n")
+
+        # Si hay secrets críticos, alertar más fuerte
+        critical = [f for f in findings if f["severity"] == "high"]
+        if critical:
+            print(f"[OPSEC CRITICAL] {len(critical)} high-severity secrets detected!", file=sys.stderr)
+
+    # operations.log es manejado por log_evidence.py - no duplicar aquí
+
+if __name__ == "__main__":
+    main()

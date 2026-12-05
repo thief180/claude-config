@@ -1,0 +1,133 @@
+# Nginx Load Balancer for Playwright Browser Pool
+# Distributes MCP connections across 8 Playwright instances
+
+events {
+    worker_connections 1024;
+    use epoll;
+    multi_accept on;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    # Logging
+    log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                    '$status $body_bytes_sent "$http_referer" '
+                    '"$http_user_agent" "$http_x_forwarded_for"';
+    access_log /var/log/nginx/access.log main;
+    error_log /var/log/nginx/error.log warn;
+
+    # Performance
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    keepalive_requests 1000;
+    types_hash_max_size 2048;
+    client_max_body_size 50M;
+    client_body_buffer_size 128k;
+
+    # Gzip
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css text/xml text/javascript application/javascript application/xml+rss application/json;
+
+    # Upstream: Playwright Pool (8 instances)
+    upstream playwright_pool {
+        least_conn;
+        server playwright-pool-1:3003 weight=1 max_fails=3 fail_timeout=30s;
+        server playwright-pool-2:3004 weight=1 max_fails=3 fail_timeout=30s;
+        server playwright-pool-3:3005 weight=1 max_fails=3 fail_timeout=30s;
+        server playwright-pool-4:3006 weight=1 max_fails=3 fail_timeout=30s;
+        server playwright-pool-5:3007 weight=1 max_fails=3 fail_timeout=30s;
+        server playwright-pool-6:3008 weight=1 max_fails=3 fail_timeout=30s;
+        server playwright-pool-7:3009 weight=1 max_fails=3 fail_timeout=30s;
+        server playwright-pool-8:3010 weight=1 max_fails=3 fail_timeout=30s;
+
+        keepalive 32;
+    }
+
+    # Health check endpoint
+    server {
+        listen 8080;
+        server_name localhost;
+
+        location /health {
+            access_log off;
+            return 200 "healthy\n";
+            add_header Content-Type text/plain;
+        }
+
+        location /metrics {
+            access_log off;
+            stub_status on;
+            allow 172.28.0.0/16;
+            deny all;
+        }
+    }
+
+    # MCP Server Proxy (ports 3003-3010)
+    server {
+        listen 3003;
+        listen 3004;
+        listen 3005;
+        listen 3006;
+        listen 3007;
+        listen 3008;
+        listen 3009;
+        listen 3010;
+        server_name playwright-mcp;
+
+        # WebSocket support for MCP
+        location / {
+            proxy_pass http://playwright_pool;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            # Timeouts
+            proxy_connect_timeout 60s;
+            proxy_send_timeout 300s;
+            proxy_read_timeout 300s;
+
+            # Buffering
+            proxy_buffering off;
+            proxy_cache off;
+        }
+
+        # Health check for each instance
+        location /health {
+            access_log off;
+            proxy_pass http://playwright_pool/health;
+            proxy_connect_timeout 5s;
+            proxy_read_timeout 10s;
+        }
+    }
+
+    # Rate limiting for browser pool API
+    limit_req_zone $binary_remote_addr zone=browser_api:10m rate=100r/s;
+    limit_conn_zone $binary_remote_addr zone=browser_conn:10m;
+
+    # API Rate Limited Proxy (for direct API calls)
+    server {
+        listen 8082;
+        server_name browser-api;
+
+        location / {
+            limit_req zone=browser_api burst=200 nodelay;
+            limit_conn browser_conn 50;
+
+            proxy_pass http://playwright_pool;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+    }
+}

@@ -1,0 +1,144 @@
+﻿#!/usr/bin/env python3
+"""
+log_session.py - Session Activity Logging
+
+PostToolUse hook that logs all coaching activity to JSONL format.
+Supports --finalize flag for session end summary.
+"""
+
+import hashlib
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+LOG_DIR = Path(__file__).parent.parent.parent / "logs"
+LOG_DIR.mkdir(exist_ok=True)
+
+OPERATIONS_LOG = LOG_DIR / "operations.jsonl"
+FINDINGS_LOG = LOG_DIR / "findings.jsonl"
+SESSIONS_LOG = LOG_DIR / "sessions.jsonl"
+
+
+def compute_hash(data: str) -> str:
+    """Compute SHA256 hash of data."""
+    return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+def get_env_vars() -> dict[str, str]:
+    """Extract relevant environment variables."""
+    env_vars = {}
+    for key in ["LOL_COACH_PHASE", "LOL_COACH_PATCH", "LOL_COACH_ELO",
+                "LOL_COACH_CHAMPIONS", "LOL_COACH_ROLES", "LOL_COACH_SESSION_ID"]:
+        if key in os.environ:
+            env_vars[key] = os.environ[key]
+    return env_vars
+
+
+def log_operation(tool_name: str, tool_input: dict, tool_output: dict,
+                  exit_code: int, duration_ms: int) -> None:
+    """Log a single tool operation."""
+    entry = {
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "tool": tool_name,
+        "phase": os.environ.get("LOL_COACH_PHASE", "unknown"),
+        "session_id": os.environ.get("LOL_COACH_SESSION_ID", "unknown"),
+        "input_hash": compute_hash(json.dumps(tool_input, sort_keys=True)),
+        "output_hash": compute_hash(json.dumps(tool_output, sort_keys=True)) if tool_output else "",
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        "env": get_env_vars()
+    }
+
+    with open(OPERATIONS_LOG, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def log_finding(finding: dict) -> None:
+    """Log a coaching finding."""
+    entry = {
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "session_id": os.environ.get("LOL_COACH_SESSION_ID", "unknown"),
+        **finding
+    }
+
+    with open(FINDINGS_LOG, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def log_session_summary(finalize: bool = False) -> None:
+    """Log session start/end summary."""
+    session_id = os.environ.get("LOL_COACH_SESSION_ID", f"SES-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}")
+
+    if finalize:
+        entry = {
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "event": "session_end",
+            "session_id": session_id,
+            "phase": os.environ.get("LOL_COACH_PHASE", "unknown"),
+            "patch": os.environ.get("LOL_COACH_PATCH", "unknown"),
+            "elo": os.environ.get("LOL_COACH_ELO", "unknown"),
+            "champions": os.environ.get("LOL_COACH_CHAMPIONS", "unknown"),
+            "roles": os.environ.get("LOL_COACH_ROLES", "unknown")
+        }
+    else:
+        entry = {
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "event": "session_start",
+            "session_id": session_id,
+            "phase": os.environ.get("LOL_COACH_PHASE", "unknown"),
+            "patch": os.environ.get("LOL_COACH_PATCH", "unknown"),
+            "elo": os.environ.get("LOL_COACH_ELO", "unknown"),
+            "champions": os.environ.get("LOL_COACH_CHAMPIONS", "unknown"),
+            "roles": os.environ.get("LOL_COACH_ROLES", "unknown")
+        }
+
+    with open(SESSIONS_LOG, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--finalize", action="store_true", help="Log session end")
+    args = parser.parse_args()
+
+    try:
+        if args.finalize:
+            log_session_summary(finalize=True)
+            sys.exit(0)
+
+        # Read tool input from stdin
+        input_data = json.load(sys.stdin)
+
+        tool_name = input_data.get("tool_name", "unknown")
+        tool_input = input_data.get("tool_input", {})
+        tool_output = input_data.get("tool_output", {})
+        exit_code = input_data.get("exit_code", 0)
+        duration_ms = input_data.get("duration_ms", 0)
+
+        # Log operation
+        log_operation(tool_name, tool_input, tool_output, exit_code, duration_ms)
+
+        # Check if output contains a finding (structured coaching feedback)
+        if isinstance(tool_output, dict):
+            if "findings" in tool_output:
+                for finding in tool_output["findings"]:
+                    log_finding(finding)
+            elif all(k in tool_output for k in ["id", "coach", "phase", "category"]):
+                # Single finding object
+                log_finding(tool_output)
+
+        sys.exit(0)
+
+    except json.JSONDecodeError:
+        sys.exit(0)
+    except Exception as e:
+        print(f"Session logging error: {e}", file=sys.stderr)
+        sys.exit(0)  # Don't block on logging errors
+
+
+if __name__ == "__main__":
+    main()

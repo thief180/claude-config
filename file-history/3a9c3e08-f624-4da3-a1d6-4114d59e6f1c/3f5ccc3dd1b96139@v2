@@ -1,0 +1,244 @@
+// Prisma types imported via @prisma/client in package.json
+
+export interface FilterParams {
+  search?: string;
+  filters?: Record<string, unknown>;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+/**
+ * Build Prisma where clause from filter params
+ */
+export function buildWhereClause<T extends Record<string, unknown>>(
+  params: FilterParams,
+  searchFields: string[] = []
+): Record<string, unknown> {
+  const conditions: Record<string, unknown> = {};
+
+  // Text search across multiple fields
+  if (params.search && searchFields.length > 0) {
+    conditions.OR = searchFields.map(field => ({
+      [field]: { contains: params.search, mode: 'insensitive' },
+    }));
+  }
+
+  // Exact match filters
+  if (params.filters) {
+    for (const [key, value] of Object.entries(params.filters)) {
+      if (value !== undefined && value !== null && value !== '') {
+        // Handle special filter operators
+        if (typeof value === 'object' && value !== null) {
+          const filterObj = value as Record<string, unknown>;
+          if ('eq' in filterObj) conditions[key] = filterObj.eq;
+          else if ('in' in filterObj) conditions[key] = { in: filterObj.in };
+          else if ('gte' in filterObj || 'lte' in filterObj) {
+            const existing = (conditions[key] as Record<string, unknown>) || {};
+            if ('gte' in filterObj) conditions[key] = { ...existing, gte: filterObj.gte };
+            if ('lte' in filterObj) conditions[key] = { ...existing, lte: filterObj.lte };
+          }
+        } else {
+          conditions[key] = value;
+        }
+      }
+    }
+  }
+
+  // Date range filter
+  if (params.dateFrom || params.dateTo) {
+    const dateField = params.filters?.dateField as string || 'createdAt';
+    conditions[dateField] = {};
+    const existing = (conditions[dateField] as Record<string, unknown>) || {};
+    if (params.dateFrom) conditions[dateField] = { ...existing, gte: new Date(params.dateFrom) };
+    if (params.dateTo) conditions[dateField] = { ...existing, lte: new Date(params.dateTo) };
+  }
+
+  return conditions;
+}
+
+/**
+ * Build product filters
+ */
+export interface ProductFilters {
+  categoryId?: string;
+  brandId?: string;
+  supplierId?: string;
+  status?: string[];
+  minPrice?: number;
+  maxPrice?: number;
+  inStock?: boolean;
+  onSale?: boolean;
+  tags?: string[];
+}
+
+export function buildProductWhereClause(filters: ProductFilters, search?: string) {
+  const conditions: Record<string, unknown> = {};
+
+  if (filters.categoryId) conditions.categoryId = filters.categoryId;
+  if (filters.brandId) conditions.brandId = filters.brandId;
+  if (filters.supplierId) conditions.supplierId = filters.supplierId;
+  if (filters.status?.length) conditions.status = { in: filters.status };
+  if (filters.inStock !== undefined) {
+    if (filters.inStock) {
+      conditions.inventory = { some: { available: { gt: 0 } } };
+    } else {
+      conditions.inventory = { every: { available: { lte: 0 } } };
+    }
+  }
+  if (filters.onSale) conditions.salePrice = { not: null };
+  if (filters.tags?.length) conditions.tags = { hasSome: filters.tags };
+
+  // Price range
+  if (filters.minPrice !== undefined || filters.maxPrice !== undefined) {
+    const priceFilter: Record<string, number> = {};
+    if (filters.minPrice !== undefined) priceFilter.gte = filters.minPrice;
+    if (filters.maxPrice !== undefined) priceFilter.lte = filters.maxPrice;
+    conditions.retailPrice = priceFilter;
+  }
+
+  // Search
+  if (search) {
+    conditions.OR = [
+      { name: { contains: search, mode: 'insensitive' } },
+      { sku: { contains: search, mode: 'insensitive' } },
+      { description: { contains: search, mode: 'insensitive' } },
+      { brand: { name: { contains: search, mode: 'insensitive' } } },
+    ];
+  }
+
+  return conditions;
+}
+
+/**
+ * Build order filters
+ */
+export interface OrderFilters {
+  status?: string[];
+  paymentStatus?: string[];
+  fulfillmentStatus?: string[];
+  customerId?: string;
+  channelId?: string;
+  minAmount?: number;
+  maxAmount?: number;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+export function buildOrderWhereClause(filters: OrderFilters) {
+  const conditions: Record<string, unknown> = {};
+
+  if (filters.status?.length) conditions.status = { in: filters.status };
+  if (filters.paymentStatus?.length) conditions.paymentStatus = { in: filters.paymentStatus };
+  if (filters.fulfillmentStatus?.length) conditions.fulfillmentStatus = { in: filters.fulfillmentStatus };
+  if (filters.customerId) conditions.customerId = filters.customerId;
+  if (filters.channelId) conditions.channelId = filters.channelId;
+
+  if (filters.minAmount !== undefined || filters.maxAmount !== undefined) {
+    const amountFilter: Record<string, number> = {};
+    if (filters.minAmount !== undefined) amountFilter.gte = filters.minAmount;
+    if (filters.maxAmount !== undefined) amountFilter.lte = filters.maxAmount;
+    conditions.totalAmount = amountFilter;
+  }
+
+  if (filters.dateFrom || filters.dateTo) {
+    const dateFilter: Record<string, Date> = {};
+    if (filters.dateFrom) dateFilter.gte = new Date(filters.dateFrom);
+    if (filters.dateTo) dateFilter.lte = new Date(filters.dateTo);
+    conditions.createdAt = dateFilter;
+  }
+
+  return conditions;
+}
+
+/**
+ * Build inventory filters
+ */
+export interface InventoryFilters {
+  productId?: string;
+  variantId?: string;
+  location?: string;
+  lowStock?: boolean;
+  outOfStock?: boolean;
+  overstocked?: boolean;
+}
+
+export function buildInventoryWhereClause(filters: InventoryFilters) {
+  const conditions: Record<string, unknown> = {};
+  
+  if (filters.productId) conditions.productId = filters.productId;
+  if (filters.variantId) conditions.variantId = filters.variantId;
+  if (filters.location) conditions.location = filters.location;
+  
+  if (filters.lowStock) {
+    conditions.available = { lte: 10 }; // Default min stock level
+  }
+  if (filters.outOfStock) {
+    conditions.available = { lte: 0 };
+  }
+  if (filters.overstocked) {
+    conditions.available = { gte: 100 }; // Default max stock level
+  }
+  
+  return conditions;
+}
+
+/**
+ * Build supplier filters
+ */
+export interface SupplierFilters {
+  isVerified?: boolean;
+  integrationType?: string;
+  minRating?: number;
+  country?: string;
+}
+
+export function buildSupplierWhereClause(filters: SupplierFilters, search?: string) {
+  const conditions: Record<string, unknown> = {};
+  
+  if (filters.isVerified !== undefined) conditions.isVerified = filters.isVerified;
+  if (filters.integrationType) conditions.integrationType = filters.integrationType;
+  if (filters.minRating !== undefined) conditions.rating = { gte: filters.minRating };
+  if (filters.country) conditions.country = filters.country;
+  
+  if (search) {
+    conditions.OR = [
+      { companyName: { contains: search, mode: 'insensitive' } },
+      { contactPerson: { contains: search, mode: 'insensitive' } },
+    ];
+  }
+  
+  return conditions;
+}
+
+/**
+ * Apply filters to array (for in-memory filtering)
+ */
+export function applyFilters<T extends Record<string, unknown>>(
+  items: T[],
+  filters: Record<string, unknown>
+): T[] {
+  return items.filter(item => {
+    return Object.entries(filters).every(([key, value]) => {
+      if (value === undefined || value === null) return true;
+      
+      const itemValue = item[key];
+      
+      if (Array.isArray(value)) {
+        return value.includes(itemValue);
+      }
+      
+      if (typeof value === 'object' && value !== null) {
+        const filterObj = value as Record<string, unknown>;
+        if ('eq' in filterObj) return itemValue === filterObj.eq;
+        if ('in' in filterObj) return (filterObj.in as unknown[]).includes(itemValue);
+        if ('gte' in filterObj && itemValue !== undefined) return (itemValue as number) >= (filterObj.gte as number);
+        if ('lte' in filterObj && itemValue !== undefined) return (itemValue as number) <= (filterObj.lte as number);
+        if ('contains' in filterObj && typeof itemValue === 'string') {
+          return itemValue.toLowerCase().includes((filterObj.contains as string).toLowerCase());
+        }
+      }
+      
+      return itemValue === value;
+    });
+  });
+}

@@ -1,0 +1,177 @@
+# LoL Coach - Coaching Methodology
+
+## Philosophy
+**Evidence-based, patch-aware, champion-scoped, actionable.**
+
+Every recommendation must be backed by data (replay evidence, statistical benchmarks, pro play references). Advice is versioned to the current patch. No advice outside the player's declared champion pool. Every finding produces a specific, measurable drill.
+
+## Coaching Framework: The 4-Phase Loop
+
+### Phase 1: Assessment (15 min / session start)
+**Goal**: Establish baseline, identify top 3 leverage points, confirm champion pool.
+
+**Activities**:
+1. **Replay Audit** (3+ VODs): Early game (0-14), mid game (14-25), late game (25+)
+2. **Live 1v1** (Practice Tool, 10 min): CSing, trading, wave management under observation
+3. **Questionnaire**: Goals, schedule, champion comfort, mental triggers
+4. **LCU Data Pull**: Recent 20 games stats (CS/min, KP%, vision, damage share, winrate)
+
+**Deliverables**:
+- Baseline Radar Chart (10 dimensions): CSing, Trading, Wave Mgmt, Vision, Jungle Tracking, Rotations, Objectives, Draft, Mental, Itemization
+- Top 3 Leverage Points (ranked by LP impact)
+- Recommended Phase Entry Point
+
+**Success Criteria**: Radar complete, player agrees on priorities, scope.txt updated
+
+### Phase 2: Fundamentals (30 min / sessions 2-9)
+**Goal**: Build automatic habits for core mechanics.
+
+**Weekly Curriculum** (4-week cycle, repeatable):
+
+| Week | Focus | Drills | Targets (elo-adjusted) |
+|------|-------|--------|------------------------|
+| 1 | CS & Wave Management | 10-min CS-only custom (target 9.5/min), Freeze 3 waves vs bot, Slow push → crash → recall | CS/min ≥ 8.5, Wave control ≥ 70% |
+| 2 | Trading & Powerspikes | Level 1-6 cheese ID, Minion advantage trading, Recall timer optimization | First blood participation ≥ 40%, Trade efficiency ≥ 60% |
+| 3 | Vision & Jungle Tracking | Deep ward routes per side, Jungler start inference (leash+timer), Counter-jungle windows | Vision score ≥ 1.2/min, Jungler prediction ≥ 60% |
+| 4 | Early Game Synthesis | Full 14-min game vs coach smurf, Post-game diff: player vs pro | All above simultaneously |
+
+**Progression**: Each week adds complexity. Player graduates when hitting targets for 3 consecutive sessions.
+
+### Phase 3: Advanced - Role Specific (30 min / ongoing)
+**Goal**: Role mastery, decision-making under pressure.
+
+**Tracks**:
+
+**Top Lane**
+- Teleport usage: Cross-map plays, flank timing, TP cancel mindgames
+- Split push timing: Wave state → TP → objective control
+- Matchup spread: 5+ champions covering tanks, bruisers, ranged, carries
+
+**Jungle**
+- Clear optimization: 3:15 full clear, 3:00 buff->gank, vertical jungling
+- Gank pathing per matchup: Lane state → gank angle → countergank awareness
+- Objective setup: Drake/herald control, Baron vision, soul value calculation
+
+**Mid Lane**
+- Roam timing: Push → roam → crash → recall loop
+- Wave management for roams: Slow push 2 waves → roam → return
+- Champion pool breadth: 3+ styles (control mage, assassin, roaming, scaling)
+
+**ADC**
+- Positioning in teamfights: Kiting, target selection, peel usage
+- Kiting mechanics: Attack-move, orb walking, animation canceling
+- Support synergy patterns: Engage/poke/sustain ADC-support pairs
+
+**Support**
+- Vision denial: Control ward sweeps, Oracle Lens timing, deep wards
+- Engage/disengage thresholds: HP/mana/cooldown/level advantage calc
+- ADC matchup knowledge: Bot lane 2v2 dynamics per matchup
+
+### Phase 4: Peak Performance (15 min / pre-tournament)
+**Goal**: Tournament/Clash readiness, clutch performance.
+
+**Activities**:
+1. **Draft Simulations** (Custom lobby): Pick/ban vs coach, comfort picks, pocket picks
+2. **Pressure Drills**: Gold deficit scenarios, late game Baron dances, base races
+3. **Mental Resilience**: Tilt recovery protocol, visualization, breathing techniques
+4. **Comms Refinement**: Shotcalling clarity, information density, emotional control
+
+**Deliverables**:
+- Tournament Prep Packet (champion priority matrix, ban targets, flex strategies)
+- Emergency Protocols (disconnect, tilt, pause, toxicity)
+- 3 Focus Areas for next session
+
+## Evidence Standards
+
+### Finding Classification
+Every finding MUST have:
+1. **Timestamp** (replay minute:second)
+2. **Category** (mechanics/macro/itemization/mental/draft/vision/wave)
+3. **Severity** (critical/high/medium/low)
+4. **Framework Reference** (e.g., WAVE_MGMT_03, TRADING_07)
+5. **Evidence Type** (replay_timestamp | stat_comparison | pro_benchmark | patch_data)
+6. **Impact Statement** (LP/winrate projection)
+7. **Specific Drill** (name, description, frequency, success_criteria, difficulty)
+
+### Data Sources Priority
+1. **Replay Evidence** (direct observation, timestamped)
+2. **Statistical Benchmarks** (OP.GG elo-adjusted percentiles)
+3. **Pro Play References** (VOD timestamp, player name, tournament)
+4. **Patch Data** (item/rune stats, winrate deltas)
+5. **Theoretical Models** (gold efficiency, powerspike timing)
+
+### Anti-Patterns (Rejected)
+- ❌ "You should have..." (results-oriented)
+- ❌ "Pro players build X" (without patch verification)
+- ❌ "Just play better" (non-actionable)
+- ❌ Advice for champions not in scope.txt
+- ❌ Builds from previous patches without validation
+
+## Session Structure (90 min)
+
+```
+0:00-0:15  Assessment / Review previous drills
+0:15-0:45  Fundamentals (current week focus)
+0:45-1:15  Advanced (role-specific scenario)
+1:15-1:30  Peak Performance (draft/mental/clutch)
+```
+
+## Progress Tracking
+
+### Weekly Radar Chart
+10 dimensions scored 0-100 (elo-adjusted):
+1. CSing
+2. Trading
+3. Wave Management
+4. Vision Control
+5. Jungle Tracking
+6. Rotations
+7. Objective Control
+8. Draft Understanding
+9. Mental Resilience
+10. Itemization Accuracy
+
+### Longitudinal Metrics
+- **Elo Delta**: LP gain/loss per week (target: +50 LP/week until target elo)
+- **Winrate Trend**: 20-game rolling (target: ≥ 55% in main role)
+- **Drill Completion Rate**: % of assigned drills completed (target: ≥ 80%)
+- **Finding Resolution Rate**: % of findings marked resolved (target: ≥ 70%)
+
+### Confidence Intervals
+All metrics reported with 95% CI based on sample size (minimum 20 games for statistical significance).
+
+## Quality Assurance
+
+### Weekly
+- Finding schema validation (all findings match `schemas/finding.json`)
+- Drill completion rate review
+- Elo delta vs. target
+
+### Monthly
+- Coach calibration: Inter-rater reliability on sample VOD (2 coaches review same VOD, compare findings)
+- Curriculum effectiveness: Correlation between drill focus and metric improvement
+
+### Quarterly
+- Curriculum refresh vs. meta shifts (patch changes, new champions, item reworks)
+- Champion pool adjustment based on meta tier list
+- Tooling updates (LCU API changes, replay parser improvements)
+
+## Adaptation Rules
+
+### Elo-Based Scaling
+| Elo Range | Focus Depth | Session Frequency | Drill Complexity |
+|-----------|-------------|-------------------|------------------|
+| Iron-Gold | Fundamentals heavy | 2×/week | Beginner |
+| Platinum-Emerald | Balanced | 1-2×/week | Intermediate |
+| Diamond+ | Advanced/Peak heavy | 1×/week | Advanced |
+
+### Patch Adaptation
+- **Hotfix**: Emergency scope.txt update, build revalidation, re-plan session
+- **Minor Patch**: Scope review, item/rune validation, curriculum tweak
+- **Major Patch**: Full reassessment, new baseline radar, champion pool review
+
+### Champion Pool Evolution
+- Monthly review: Winrate, comfort, meta relevance
+- Add: New comfort pick with ≥ 50 games, ≥ 52% winrate
+- Remove: < 20 games in 60 days, < 48% winrate, meta irrelevant
+- Max 5 per role maintained

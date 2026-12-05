@@ -1,0 +1,272 @@
+//! NetBIOS parser
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+/// NetBIOS name service packet
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetbiosPacket {
+    pub transaction_id: u16,
+    pub flags: NetbiosFlags,
+    pub questions: u16,
+    pub answers: u16,
+    pub authority: u16,
+    pub additional: u16,
+    pub queries: Vec<NetbiosQuery>,
+    pub records: Vec<NetbiosRecord>,
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NetbiosFlags: u16 {
+        const RESPONSE = 0x8000;
+        const OPCODE_QUERY = 0x0000;
+        const OPCODE_REG = 0x2000;
+        const OPCODE_REL = 0x4000;
+        const OPCODE_MULTIHOME = 0x6000;
+        const AUTHORITATIVE = 0x0400;
+        const TRUNCATED = 0x0200;
+        const RECURSION_DESIRED = 0x0100;
+        const RECURSION_AVAIL = 0x0080;
+        const BROADCAST = 0x0010;
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetbiosQuery {
+    pub name: String,
+    pub qtype: NetbiosType,
+    pub qclass: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetbiosRecord {
+    pub name: String,
+    pub rtype: NetbiosType,
+    pub rclass: u16,
+    pub ttl: u32,
+    pub data: NetbiosRecordData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u16)]
+pub enum NetbiosType {
+    NB = 0x0020,      // NetBIOS name
+    NBSTAT = 0x0021,  // NetBIOS status
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum NetbiosRecordData {
+    NB { addr: std::net::Ipv4Addr, flags: u16 },
+    NBSTAT { names: Vec<NetbiosName> },
+    UNKNOWN(Vec<u8>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetbiosName {
+    pub name: String,
+    pub suffix: u8,
+    pub flags: u16,
+}
+
+/// Parse NetBIOS packet
+pub fn parse(data: &[u8]) -> Result<NetbiosPacket> {
+    if data.len() < 12 {
+        anyhow::bail!("NetBIOS packet too short");
+    }
+
+    let transaction_id = u16::from_be_bytes([data[0], data[1]]);
+    let flags = NetbiosFlags::from_bits_retain(u16::from_be_bytes([data[2], data[3]]));
+    let questions = u16::from_be_bytes([data[4], data[5]]);
+    let answers = u16::from_be_bytes([data[6], data[7]]);
+    let authority = u16::from_be_bytes([data[8], data[9]]);
+    let additional = u16::from_be_bytes([data[10], data[11]]);
+
+    let mut offset = 12;
+    let mut queries = Vec::new();
+    let mut records = Vec::new();
+
+    // Parse queries
+    for _ in 0..questions {
+        if offset >= data.len() { break; }
+        let (name, new_offset) = parse_netbios_name(data, offset)?;
+        offset = new_offset;
+        if offset + 4 > data.len() { break; }
+        let qtype = NetbiosType::from_u16(u16::from_be_bytes([data[offset], data[offset + 1]]));
+        let qclass = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+        offset += 4;
+        queries.push(NetbiosQuery { name, qtype, qclass });
+    }
+
+    // Parse records (answers + authority + additional)
+    let total_records = answers + authority + additional;
+    for _ in 0..total_records {
+        if offset >= data.len() { break; }
+        let (name, new_offset) = parse_netbios_name(data, offset)?;
+        offset = new_offset;
+        if offset + 10 > data.len() { break; }
+        let rtype = NetbiosType::from_u16(u16::from_be_bytes([data[offset], data[offset + 1]]));
+        let rclass = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+        let ttl = u32::from_be_bytes([data[offset + 4], data[offset + 5], data[offset + 6], data[offset + 7]]);
+        let rdlength = u16::from_be_bytes([data[offset + 8], data[offset + 9]]);
+        offset += 10;
+        if offset + rdlength as usize > data.len() { break; }
+        let rdata = data[offset..offset + rdlength as usize].to_vec();
+        offset += rdlength as usize;
+
+        records.push(NetbiosRecord {
+            name,
+            rtype,
+            rclass,
+            ttl,
+            data: parse_netbios_rdata(rtype, &rdata),
+        });
+    }
+
+    Ok(NetbiosPacket {
+        transaction_id,
+        flags,
+        questions,
+        answers,
+        authority,
+        additional,
+        queries,
+        records,
+    })
+}
+
+fn parse_netbios_name(data: &[u8], offset: usize) -> Result<(String, usize)> {
+    if offset >= data.len() {
+        anyhow::bail!("Offset out of bounds");
+    }
+
+    let len = data[offset] as usize;
+    if len == 0 {
+        return Ok(("".to_string(), offset + 1));
+    }
+
+    if len != 32 {
+        // Standard DNS name
+        return parse_dns_name(data, offset);
+    }
+
+    // NetBIOS encoded name (32 bytes = 16 chars * 2)
+    if offset + 33 > data.len() {
+        anyhow::bail!("NetBIOS name truncated");
+    }
+
+    let encoded = &data[offset + 1..offset + 33];
+    let mut name = String::with_capacity(16);
+    for chunk in encoded.chunks(2) {
+        if chunk.len() == 2 {
+            let c1 = chunk[0].saturating_sub(b'A');
+            let c2 = chunk[1].saturating_sub(b'A');
+            if c1 < 16 && c2 < 16 {
+                name.push(((c1 << 4) | c2) as char);
+            }
+        }
+    }
+
+    Ok((name.trim_end().to_string(), offset + 33))
+}
+
+fn parse_dns_name(data: &[u8], mut offset: usize) -> Result<(String, usize)> {
+    let mut labels = Vec::new();
+    loop {
+        if offset >= data.len() {
+            anyhow::bail!("DNS name truncated");
+        }
+        let len = data[offset] as usize;
+        if len == 0 {
+            offset += 1;
+            break;
+        }
+        if (len & 0xC0) == 0xC0 {
+            // Compressed name - not handling for simplicity
+            offset += 2;
+            break;
+        }
+        offset += 1;
+        if offset + len > data.len() {
+            anyhow::bail!("DNS label truncated");
+        }
+        let label = String::from_utf8_lossy(&data[offset..offset + len]).to_string();
+        labels.push(label);
+        offset += len;
+    }
+    Ok((labels.join("."), offset))
+}
+
+fn parse_netbios_rdata(rtype: NetbiosType, data: &[u8]) -> NetbiosRecordData {
+    match rtype {
+        NetbiosType::NB => {
+            if data.len() >= 6 {
+                NetbiosRecordData::NB {
+                    addr: std::net::Ipv4Addr::from([data[2], data[3], data[4], data[5]]),
+                    flags: u16::from_be_bytes([data[0], data[1]]),
+                }
+            } else {
+                NetbiosRecordData::UNKNOWN(data.to_vec())
+            }
+        }
+        NetbiosType::NBSTAT => {
+            if data.len() >= 1 {
+                let num_names = data[0];
+                let mut names = Vec::new();
+                let mut offset = 1;
+                for _ in 0..num_names {
+                    if offset + 18 > data.len() { break; }
+                    let name_bytes = &data[offset..offset + 15];
+                    let name = String::from_utf8_lossy(name_bytes).trim_end().to_string();
+                    let suffix = data[offset + 15];
+                    let flags = u16::from_be_bytes([data[offset + 16], data[offset + 17]]);
+                    names.push(NetbiosName { name, suffix, flags });
+                    offset += 18;
+                }
+                NetbiosRecordData::NBSTAT { names }
+            } else {
+                NetbiosRecordData::UNKNOWN(data.to_vec())
+            }
+        }
+        _ => NetbiosRecordData::UNKNOWN(data.to_vec()),
+    }
+}
+
+impl NetbiosType {
+    pub fn from_u16(val: u16) -> Self {
+        match val {
+            0x0020 => Self::NB,
+            0x0021 => Self::NBSTAT,
+            _ => Self::NB,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_netbios_query() {
+        // NetBIOS name query for "WORKGROUP"
+        let packet = vec![
+            0x12, 0x34, // Transaction ID
+            0x00, 0x00, // Flags
+            0x00, 0x01, // Questions
+            0x00, 0x00, // Answers
+            0x00, 0x00, // Authority
+            0x00, 0x00, // Additional
+            0x20, // Length = 32 (NetBIOS encoded)
+            // "WORKGROUP" encoded
+            0x46, 0x45, 0x43, 0x4B, 0x47, 0x52, 0x4F, 0x55,
+            0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+            0x00, 0x20, // Type NB
+            0x00, 0x01, // Class IN
+        ];
+        let nb = parse(&packet).unwrap();
+        assert_eq!(nb.questions, 1);
+        assert!(nb.queries[0].name.contains("WORKGROUP"));
+    }
+}

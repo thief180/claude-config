@@ -1,0 +1,402 @@
+# System Architecture
+
+## Overview
+
+Perfume Marketing Automation is a cloud-native, event-driven system for generating, validating, scheduling, and publishing perfume marketing content to Instagram and Facebook via Meta APIs. The system emphasizes compliance, auditability, and operational excellence.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         PERFUME MARKETING AUTOMATION                        │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────┐  │
+│  │ Content      │    │ Validation   │    │ Scheduling   │    │ Meta     │  │
+│  │ Briefs       │───▶│ Pipeline     │───▶│ & Queue      │───▶│ APIs     │  │
+│  │ (Markdown)   │    │ (Schema +    │    │ (Redis +     │    │ (Graph   │  │
+│  │              │    │  Hooks)      │    │  Cron)       │    │  + Mktg) │  │
+│  └──────────────┘    └──────────────┘    └──────────────┘    └──────────┘  │
+│         │                   │                   │                   │       │
+│         ▼                   ▼                   ▼                   ▼       │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │                    EVIDENCE & AUDIT LAYER                            │  │
+│  │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌───────────┐  │  │
+│  │  │ Raw         │  │ Processed   │  │ Screenshots │  │ Chain of  │  │  │
+│  │  │ Evidence    │  │ Evidence    │  │             │  │ Custody   │  │  │
+│  │  └─────────────┘  └─────────────┘  └─────────────┘  └───────────┘  │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│         │                   │                   │                   │       │
+│         ▼                   ▼                   ▼                   ▼       │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │                    OBSERVABILITY LAYER                               │  │
+│  │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌───────────┐  │  │
+│  │  │ Metrics     │  │ Logs        │  │ Traces      │  │ Alerts    │  │  │
+│  │  │ (Prometheus)│  │ (Structured)│  │ (Tempo)     │  │ (Grafana) │  │  │
+│  │  └─────────────┘  └─────────────┘  └─────────────┘  └───────────┘  │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Core Components
+
+### 1. Content Generation Layer
+
+**Claude Integration Bridge** (`src/claude_integration.py`)
+- Programmatic interface to Claude CLI for content generation
+- Structured prompts with perfume domain knowledge (olfactory families, note pyramids, seasonal mapping)
+- Template-based generation for different formats (Reel, Story, Carousel, Post)
+
+**Content Briefs** (`docs/briefs/`)
+- Markdown files defining campaign strategy, fragrance details, pillars, KPIs
+- Version-controlled, reviewable, auditable
+- Example: `docs/briefs/spring_launch_floral_001.md`
+
+### 2. Validation Pipeline
+
+**Pre-Execution Hooks (Blocking)**
+| Hook | Purpose | Exit Codes |
+|------|---------|------------|
+| `validate_brand_safety.py` | Meta/FTC/GDPR/brand policy violations | 0=allow, 2=block |
+| `validate_rate_limits.py` | API quota enforcement (token bucket) | 0=allow, 2=block, 1=warn |
+
+**Post-Execution Hooks (Audit/Validate)**
+| Hook | Purpose | Exit Codes |
+|------|---------|------------|
+| `log_content_evidence.py` | Immutable audit trail to `evidence/` | 0=success, 1=warn |
+| `validate_compliance.py` | FTC disclosure, GDPR, Meta policy post-check | 0=pass, 1=warn, 2=fail |
+
+**Schema Validation**
+- JSON Schema validation for content (`schemas/content_schema.json`)
+- JSON Schema validation for analytics events (`schemas/analytics_schema.json`)
+- Runs on every content piece before scheduling
+
+### 3. Scheduling & Queue Layer
+
+**Redis-Based Job Queue**
+- Priority queue for content publishing jobs
+- Token bucket rate limiting per Meta API guidelines
+- Dead-letter queue for failed jobs with exponential backoff
+
+**Cron Scheduler** (`src/scheduler/main.py`)
+- Installs system cron jobs for recurring tasks
+- Daily content generation (6 AM UTC)
+- Hourly publishing during business hours (9 AM - 6 PM UTC, Mon-Fri)
+- Weekly analytics aggregation (Monday 2 AM UTC)
+- Monthly compliance audit (1st of month 3 AM UTC)
+
+### 4. Meta API Integration
+
+**Instagram Graph API Client** (`src/api_clients/instagram.py`)
+- Media container creation and publishing
+- Insights fetching (reach, engagement, saves, shares)
+- Webhook handling for real-time events
+- Rate limit: 200 calls/hour/user, 4800/day/app
+
+**Facebook Marketing API Client** (`src/api_clients/facebook.py`)
+- Ad creative management
+- Campaign budget optimization
+- Audience targeting for perfume demographics
+- Rate limit: 200 calls/hour/user, tiered by ad spend
+
+**Shared Infrastructure**
+- Circuit breaker pattern for resilience
+- Structured request/response logging (no tokens/PII)
+- Automatic retry with exponential backoff
+- Request/response hashing for audit trail
+
+### 5. Data Layer
+
+**PostgreSQL 15+** (Primary Database)
+```
+Tables:
+├── campaigns           # Campaign metadata
+├── fragrances          # Fragrance catalog with olfactory data
+├── content_pieces      # Generated content with metadata
+├── scheduled_posts     # Publishing schedule
+├── published_posts     # Published content with Meta IDs
+├── analytics_events    # Raw analytics from Meta
+├── aggregated_metrics  # Computed KPIs
+├── compliance_audits   # Audit results
+└── evidence_chain      # Immutable audit references
+```
+
+**Redis 7+** (Cache & Queue)
+```
+Keys:
+├── rate_limit:ig:{user_id}     # Token bucket for IG API
+├── rate_limit:fb:{user_id}     # Token bucket for FB API
+├── queue:publish               # Priority publish queue
+├── queue:dlq                   # Dead letter queue
+├── cache:insights:{post_id}    # Cached insights
+└── lock:{resource}             # Distributed locks
+```
+
+### 6. Evidence & Audit Layer
+
+**Immutable Evidence Store** (`evidence/`)
+```
+evidence/
+├── raw/                    # Raw API responses, Claude generations
+├── processed/              # Parsed, enriched, validated content
+├── screenshots/            # Published content captures with EXIF
+├── archive/                # Archived evidence (>90 days)
+└── chain_of_custody.log    # Append-only immutable log
+```
+
+**Chain of Custody Log Format**
+```
+<ISO8601_TIMESTAMP> <ACTION> <CONTENT_HASH> <METADATA_JSON>
+2026-11-21T10:30:00Z GENERATE a1b2c3d4 {"campaign":"spring_launch","fragrance":"FLORAL_001","format":"reel"}
+2026-11-21T10:30:05Z VALIDATE a1b2c3d4 {"schema":"content_schema.json","result":"pass"}
+2026-11-21T10:30:10Z SCHEDULE a1b2c3d4 {"publish_at":"2026-11-21T14:00:00Z","queue_priority":5}
+2026-11-21T14:00:00Z PUBLISH a1b2c3d4 {"ig_media_id":"123456789","fb_post_id":"987654321"}
+2026-11-21T14:00:05Z EVIDENCE a1b2c3d4 {"screenshot":"evidence/screenshots/123456789.png","sha256":"..."}
+```
+
+### 7. Observability Layer
+
+**Metrics** (Prometheus + Grafana)
+- API latency (p50, p95, p99)
+- Queue depth and processing time
+- Content generation success/failure rates
+- Compliance check results
+- Rate limit utilization
+
+**Structured Logging** (JSON Lines)
+- All operations logged to `logs/content_operations.log`
+- Fields: timestamp, action, content_hash, metadata, duration_ms
+- No PII, tokens, or credentials (placeholders: `REDACTED`)
+
+**Distributed Tracing** (OpenTelemetry → Tempo)
+- Trace content generation → validation → scheduling → publishing
+- Correlate API calls with queue operations
+- End-to-end latency analysis
+
+**Alerting** (Grafana Alertmanager)
+- API quota >80% utilization
+- Queue processing lag >5 minutes
+- Compliance check failures
+- Content quality metrics below thresholds
+
+## Data Flow
+
+### Content Generation Flow
+```
+1. Content Brief (docs/briefs/campaign.md)
+         │
+         ▼
+2. Claude CLI Generation (claude_integration.py)
+   - Prompt includes: olfactory family, note pyramid, season, occasion
+   - Output: Structured content (caption, hashtags, media specs)
+         │
+         ▼
+3. Schema Validation (content_schema.json)
+   - Required fields: hook, body, cta, hashtags, fragrance_id, pillar, format
+   - FTC disclosure tags validation
+         │
+         ▼
+4. Brand Safety Hook (validate_brand_safety.py)
+   - Meta Community Standards check
+   - FTC endorsement guide check
+   - Medical claims detection
+   - GDPR consent verification
+         │
+         ▼
+5. Evidence Logging (log_content_evidence.py)
+   - Write to evidence/raw/
+   - Append to chain_of_custody.log
+   - SHA-256 hash of content
+         │
+         ▼
+6. Scheduling (scheduler.main)
+   - Calculate optimal publish time
+   - Add to Redis priority queue
+   - Install cron job if recurring
+```
+
+### Publishing Flow
+```
+1. Cron Trigger / Queue Worker
+         │
+         ▼
+2. Rate Limit Check (validate_rate_limits.py)
+   - Token bucket consumption
+   - Block if quota exhausted
+         │
+         ▼
+3. Meta API Call (instagram.py / facebook.py)
+   - Create media container
+   - Publish container
+   - Capture response with Meta IDs
+         │
+         ▼
+4. Post-Publish Validation (validate_compliance.py)
+   - Verify FTC disclosures present
+   - Verify GDPR consent for user data
+   - Check Meta policy compliance
+         │
+         ▼
+5. Evidence Update
+   - Write API response to evidence/raw/
+   - Update chain_of_custody.log
+   - Capture screenshot → evidence/screenshots/
+         │
+         ▼
+6. Analytics Ingestion
+   - Webhook receives engagement events
+   - Store in analytics_events table
+   - Trigger aggregation pipeline
+```
+
+### Analytics Flow
+```
+1. Meta Webhooks / Scheduled Insights Fetch
+         │
+         ▼
+2. Raw Event Storage (analytics_events table)
+   - Partitioned by date
+   - JSONB for flexible schema
+         │
+         ▼
+3. Aggregation Pipeline (analytics/pipeline.py)
+   - Compute: reach, engagement, saves, shares, hook rate, save rate, share rate
+   - Group by: campaign, fragrance, pillar, format, date
+   - Store in aggregated_metrics table
+         │
+         ▼
+4. Quality Threshold Checks (analytics/alert.py)
+   - Hook rate >30%
+   - Save rate >5%
+   - Share rate >1%
+   - Alert on violations
+         │
+         ▼
+5. Reporting (analytics/report.py)
+   - Weekly markdown reports → docs/reports/
+   - Grafana dashboard updates
+   - Compliance audit reports
+```
+
+## Deployment Architecture
+
+### Local Development (Docker Compose)
+```
+Services:
+├── api (FastAPI + Uvicorn)           Port 8000
+├── worker (Background jobs)           Internal
+├── scheduler (Cron jobs)              Internal
+├── postgres (PostgreSQL 15)           Port 5432
+├── redis (Redis 7)                    Port 6379
+├── otel-collector (OTel)              Port 4317/4318
+├── tempo (Traces)                     Port 3200
+├── prometheus (Metrics)               Port 9090
+├── grafana (Dashboards)               Port 3000
+└── mailhog (Email testing)            Port 1025/8025
+```
+
+### Production (Kubernetes/GKE)
+```
+Namespace: perfume-prod
+├── Deployment: perfume-api (HPA: 3-20 replicas)
+├── Deployment: perfume-worker (HPA: 2-10 replicas)
+├── Deployment: perfume-scheduler (1 replica)
+├── StatefulSet: postgres (1 primary + 1 replica)
+├── StatefulSet: redis (1 primary + 2 replicas)
+├── Deployment: otel-collector (DaemonSet)
+├── Deployment: tempo (1 replica)
+├── Deployment: prometheus (1 replica)
+├── Deployment: grafana (1 replica)
+├── Ingress: api.perfume.internal (TLS)
+├── ConfigMap: application config
+├── Secret: API credentials, DB passwords
+└── ServiceMonitor: Prometheus scraping
+```
+
+### Infrastructure (Terraform)
+```
+Modules:
+├── gke-cluster              # GKE Autopilot cluster
+├   cloudsql-postgres        # Cloud SQL for PostgreSQL
+├── memorystore-redis        # Memorystore for Redis
+├── artifact-registry        # Docker images
+├── cloud-storage            # Evidence backup bucket
+├── monitoring               # Managed Prometheus/Grafana
+├── logging                  # Cloud Logging
+└── iam                      # Service accounts, roles
+```
+
+## Security Architecture
+
+### Secrets Management
+- **Local**: `.env` file (gitignored)
+- **CI/CD**: GitHub Actions secrets
+- **Production**: Google Secret Manager / Kubernetes Secrets
+- **Rotation**: Automated via Terraform + external-secrets operator
+
+### Network Security
+- VPC-native GKE cluster
+- Private nodes, public load balancer
+- Cloud Armor WAF for API endpoints
+- VPC Service Controls for data exfiltration prevention
+
+### Data Protection
+- Encryption at rest (Cloud SQL, Cloud Storage, Persistent Disks)
+- Encryption in transit (mTLS via Istio, TLS 1.3)
+- PII minimization: only store hashed user identifiers
+- GDPR: Right to erasure via automated pipeline
+
+### Compliance Controls
+- Brand safety hooks block non-compliant content pre-execution
+- Immutable audit trail for all content operations
+- FTC disclosure enforcement on all promotional content
+- Rate limiting prevents API abuse
+- Regular compliance audits via scheduled workflows
+
+## Scaling Strategy
+
+### Horizontal Scaling
+- **API**: HPA based on CPU >70%, request latency >500ms
+- **Worker**: HPA based on queue depth >100 jobs
+- **Scheduler**: Single leader (Redis lock), standby replicas
+
+### Database Scaling
+- Read replicas for analytics queries
+- Connection pooling via PgBouncer
+- Partitioning: analytics_events by month
+- Archival: evidence >90 days to Cloud Storage
+
+### Cache Scaling
+- Redis Cluster for high availability
+- Separate instances for rate limiting vs queue vs cache
+- TTL policies: insights cache 1 hour, rate limit tokens per API window
+
+### Queue Scaling
+- Priority lanes: urgent (compliance fixes) > normal > bulk (seasonal)
+- Dead letter queue with automatic retry (max 3, exponential backoff)
+- Visibility timeout: 5 minutes
+
+## Failure Modes & Mitigations
+
+| Failure Mode | Detection | Mitigation |
+|--------------|-----------|------------|
+| Meta API quota exhausted | Rate limit hook, metrics alert | Queue pause, exponential backoff, alert P0 |
+| Content validation failure | Hook exit code 2 | Block pre-execution, alert content strategist |
+| Database unavailable | Health check, connection pool exhaustion | Circuit breaker, read from replica, queue locally |
+| Redis unavailable | Health check, queue operations fail | Fallback to in-memory queue, persist to disk |
+| Claude CLI unavailable | Generation timeout, non-zero exit | Retry with fallback model, alert team |
+| Webhook delivery failure | Dead letter queue growth | Retry with backoff, manual replay capability |
+| Compliance violation published | Post-publish hook, audit | Immediate takedown API call, incident report |
+
+## Technology Decisions
+
+| Decision | Rationale | Alternatives Considered |
+|----------|-----------|------------------------|
+| Python 3.11+ | Type hints, performance, ecosystem | Node.js, Go |
+| FastAPI | Async, OpenAPI, type validation | Flask, Django |
+| PostgreSQL | ACID, JSONB, partitioning, maturity | MongoDB, MySQL |
+| Redis | Rate limiting, queues, caching, pub/sub | RabbitMQ, Kafka |
+| Claude CLI | Best-in-class content generation, local execution | OpenAI API, Anthropic API direct |
+| Docker + K8s | Portability, scaling, GitOps | Cloud Run, Cloud Functions |
+| OpenTelemetry | Vendor-neutral, auto-instrumentation | Datadog, New Relic agents |
+| Ruff + MyPy | Fast linting + strict types | Flake8 + Black + MyPy |
+| JSON Schema | Validation without code generation | Pydantic models only, Protocol Buffers |

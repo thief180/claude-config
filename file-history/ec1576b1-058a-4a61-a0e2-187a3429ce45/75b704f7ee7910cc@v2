@@ -1,0 +1,158 @@
+{
+  "ftc_disclosures": {
+    "required_hashtags": ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand"],
+    "placement_rules": {
+      "feed": "First 3 lines of caption, before '...' truncation",
+      "reel": "First line of caption + burned-in text overlay first 3 seconds",
+      "story": "Text overlay on first frame, minimum 3 seconds visibility",
+      "carousel": "First slide text overlay + first line of caption"
+    },
+    "trigger_conditions": [
+      "Brand pays for content creation",
+      "Brand provides free product",
+      "Affiliate commission earned",
+      "Employee/owner posting own brand",
+      "Contractual relationship exists"
+    ],
+    "language": {
+      "es": ["#publicidad", "#patrocinado", "#regalo", "#afiliado", "#propia_marca"],
+      "en": ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand"]
+    },
+    "font_requirements": {
+      "minimum_size": "12px",
+      "contrast_ratio": "4.5:1 minimum",
+      "background": "semi-transparent overlay if on image"
+    }
+  },
+  "meta_prohibited_claims": {
+    "health_medical": [
+      "cures anxiety", "treats depression", "improves sleep quality",
+      "reduces stress hormones", "boosts immunity", "anti-aging",
+      "therapeutic", "healing", "medicinal", "clinical", "proven to",
+      "doctor recommended", "FDA approved", "clinically tested"
+    ],
+    "performance_guarantees": [
+      "guaranteed", "100% effective", "works for everyone",
+      "instant results", "permanent", "never fails", "always works"
+    ],
+    "comparative_superlative": [
+      "best", "better than", "superior to", "#1", "top rated",
+      "most effective", "strongest", "longest lasting"
+    ],
+    "misleading_scarcity": [
+      "limited edition (if not true)", "only X left", "selling out fast",
+      "exclusive access (if widely available)"
+    ],
+    "before_after": [
+      "before/after photos implying transformation",
+      "skin texture changes", "mood alteration claims"
+    ]
+  },
+  "gdpr_requirements": {
+    "data_collection": {
+      "comments": "Process only for engagement analytics, delete after 90 days unless user opts in",
+      "dms": "Process only for customer service, explicit consent for marketing",
+      "insights": "Aggregate only, no individual profiling without consent",
+      "ugc": "Explicit written permission before reposting"
+    },
+    "user_rights": [
+      "access", "rectification", "erasure", "restrict_processing",
+      "data_portability", "object", "automated_decision_opt_out"
+    ],
+    "retention": {
+      "content_operations_log": "2 years",
+      "evidence_chain": "7 years",
+      "analytics_aggregate": "5 years",
+      "user_pii": "Delete on request or 90 days after last interaction"
+    },
+    "data_processing_agreement": "Required with all subprocessors (Meta, analytics providers)"
+  },
+  "brand_restrictions": {
+    "forbidden_words": [
+      "cheap", "discount", "bargain", "knockoff", "dupe", "counterfeit", "fake", "replica",
+      "budget", "affordable", "inexpensive", "low cost", "economy", "cure", "heal",
+      "therapeutic", "medical", "guaranteed", "miracle", "perfect", "flawless"
+    ],
+    "forbidden_topics": [
+      "politics", "religion", "controversial social issues",
+      "competitor bashing", "price comparisons", "unauthorized dupes"
+    ],
+    "required_approvals": {
+      "new_fragrance_claims": "Legal + Perfumer sign-off",
+      "ingredient_benefits": "Regulatory review",
+      "sustainability_claims": "Certification evidence",
+      "celebrity_endorsements": "Contract verification"
+    },
+    "visual_restrictions": [
+      "No filters altering product color",
+      "No misleading bottle size representations",
+      "No unapproved lifestyle imagery",
+      "No user photos without model release"
+    ]
+  },
+  "perfume_specific": {
+    "ingredient_claims": {
+      "allowed": [
+        "contains [ingredient]", "features [ingredient]", "notes of [ingredient]",
+        "inspired by [ingredient]", "opens with [ingredient]"
+      ],
+      "prohibited": [
+        "pure [ingredient]", "100% natural [ingredient]", "therapeutic grade",
+        "organic (without certification)", "wildcrafted (without proof)",
+        "hypoallergenic (without testing)", "non-toxic (misleading)"
+      ],
+      "requires_evidence": [
+        "sustainably sourced", "ethically harvested", "fair trade",
+        "carbon neutral", "vegan", "cruelty-free"
+      ]
+    },
+    "longevity_sillage_claims": {
+      "allowed": [
+        "lasts up to X hours (based on testing)", "moderate projection",
+        "intimate sillage", "room-filling", "skin scent"
+      ],
+      "prohibited": [
+        "lasts 24+ hours", "projects for days", "beast mode",
+        "nuclear", "eternal", "infinite longevity"
+      ],
+      "testing_disclosure": "Must reference testing methodology if specific hours claimed"
+    },
+    "concentration_labels": {
+      "allowed": ["Parfum", "Extrait", "Eau de Parfum", "Eau de Toilette", "Eau de Cologne", "Eau Fraîche"],
+      "prohibited": ["Pure Parfum", "Super Concentrated", "Ultra Concentrated", "Maximum Strength"]
+    },
+    "gender_marketing": {
+      "policy": "Gender-neutral language preferred",
+      "allowed": ["for everyone", "unisex", "all genders", "whoever wears it"],
+      "discouraged": ["for men", "for women", "masculine", "feminine", "his/hers"]
+    },
+    "seasonal_occasion_claims": {
+      "allowed": ["perfect for spring", "ideal for evening wear", "great for layering"],
+      "prohibited": ["only works in winter", "fails in heat", "season-exclusive"]
+    }
+  },
+  "validation_rules": {
+    "pre_publish_checks": [
+      "ftc_disclosure_present",
+      "no_prohibited_claims",
+      "gdpr_compliant",
+      "brand_guidelines_adherence",
+      "perfume_claims_validated",
+      "image_rights_cleared",
+      "music_licensed",
+      "hashtag_rotation_compliant"
+    ],
+    "post_publish_monitoring": [
+      "comment_sentiment_analysis",
+      "report_rate_monitoring",
+      "engagement_authenticity_check",
+      "compliance_violation_alerts"
+    ],
+    "escalation_triggers": {
+      "policy_violation": "Immediate takedown + legal review",
+      "gdpr_request": "48-hour response SLA",
+      "ftc_inquiry": "24-hour response + documentation",
+      "meta_warning": "Content audit + process review"
+    }
+  }
+}

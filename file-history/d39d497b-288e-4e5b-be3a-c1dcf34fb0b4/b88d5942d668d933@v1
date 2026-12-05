@@ -1,0 +1,182 @@
+//! mDNS parser (Multicast DNS)
+
+use anyhow::Result;
+use dns_parser::{Packet, PacketFlags, RData, ResourceRecord};
+use serde::{Deserialize, Serialize};
+
+/// Parsed mDNS packet
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdnsPacket {
+    pub transaction_id: u16,
+    pub flags: MdnsFlags,
+    pub questions: Vec<MdnsQuestion>,
+    pub answers: Vec<MdnsRecord>,
+    pub authorities: Vec<MdnsRecord>,
+    pub additionals: Vec<MdnsRecord>,
+    pub is_response: bool,
+    pub source_ip: Option<std::net::IpAddr>,
+    pub source_port: Option<u16>,
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct MdnsFlags: u16 {
+        const QR = 0x8000; // Query/Response
+        const AA = 0x0400; // Authoritative Answer
+        const TC = 0x0200; // Truncated
+        const RD = 0x0100; // Recursion Desired
+        const RA = 0x0080; // Recursion Available
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdnsQuestion {
+    pub name: String,
+    pub qtype: u16,
+    pub qclass: u16,
+    pub unicast_response: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdnsRecord {
+    pub name: String,
+    pub rtype: u16,
+    pub rclass: u16,
+    pub ttl: u32,
+    pub cache_flush: bool,
+    pub data: MdnsRecordData,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MdnsRecordData {
+    A(std::net::Ipv4Addr),
+    AAAA(std::net::Ipv6Addr),
+    CNAME(String),
+    PTR(String),
+    TXT(Vec<String>),
+    SRV { priority: u16, weight: u16, port: u16, target: String },
+    NSEC { next_domain: String, types: Vec<u16> },
+    UNKNOWN(Vec<u8>),
+}
+
+/// Parse mDNS packet
+pub fn parse(data: &[u8]) -> Result<MdnsPacket> {
+    let packet = Packet::parse(data)
+        .map_err(|e| anyhow::anyhow!("mDNS parse error: {}", e))?;
+
+    let mut questions = Vec::new();
+    for q in packet.questions {
+        let unicast = (q.qclass as u16 & 0x8000) != 0;
+        questions.push(MdnsQuestion {
+            name: q.name.to_string(),
+            qtype: q.qtype as u16,
+            qclass: q.qclass as u16 & 0x7FFF,
+            unicast_response: unicast,
+        });
+    }
+
+    let mut parse_records = |records: &[ResourceRecord]| -> Vec<MdnsRecord> {
+        records.iter().map(|r| MdnsRecord {
+            name: r.name.to_string(),
+            rtype: r.rtype as u16,
+            rclass: r.rclass as u16 & 0x7FFF,
+            ttl: r.ttl,
+            cache_flush: (r.rclass as u16 & 0x8000) != 0,
+            data: parse_rdata(&r.rdata),
+        }).collect()
+    };
+
+    let answers = parse_records(&packet.answers);
+    let authorities = parse_records(&packet.authorities);
+    let additionals = parse_records(&packet.additionals);
+
+    Ok(MdnsPacket {
+        transaction_id: packet.id,
+        flags: MdnsFlags::from_bits_retain(packet.flags.bits()),
+        questions,
+        answers,
+        authorities,
+        additionals,
+        is_response: packet.flags.contains(PacketFlags::RESPONSE),
+        source_ip: None,
+        source_port: None,
+    })
+}
+
+fn parse_rdata(rdata: &RData) -> MdnsRecordData {
+    match rdata {
+        RData::A(addr) => MdnsRecordData::A(*addr),
+        RData::AAAA(addr) => MdnsRecordData::AAAA(*addr),
+        RData::CNAME(name) => MdnsRecordData::CNAME(name.to_string()),
+        RData::PTR(name) => MdnsRecordData::PTR(name.to_string()),
+        RData::TXT(txt) => MdnsRecordData::TXT(txt.iter().map(|s| s.to_string()).collect()),
+        RData::SRV(srv) => MdnsRecordData::SRV {
+            priority: srv.priority,
+            weight: srv.weight,
+            port: srv.port,
+            target: srv.target.to_string(),
+        },
+        RData::NSEC(nsec) => MdnsRecordData::NSEC {
+            next_domain: nsec.next_domain.to_string(),
+            types: nsec.types.iter().map(|t| *t as u16).collect(),
+        },
+        _ => MdnsRecordData::UNKNOWN(Vec::new()),
+    }
+}
+
+/// Extract service instance names from PTR records
+pub fn extract_service_instances(packet: &MdnsPacket) -> Vec<String> {
+    let mut services = Vec::new();
+    for record in &packet.answers {
+        if record.rtype == 12 { // PTR
+            if let MdnsRecordData::PTR(name) = &record.data {
+                if name.ends_with("._tcp.local.") || name.ends_with("._udp.local.") {
+                    services.push(name.clone());
+                }
+            }
+        }
+    }
+    services
+}
+
+/// Extract hostnames from A/AAAA records
+pub fn extract_hostnames(packet: &MdnsPacket) -> Vec<(String, std::net::IpAddr)> {
+    let mut hosts = Vec::new();
+    for record in &packet.answers {
+        match &record.data {
+            MdnsRecordData::A(addr) => hosts.push((record.name.clone(), (*addr).into())),
+            MdnsRecordData::AAAA(addr) => hosts.push((record.name.clone(), (*addr).into())),
+            _ => {}
+        }
+    }
+    hosts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_mdns_query() {
+        // mDNS query for _services._dns-sd._udp.local
+        let packet = vec![
+            0x00, 0x00, // Transaction ID
+            0x00, 0x00, // Flags: standard query
+            0x00, 0x01, // Questions: 1
+            0x00, 0x00, // Answer RRs: 0
+            0x00, 0x00, // Authority RRs: 0
+            0x00, 0x00, // Additional RRs: 0
+            0x09, b'_', b's', b'e', b'r', b'v', b'i', b'c', b'e', b's',
+            0x07, b'_', b'd', b'n', b's', b'-', b's', b'd',
+            0x04, b'_', b'u', b'd', b'p',
+            0x05, b'l', b'o', b'c', b'a', b'l',
+            0x00,
+            0x00, 0x0c, // Type PTR
+            0x00, 0x01, // Class IN
+        ];
+        let mdns = parse(&packet).unwrap();
+        assert!(!mdns.is_response);
+        assert_eq!(mdns.questions.len(), 1);
+        assert_eq!(mdns.questions[0].name, "_services._dns-sd._udp.local");
+    }
+}

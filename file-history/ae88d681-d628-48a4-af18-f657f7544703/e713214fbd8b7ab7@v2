@@ -1,0 +1,40 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/validate_scope.py" },
+          { "type": "command", "command": "python3 .claude/hooks/validate_destructive.py" }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/validate_opsec_write.py" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3 .claude/hooks/log_evidence.py" },
+          { "type": "command", "command": "python3 .claude/hooks/validate_opsec_output.py" }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          { "type": "command", "command": "ruff check --force-exclude" },
+          { "type": "command", "command": "mypy --strict --namespace-packages" }
+        ]
+      }
+    ]
+  },
+  "mcpServers": {
+    "composio": { "command": "npx", "args": ["-y", "@composio/mcp-server"], "env": { "COMPOSIO_API_KEY": "${COMPOSIO_API_KEY}" } },
+    "sqlite": { "command": "python3", "args": ["-m", "mcp_sqlite", "findings/findings.db"] },
+    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"] }
+  }
+}

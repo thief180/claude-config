@@ -1,0 +1,319 @@
+"""
+Laborum job scraper using Scrapling for Cloudflare bypass.
+"""
+import asyncio
+import json
+import re
+from typing import Any
+from urllib.parse import urljoin, quote_plus
+
+from core.models import Job, SiteConfig, SearchCriteria, ScrapingResult, JobSource, JobStatus
+from core.scrapers.base import BaseJobScraper
+
+
+class LaborumScraper(BaseJobScraper):
+    """Scraper for Laborum (Chile) using Scrapling for Cloudflare bypass."""
+
+    def __init__(self, config: SiteConfig, browser_context=None):
+        super().__init__(config, browser_context)
+        self.selectors = config.search.get('selectors', {})
+        self.detail_selectors = config.job_detail.get('selectors', {})
+        self.scrapling_config = config.anti_bot.get('scrapling_config', {})
+        self._session = None
+
+    def _get_source(self) -> JobSource:
+        return JobSource.LABORUM
+
+    async def initialize(self) -> bool:
+        """Initialize Scrapling session."""
+        try:
+            from scrapling.fetchers import StealthySession
+
+            self._session = StealthySession(
+                headless=self.scrapling_config.get('headless', True),
+                disable_resources=self.scrapling_config.get('disable_resources', True),
+                block_ads=self.scrapling_config.get('block_ads', True),
+                solve_cloudflare=self.scrapling_config.get('solve_cloudflare', True),
+                timeout=self.scrapling_config.get('timeout', 60000)
+            )
+            return True
+        except ImportError:
+            print("  Scrapling not installed. Install with: pip install 'scrapling[all]'")
+            return False
+        except Exception as e:
+            print(f"  Failed to initialize Scrapling: {e}")
+            return False
+
+    async def cleanup(self):
+        """Clean up Scrapling session."""
+        if self._session:
+            try:
+                await self._session.close()
+            except:
+                pass
+            self._session = None
+
+    async def search(self, criteria: SearchCriteria) -> ScrapingResult:
+        """Search for jobs on Laborum using Scrapling."""
+        jobs = []
+        errors = []
+        pages_scraped = 0
+        total_found = 0
+
+        if not self._session:
+            return ScrapingResult(jobs=[], total_found=0, pages_scraped=0, errors=["Scrapling not initialized"])
+
+        keyword = criteria.keywords[0] if criteria.keywords else "python"
+        location = criteria.locations[0] if criteria.locations else ""
+
+        # Build search URL
+        search_url = self.config.search['url_template'].format(keyword=quote_plus(keyword))
+        if location:
+            search_url += f"&location={quote_plus(location)}"
+
+        max_pages = min(criteria.max_pages_per_source, self.config.search['pagination']['max_pages'])
+
+        for page_num in range(1, max_pages + 1):
+            try:
+                await self._rate_limit(self.config.rate_limits.get('min_search_interval_sec', 30))
+
+                page_url = f"{search_url}&page={page_num}" if page_num > 1 else search_url
+                print(f"  Scraping page {page_num}: {page_url}")
+
+                # Fetch page with Scrapling
+                page = await self._session.fetch(page_url)
+
+                # Extract job cards
+                page_jobs = await self._extract_job_cards(page, page_url)
+
+                if not page_jobs:
+                    print(f"  No jobs found on page {page_num}, stopping.")
+                    break
+
+                jobs.extend(page_jobs)
+                total_found += len(page_jobs)
+                pages_scraped += 1
+
+                print(f"  Found {len(page_jobs)} jobs on page {page_num}")
+
+            except Exception as e:
+                error_msg = f"Error on page {page_num}: {str(e)}"
+                print(f"  {error_msg}")
+                errors.append(error_msg)
+                continue
+
+        return ScrapingResult(
+            jobs=jobs,
+            total_found=total_found,
+            pages_scraped=pages_scraped,
+            errors=errors
+        )
+
+    async def _extract_job_cards(self, page, page_url: str) -> list[Job]:
+        """Extract job cards from Scrapling page."""
+        jobs = []
+
+        # Try multiple selectors for job cards
+        card_selectors = [
+            '[data-testid*="job"]',
+            '[data-cy*="job"]',
+            '[class*="job-card"]',
+            '[class*="vacante"]',
+            '[class*="aviso"]',
+            'article[class*="job"]',
+            'li[class*="job"]',
+        ]
+
+        cards = []
+        for sel in card_selectors:
+            cards = page.css(sel).getall()
+            if cards:
+                print(f"    Found cards with selector: {sel}")
+                break
+
+        if not cards:
+            # Try to find any links to job details
+            job_links = page.css('a[href*="/empleos/"]').getall()
+            for link in job_links[:20]:
+                href = link.css('::attr(href)').get()
+                if href and '/empleos/' in href:
+                    job_id = href.split('/')[-1].split('?')[0]
+                    jobs.append(self._create_job(
+                        job_id=job_id,
+                        title="",
+                        company="",
+                        url=urljoin(self.config.base_url, href),
+                        raw_data={'source_url': page_url}
+                    ))
+            return jobs
+
+        for card_html in cards:
+            try:
+                from scrapling import ParsedDocument
+                card = ParsedDocument(card_html)
+
+                # Get job link
+                link_el = card.css('a[href*="/empleos/"]').first
+                href = link_el.css('::attr(href)').get() if link_el else None
+                if not href:
+                    continue
+
+                job_url = urljoin(self.config.base_url, href)
+                job_id = href.split('/')[-1].split('?')[0]
+
+                # Get title
+                title = ""
+                title_selectors = ['[data-testid*="title"]', '[class*="title"]', 'h2', 'h3', 'a']
+                for sel in title_selectors:
+                    el = card.css(sel).first
+                    if el:
+                        title = (el.css('::text').get() or '').strip()
+                        if title:
+                            break
+
+                # Get company
+                company = ""
+                company_selectors = ['[data-testid*="company"]', '[class*="company"]', '[class*="empresa"]']
+                for sel in company_selectors:
+                    el = card.css(sel).first
+                    if el:
+                        company = (el.css('::text').get() or '').strip()
+                        if company:
+                            break
+
+                # Get location
+                location = ""
+                location_selectors = ['[data-testid*="location"]', '[class*="location"]', '[class*="ubicacion"]']
+                for sel in location_selectors:
+                    el = card.css(sel).first
+                    if el:
+                        location = (el.css('::text').get() or '').strip()
+                        if location:
+                            break
+
+                if not title and not company:
+                    continue
+
+                job = self._create_job(
+                    job_id=job_id,
+                    title=title,
+                    company=company,
+                    url=job_url,
+                    location=location,
+                    raw_data={'source_url': page_url, 'card_html': card_html}
+                )
+                jobs.append(job)
+
+            except Exception as e:
+                print(f"    Error extracting card: {e}")
+                continue
+
+        return jobs
+
+    async def get_job_detail(self, job_url: str) -> Job:
+        """Get detailed job information from job URL using Scrapling."""
+        await self._rate_limit(self.config.rate_limits.get('min_detail_interval_sec', 10))
+
+        if not self._session:
+            return self._create_job(
+                job_id=job_url.split('/')[-1],
+                title="",
+                company="",
+                url=job_url,
+                raw_data={'error': 'Scrapling not initialized'}
+            )
+
+        try:
+            page = await self._session.fetch(job_url)
+
+            # Extract job ID
+            job_id = job_url.split('/')[-1].split('?')[0]
+
+            # Get title
+            title = ""
+            title_selectors = ['[data-testid*="title"]', 'h1[class*="title"]', 'h1']
+            for sel in title_selectors:
+                el = page.css(sel).first
+                if el:
+                    title = (el.css('::text').get() or '').strip()
+                    if title:
+                        break
+
+            # Get company
+            company = ""
+            company_selectors = ['[data-testid*="company"]', '[class*="company-name"]', '[class*="company"]']
+            for sel in company_selectors:
+                el = page.css(sel).first
+                if el:
+                    company = (el.css('::text').get() or '').strip()
+                    if company:
+                        break
+
+            # Get location
+            location = ""
+            location_selectors = ['[data-testid*="location"]', '[class*="location"]', '[class*="ubicacion"]']
+            for sel in location_selectors:
+                el = page.css(sel).first
+                if el:
+                    location = (el.css('::text').get() or '').strip()
+                    if location:
+                        break
+
+            # Get description
+            description = ""
+            desc_selectors = ['[data-testid*="description"]', '[class*="description"]']
+            for sel in desc_selectors:
+                el = page.css(sel).first
+                if el:
+                    description = (el.css('::text').get() or '').strip()
+                    if description:
+                        break
+
+            # Get requirements
+            requirements = []
+            req_selectors = ['[data-testid*="requirements"] li', '[class*="requirements"] li']
+            for sel in req_selectors:
+                elements = page.css(sel).getall()
+                for req_el in elements:
+                    req_text = (req_el.css('::text').get() or '').strip()
+                    if req_text:
+                        requirements.append(req_text)
+
+            # Get apply URL
+            apply_url = ""
+            apply_selectors = ['[data-testid*="apply"]@href', 'a:has-text("Postular")@href', 'button:has-text("Postular")@onclick']
+            for sel in apply_selectors:
+                if '@' in sel:
+                    css_sel, attr = sel.split('@')
+                    el = page.css(css_sel).first
+                    if el:
+                        apply_url = el.css(f'::{attr}').get() or ''
+                        if apply_url:
+                            break
+                else:
+                    el = page.css(sel).first
+                    if el:
+                        apply_url = el.css('::attr(href)').get() or ''
+                        if apply_url:
+                            break
+
+            return self._create_job(
+                job_id=job_id,
+                title=title,
+                company=company,
+                url=job_url,
+                location=location,
+                description=description,
+                requirements=requirements,
+                raw_data={'apply_url': apply_url, 'detail_html': page.html}
+            )
+
+        except Exception as e:
+            print(f"  Error fetching job detail: {e}")
+            return self._create_job(
+                job_id=job_url.split('/')[-1],
+                title="",
+                company="",
+                url=job_url,
+                raw_data={'error': str(e)}
+            )

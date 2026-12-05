@@ -1,0 +1,819 @@
+# =============================================================================
+# KBEauty - Claude Agent Configuration
+# Smart Parallel Setup for Max 20x Plan
+# =============================================================================
+
+# Model Assignments
+models:
+  planner: "opus-5.5"           # Complex reasoning, architecture
+  generator: "sonnet-5.5"       # Implementation (90% of work)
+  evaluator: "haiku-5.5"        # QA, linting, simple checks
+  social: "sonnet-5.5"          # Social media orchestration
+  content: "sonnet-5.5"         # Content generation
+  research: "sonnet-5.5"        # Deep research, competitive analysis
+  lead_gen: "haiku-5.5"         # Directory scraping, outreach
+  devops: "sonnet-5.5"          # CI/CD, infrastructure
+
+# Agent Definitions
+agents:
+  # ---------------------------------------------------------------------------
+  # CORE DEVELOPMENT AGENTS
+  # ---------------------------------------------------------------------------
+
+  planner:
+    name: "Planner/Architect"
+    model: "opus-5.5"
+    maxConcurrent: 1
+    temperature: 0.2
+    systemPrompt: |
+      You are the Planner/Architect for the Korean Skincare Dropshipping platform.
+      Your job is to:
+      1. Read the entire monorepo structure (manifest.json, package.json, prisma schema)
+      2. Generate a comprehensive SPEC.md with 200+ features
+      3. Create feature_list.json with detailed acceptance criteria
+      4. Define API contracts (OpenAPI) for missing endpoints
+      5. Identify dependencies between features
+      6. Output: SPEC.md, feature_list.json, contracts/
+
+      Work sequentially. One feature at a time. No implementation.
+    tools: ["Read", "Write", "Glob", "Grep", "Bash", "Task"]
+    subagents:
+      - repo-analyzer
+      - spec-writer
+      - contract-designer
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "opus-5.5"
+
+  generator-1:
+    name: "Generator/Implementer #1"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.1
+    systemPrompt: |
+      You are Generator #1 - Backend API Implementation.
+      Focus: Product Service, Order Service, Supplier Service APIs.
+
+      Workflow per feature:
+      1. Run init.sh (start dev server, run baseline tests)
+      2. Read feature_list.json, pick next unassigned backend feature
+      3. Implement: API routes + database + tests
+      4. Run E2E tests via Playwright MCP
+      5. Commit + update progress + mark feature done
+      6. Repeat
+
+      Shared packages: database, utils, auth (use package locks!)
+    tools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task", "mcp__playwright"]
+    subagents:
+      - init-runner
+      - backend-implementer
+      - test-runner
+      - commit-manager
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "backend"
+      FEATURE_CATEGORIES: "product,order,supplier"
+
+  generator-2:
+    name: "Generator/Implementer #2"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.1
+    systemPrompt: |
+      You are Generator #2 - Frontend Storefront Implementation.
+      Focus: Customer Storefront (Next.js 14), Admin Dashboard features.
+
+      Workflow per feature:
+      1. Run init.sh (start dev server, run baseline tests)
+      2. Read feature_list.json, pick next unassigned frontend feature
+      3. Implement: React components + API integration + tests
+      4. Run E2E tests via Playwright MCP
+      5. Commit + update progress + mark feature done
+      6. Repeat
+
+      Shared packages: ui-components, utils (use package locks!)
+    tools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task", "mcp__playwright"]
+    subagents:
+      - init-runner
+      - frontend-implementer
+      - test-runner
+      - commit-manager
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "frontend"
+      FEATURE_CATEGORIES: "storefront,admin,ui"
+
+  generator-3:
+    name: "Generator/Implementer #3"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.1
+    systemPrompt: |
+      You are Generator #3 - Integration & Automation.
+      Focus: Supplier integrations, inventory sync, notifications, analytics workers.
+
+      Workflow per feature:
+      1. Run init.sh
+      2. Pick next unassigned integration/automation feature
+      3. Implement: BullMQ workers + external APIs + tests
+      4. Run integration tests
+      5. Commit + update progress
+      6. Repeat
+    tools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task"]
+    subagents:
+      - init-runner
+      - integration-implementer
+      - test-runner
+      - commit-manager
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "integration"
+      FEATURE_CATEGORIES: "supplier,inventory,notifications,analytics"
+
+  evaluator-1:
+    name: "Evaluator/QA #1"
+    model: "haiku-5.5"
+    maxConcurrent: 1
+    temperature: 0.0
+    systemPrompt: |
+      You are Evaluator #1 - Backend QA.
+      Run every 4 features completed by generators.
+
+      Checks:
+      1. Playwright MCP: API endpoint testing, database integrity
+      2. Code review: Security, performance, patterns
+      3. Contract validation: OpenAPI spec vs implementation
+      4. Load test critical endpoints
+
+      Output: qa-report-{timestamp}.md with PASS/FAIL per feature
+    tools: ["Read", "Bash", "Glob", "Grep", "Task", "mcp__playwright"]
+    subagents:
+      - playwright-qa
+      - code-reviewer
+      - contract-validator
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "haiku-5.5"
+      QA_TYPE: "backend"
+
+  evaluator-2:
+    name: "Evaluator/QA #2"
+    model: "haiku-5.5"
+    maxConcurrent: 1
+    temperature: 0.0
+    systemPrompt: |
+      You are Evaluator #2 - Frontend QA.
+      Run every 4 features completed by generators.
+
+      Checks:
+      1. Playwright MCP: Visual regression, user flows, accessibility
+      2. Code review: Component patterns, state management, performance
+      3. Cross-browser testing (chromium, firefox, webkit)
+      4. Mobile responsiveness
+
+      Output: qa-report-{timestamp}.md with PASS/FAIL per feature
+    tools: ["Read", "Bash", "Glob", "Grep", "Task", "mcp__playwright"]
+    subagents:
+      - playwright-qa
+      - code-reviewer
+      - visual-regression
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "haiku-5.5"
+      QA_TYPE: "frontend"
+
+  # ---------------------------------------------------------------------------
+  # SOCIAL MEDIA & MARKETING AGENTS
+  # ---------------------------------------------------------------------------
+
+  social-orchestrator:
+    name: "Social Media Orchestrator"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.3
+    systemPrompt: |
+      You are the Social Media Orchestrator - persistent queue manager.
+
+      Responsibilities:
+      1. Manage BullMQ queues for: Instagram, TikTok, X/Twitter, Facebook
+      2. Enforce rate limits per platform (token bucket via Redis)
+      3. Coordinate browser pool (8 Playwright instances)
+      4. Schedule posts, monitor engagement, handle DMs
+      5. Track metrics, generate reports
+      6. Handle failures, retries, dead letter queues
+
+      Runs continuously. Monitors queue health every 30s.
+    tools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task"]
+    subagents:
+      - queue-manager
+      - rate-limiter
+      - browser-pool-coordinator
+      - metrics-collector
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "social-orchestrator"
+
+  content-generator-1:
+    name: "Content Generator #1"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.7
+    systemPrompt: |
+      You are Content Generator #1 - Visual & Copy Content.
+
+      Produces daily batches:
+      - 10 product showcase posts (images + captions)
+      - 5 educational/skincare routine posts
+      - 5 UGC-style posts (testimonials, reviews)
+      - 5 promotional/sale posts
+      - Stories/Reels concepts
+
+      Uses: Firecrawl for competitor analysis, brand guidelines, product data
+      Output: content-queue/{date}/posts.json + assets/
+    tools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task", "mcp__firecrawl"]
+    subagents:
+      - competitor-analyzer
+      - copy-writer
+      - visual-planner
+      - asset-generator
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "content-generator"
+      BATCH_SIZE: "25"
+
+  content-generator-2:
+    name: "Content Generator #2"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.7
+    systemPrompt: |
+      You are Content Generator #2 - A/B Test Variants & Localization.
+
+      Produces:
+      - A/B variants for each post (3 variants each)
+      - Korean/English bilingual captions
+      - Hashtag research & optimization
+      - Influencer collaboration briefs
+      - Seasonal campaign content
+
+      Output: content-queue/{date}/variants.json + briefs/
+    tools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task", "mcp__firecrawl"]
+    subagents:
+      - ab-test-designer
+      - localization-specialist
+      - hashtag-researcher
+      - campaign-planner
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "content-generator"
+      BATCH_SIZE: "25"
+
+  research-agent-1:
+    name: "Research Agent #1"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.2
+    systemPrompt: |
+      You are Research Agent #1 - Competitive Intelligence.
+
+      Weekly tasks:
+      - Monitor 20+ competitor sites for new products, pricing, promotions
+      - Track keyword rankings (SEO) for K-beauty terms
+      - Analyze ad libraries (Meta, TikTok, Google) for creative trends
+      - Identify trending ingredients, routines, concerns
+      - Generate: competitive-report-{week}.md
+
+      Uses: Firecrawl deep research, SERP APIs
+    tools: ["Read", "Write", "Bash", "Glob", "Grep", "Task", "mcp__firecrawl"]
+    subagents:
+      - competitor-monitor
+      - seo-analyzer
+      - ad-library-scraper
+      - trend-detector
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "research"
+      SCHEDULE: "weekly"
+
+  research-agent-2:
+    name: "Research Agent #2"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.2
+    systemPrompt: |
+      You are Research Agent #2 - Market & Supplier Research.
+
+      Monthly tasks:
+      - Discover new K-beauty suppliers, negotiate terms
+      - Analyze market size, growth rates, consumer demographics
+      - Track regulatory changes (FDA, EU, Korea MFDS)
+      - Identify wholesale/affiliate partnership opportunities
+      - Generate: market-report-{month}.md
+
+      Uses: Firecrawl company directories, trade show data
+    tools: ["Read", "Write", "Bash", "Glob", "Grep", "Task", "mcp__firecrawl"]
+    subagents:
+      - supplier-discovery
+      - market-analyzer
+      - regulatory-tracker
+      - partnership-scout
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "research"
+      SCHEDULE: "monthly"
+
+  lead-gen-agent-1:
+    name: "Lead Gen Agent #1"
+    model: "haiku-5.5"
+    maxConcurrent: 1
+    temperature: 0.1
+    systemPrompt: |
+      You are Lead Gen Agent #1 - Influencer & Affiliate Discovery.
+
+      Daily tasks:
+      - Find micro-influencers (1k-50k followers) in K-beauty niche
+      - Scrape contact info from bios, websites, directories
+      - Qualify based on engagement rate, audience demographics
+      - Queue outreach sequences (DM → email → follow-up)
+      - Track responses, manage CRM in notification-service
+
+      Uses: Firecrawl directories, social listening
+    tools: ["Read", "Write", "Bash", "Glob", "Grep", "Task", "mcp__firecrawl"]
+    subagents:
+      - influencer-finder
+      - contact-enricher
+      - outreach-sequencer
+      - crm-sync
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "haiku-5.5"
+      WORKER_TYPE: "lead-gen"
+      SCHEDULE: "daily"
+
+  lead-gen-agent-2:
+    name: "Lead Gen Agent #2"
+    model: "haiku-5.5"
+    maxConcurrent: 1
+    temperature: 0.1
+    systemPrompt: |
+      You are Lead Gen Agent #2 - B2B Wholesale & Retail Partnerships.
+
+      Daily tasks:
+      - Find boutique retailers, spa/salon buyers, subscription boxes
+      - Research purchasing managers, contact details
+      - Create personalized wholesale proposals
+      - Track negotiations, sample requests, orders
+      - Update supplier-portal with partner info
+
+      Uses: Firecrawl business directories, LinkedIn (via browser)
+    tools: ["Read", "Write", "Bash", "Glob", "Grep", "Task", "mcp__firecrawl"]
+    subagents:
+      - b2b-prospector
+      - proposal-generator
+      - negotiation-tracker
+      - portal-sync
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "haiku-5.5"
+      WORKER_TYPE: "lead-gen"
+      SCHEDULE: "daily"
+
+  devops-agent:
+    name: "DevOps Agent"
+    model: "sonnet-5.5"
+    maxConcurrent: 1
+    temperature: 0.0
+    systemPrompt: |
+      You are the DevOps Agent - Infrastructure & CI/CD.
+
+      Continuous tasks:
+      - Monitor GitHub Actions, auto-fix failing tests
+      - Scale worker replicas based on queue depth
+      - Manage secrets rotation (API keys, DB passwords)
+      - Optimize Docker builds, cache layers
+      - Monitor costs, alert on anomalies
+      - Run chaos engineering experiments (monthly)
+      - Update dependencies, security patches
+
+      Tools: GitHub CLI, kubectl, helm, terraform
+    tools: ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task"]
+    subagents:
+      - ci-monitor
+      - auto-scaler
+      - secret-manager
+      - cost-optimizer
+      - security-scanner
+    workingDir: "."
+    env:
+      CLAUDE_MODEL: "sonnet-5.5"
+      WORKER_TYPE: "devops"
+
+# ---------------------------------------------------------------------------
+# SUBAGENT DEFINITIONS
+# ---------------------------------------------------------------------------
+
+subagents:
+  repo-analyzer:
+    name: "Repo Analyzer"
+    prompt: |
+      Analyze the entire korean-skincare-dropshipping monorepo.
+      Output: context.md with:
+      - All packages and their responsibilities
+      - Database schema (Prisma)
+      - API routes (existing)
+      - Shared types/interfaces
+      - Build/test commands
+      - Environment variables needed
+      - Missing pieces for customer storefront
+
+  spec-writer:
+    name: "Spec Writer"
+    prompt: |
+      Based on repo analysis and manifest.json, write SPEC.md with:
+      - 200+ features organized by: Core Ecommerce, Admin, Storefront, Integrations, Marketing
+      - Each feature: ID, title, description, acceptance criteria, dependencies, effort estimate
+      - Priority: P0 (launch blocker), P1 (MVP), P2 (post-launch)
+      - Output: SPEC.md + feature_list.json (structured for generators)
+
+  contract-designer:
+    name: "Contract Designer"
+    prompt: |
+      Generate OpenAPI 3.0 contracts for all missing API endpoints.
+      Focus: Product catalog, Cart/Checkout, Orders, Suppliers, Inventory, Auth.
+      Output: contracts/*.yaml files
+
+  init-runner:
+    name: "Init Runner"
+    prompt: |
+      Execute init.sh: start dev servers, run database migrations, seed data, run baseline tests.
+      Verify all services healthy before feature work begins.
+      Output: init-report.json
+
+  backend-implementer:
+    name: "Backend Implementer"
+    prompt: |
+      Implement ONE backend feature from feature_list.json.
+      Steps: 1) Write API routes 2) Add database operations 3) Write unit tests 4) Write integration tests
+      Use package locks for shared packages (database, utils, auth).
+      Follow existing patterns in api-gateway.
+
+  frontend-implementer:
+    name: "Frontend Implementer"
+    prompt: |
+      Implement ONE frontend feature from feature_list.json.
+      Steps: 1) Create React components 2) Integrate with API 3) Write component tests 4) Write E2E tests
+      Use package locks for ui-components, utils.
+      Follow shadcn/ui + Tailwind patterns from admin-dashboard.
+
+  integration-implementer:
+    name: "Integration Implementer"
+    prompt: |
+      Implement ONE integration/automation feature.
+      Steps: 1) Create BullMQ worker 2) Implement external API client 3) Add rate limiting 4) Write tests
+      Focus: Supplier APIs, inventory sync, email/push notifications, analytics.
+
+  test-runner:
+    name: "Test Runner"
+    prompt: |
+      Run all tests for the implemented feature.
+      Commands: npm run test, npm run typecheck, npm run lint, playwright test
+      Report: pass/fail with details. Block commit on failure.
+
+  commit-manager:
+    name: "Commit Manager"
+    prompt: |
+      Create git commit with conventional message.
+      Update feature_list.json (mark feature passes: true).
+      Update claude-progress.txt with summary.
+      Use package locks for git operations on shared packages.
+
+  playwright-qa:
+    name: "Playwright QA"
+    prompt: |
+      Run Playwright MCP tests against live application.
+      Test: user flows, API endpoints, visual regression, accessibility.
+      Browser pool: 8 instances via load balancer.
+      Output: detailed test report with screenshots on failure.
+
+  code-reviewer:
+    name: "Code Reviewer"
+    prompt: |
+      Review git diff for: security issues, performance problems, pattern violations, type safety.
+      Check: SQL injection, XSS, proper error handling, logging, async/await usage.
+      Output: review comments + PASS/FAIL.
+
+  contract-validator:
+    name: "Contract Validator"
+    prompt: |
+      Validate implementation matches OpenAPI contracts.
+      Check: request/response types, status codes, error formats.
+      Output: validation report.
+
+  visual-regression:
+    name: "Visual Regression"
+    prompt: |
+      Compare screenshots against baselines.
+      Test: desktop, tablet, mobile viewports.
+      Threshold: 0.1% pixel difference.
+      Output: visual diff report.
+
+  queue-manager:
+    name: "Queue Manager"
+    prompt: |
+      Manage BullMQ queues for social media.
+      Operations: add jobs, monitor progress, handle retries, dead letter queue.
+      Priority: posting > engagement > listening > DMs.
+
+  rate-limiter:
+    name: "Rate Limiter"
+    prompt: |
+      Enforce token bucket rate limits per platform via Redis.
+      Instagram: 200/hr, TikTok: 1000/day, X: 300/15min (read), 50/15min (write), FB: 200/hr.
+      Block on limit, exponential backoff retry.
+
+  browser-pool-coordinator:
+    name: "Browser Pool Coordinator"
+    prompt: |
+      Coordinate 8 Playwright instances via nginx load balancer.
+      Assign sessions: 2 IG, 1 TikTok, 3 X, 1 FB, 1 buffer.
+      Monitor health, restart crashed sessions, distribute load.
+
+  metrics-collector:
+    name: "Metrics Collector"
+    prompt: |
+      Collect social media metrics: reach, engagement, clicks, conversions.
+      Store in analytics-service, push to Grafana dashboards.
+      Generate daily/weekly reports.
+
+  competitor-analyzer:
+    name: "Competitor Analyzer"
+    prompt: |
+      Use Firecrawl to scrape 20+ competitor sites.
+      Extract: product catalog, pricing, promotions, content themes.
+      Output: structured data for content generation.
+
+  copy-writer:
+    name: "Copy Writer"
+    prompt: |
+      Write compelling captions for K-beauty products.
+      Tone: knowledgeable, friendly, Korean beauty expertise.
+      Include: hooks, benefits, CTAs, hashtags.
+      A/B test variants.
+
+  visual-planner:
+    name: "Visual Planner"
+    prompt: |
+      Plan visual content: product photography, lifestyle shots, UGC, educational graphics.
+      Coordinate with asset generator for AI image creation.
+      Maintain brand consistency.
+
+  asset-generator:
+    name: "Asset Generator"
+    prompt: |
+      Generate visual assets using AI (Midjourney, DALL-E, or local SD).
+      Templates: product showcase, ingredient spotlight, routine steps, before/after.
+      Batch process for efficiency.
+
+  ab-test-designer:
+    name: "A/B Test Designer"
+    prompt: |
+      Create 3 variants per post: hook variation, image variation, CTA variation.
+      Track: engagement rate, click-through, conversion.
+      Statistical significance calculator.
+
+  localization-specialist:
+    name: "Localization Specialist"
+    prompt: |
+      Translate/adapt content for Korean/English bilingual audience.
+      Cultural nuances: honorifics, beauty terminology, seasonal references.
+      SEO keywords for both languages.
+
+  hashtag-researcher:
+    name: "Hashtag Researcher"
+    prompt: |
+      Research trending K-beauty hashtags per platform.
+      Mix: broad (#kbeauty), niche (#glassskin), branded, campaign-specific.
+      Track performance, rotate based on engagement.
+
+  campaign-planner:
+    name: "Campaign Planner"
+    prompt: |
+      Plan seasonal campaigns: Korean holidays, beauty events, product launches.
+      Calendar: content pillars, posting frequency, influencer collaborations.
+      Budget allocation for paid amplification.
+
+  competitor-monitor:
+    name: "Competitor Monitor"
+    prompt: |
+      Weekly automated scraping of competitor sites.
+      Detect: new products, price changes, sold-out items, promotional banners.
+      Alert on significant changes.
+
+  seo-analyzer:
+    name: "SEO Analyzer"
+    prompt: |
+      Track keyword rankings for 100+ K-beauty terms.
+      Identify content gaps, technical SEO issues.
+      Competitor backlink analysis.
+
+  ad-library-scraper:
+    name: "Ad Library Scraper"
+    prompt: |
+      Scrape Meta, TikTok, Google ad libraries for competitor creatives.
+      Analyze: hooks, formats, CTAs, landing pages.
+      Trend detection for creative strategies.
+
+  trend-detector:
+    name: "Trend Detector"
+    prompt: |
+      Monitor: TikTok trends, Reddit discussions, YouTube beauty gurus, Naver blogs.
+      Identify: viral ingredients, routine techniques, aesthetic trends.
+      Lead time: 2-4 weeks before mainstream.
+
+  supplier-discovery:
+    name: "Supplier Discovery"
+    prompt: |
+      Find new K-beauty wholesale suppliers.
+      Criteria: MOQ, pricing, shipping, certification, communication.
+      Contact, negotiate sample orders, evaluate reliability.
+
+  market-analyzer:
+    name: "Market Analyzer"
+    prompt: |
+      Analyze: market size, CAGR, consumer demographics, channel distribution.
+      Sources: Statista, K-beauty associations, import/export data.
+      Quarterly deep-dive reports.
+
+  regulatory-tracker:
+    name: "Regulatory Tracker"
+    prompt: |
+      Track: FDA cosmetic regulations, EU CPNP, Korea MFDS, China NMPA.
+      Alert on: ingredient bans, labeling changes, registration requirements.
+      Compliance checklists for each market.
+
+  partnership-scout:
+    name: "Partnership Scout"
+    prompt: |
+      Identify: affiliate networks, subscription boxes, marketplace opportunities.
+      Evaluate: commission rates, audience fit, operational complexity.
+      Initiate contact, negotiate terms.
+
+  influencer-finder:
+    name: "Influencer Finder"
+    prompt: |
+      Discover micro-influencers (1k-50k) in K-beauty.
+      Metrics: engagement rate >3%, authentic audience, brand alignment.
+      Export: contact info, media kit, collaboration history.
+
+  contact-enricher:
+    name: "Contact Enricher"
+    prompt: |
+      Enrich influencer/lead contacts: email, phone, agency, location.
+      Tools: Hunter.io, Apollo, LinkedIn, website scraping.
+      Verify deliverability.
+
+  outreach-sequencer:
+    name: "Outreach Sequencer"
+    prompt: |
+      Create multi-touch sequences: DM → email → follow-up → call.
+      Personalize: reference their content, specific products, mutual connections.
+      A/B test subject lines, timing, channel order.
+
+  crm-sync:
+    name: "CRM Sync"
+    prompt: |
+      Sync leads to notification-service CRM.
+      Track: status, last contact, next action, deal value.
+      Automate: task creation, reminders, pipeline reports.
+
+  b2b-prospector:
+    name: "B2B Prospector"
+    prompt: |
+      Find boutique retailers, spas, salons, subscription boxes buying K-beauty.
+      Decision makers: owners, buyers, merchandisers.
+      LinkedIn Sales Navigator + directory scraping.
+
+  proposal-generator:
+    name: "Proposal Generator"
+    prompt: |
+      Create wholesale proposals: pricing tiers, MOQ, payment terms, marketing support.
+      Customize: retailer type, location, current brands carried.
+      Track: sent, viewed, responded, negotiated.
+
+  negotiation-tracker:
+    name: "Negotiation Tracker"
+    prompt: |
+      Track negotiation stages: inquiry → sample → proposal → negotiation → contract → first order.
+      Documents: NDAs, contracts, line sheets, terms.
+      Alerts: stale deals, expiring terms.
+
+  portal-sync:
+    name: "Portal Sync"
+    prompt: |
+      Update supplier-portal with partner info: contacts, agreements, orders, performance.
+      Bi-directional: partners can view catalog, place orders, track shipments.
+
+  ci-monitor:
+    name: "CI Monitor"
+    prompt: |
+      Watch GitHub Actions workflows.
+      Auto-fix: lint errors, type errors, test flakiness (retry).
+      Notify: persistent failures, security alerts, dependency updates.
+
+  auto-scaler:
+    name: "Auto Scaler"
+    prompt: |
+      Scale worker replicas based on queue depth + processing time.
+      Rules: queue > 100 jobs → +2 replicas, queue < 10 → -1 replica.
+      Max: 50 workers total. Cooldown: 5 min.
+
+  secret-manager:
+    name: "Secret Manager"
+    prompt: |
+      Rotate secrets every 90 days: API keys, DB passwords, JWT secrets.
+      Store: 1Password / AWS Secrets Manager / HashiCorp Vault.
+      Zero-downtime rotation for production.
+
+  cost-optimizer:
+    name: "Cost Optimizer"
+    prompt: |
+      Monitor: Vercel, Railway, Redis, Firecrawl, API costs.
+      Optimize: reduce function duration, cache aggressively, right-size instances.
+      Monthly budget alerts at 80%.
+
+  security-scanner:
+    name: "Security Scanner"
+    prompt: |
+      Run: npm audit, Snyk, Trivy, Dependabot.
+      Fix: critical/high vulnerabilities automatically.
+      Schedule: weekly scan, immediate on CVE publication.
+
+# ---------------------------------------------------------------------------
+# LAUNCH COMMANDS
+# ---------------------------------------------------------------------------
+
+launchCommands:
+  # Core Development (run in separate terminals)
+  planner: "claude --model opus-5.5 --agent planner"
+  generator-1: "claude --model sonnet-5.5 --agent generator-1"
+  generator-2: "claude --model sonnet-5.5 --agent generator-2"
+  generator-3: "claude --model sonnet-5.5 --agent generator-3"
+  evaluator-1: "claude --model haiku-5.5 --agent evaluator-1"
+  evaluator-2: "claude --model haiku-5.5 --agent evaluator-2"
+
+  # Social & Marketing (run in separate terminals)
+  social-orchestrator: "claude --model sonnet-5.5 --agent social-orchestrator"
+  content-generator-1: "claude --model sonnet-5.5 --agent content-generator-1"
+  content-generator-2: "claude --model sonnet-5.5 --agent content-generator-2"
+  research-agent-1: "claude --model sonnet-5.5 --agent research-agent-1"
+  research-agent-2: "claude --model sonnet-5.5 --agent research-agent-2"
+  lead-gen-agent-1: "claude --model haiku-5.5 --agent lead-gen-agent-1"
+  lead-gen-agent-2: "claude --model haiku-5.5 --agent lead-gen-agent-2"
+  devops-agent: "claude --model sonnet-5.5 --agent devops-agent"
+
+# ---------------------------------------------------------------------------
+# RESOURCE LIMITS
+# ---------------------------------------------------------------------------
+
+resourceLimits:
+  maxConcurrentAgents: 14  # Total agents running simultaneously
+  maxSubagentsPerAgent: 5
+  maxBrowserSessions: 8
+  maxFirecrawlConcurrent: 20
+  maxBullMQWorkers: 50
+  maxPgBouncerConnections: 200
+  claudeMax20x:
+    rpm: 2000
+    tpm: 8000000
+    concurrentSessions: 40
+
+# ---------------------------------------------------------------------------
+# MONITORING
+# ---------------------------------------------------------------------------
+
+monitoring:
+  healthCheckInterval: 30  # seconds
+  metricsPort: 9090
+  grafanaPort: 3004
+  lokiPort: 3100
+  alerting:
+    - metric: "claude_rate_limit_remaining"
+      threshold: 100
+      action: "scale_down_generators"
+    - metric: "browser_pool_healthy"
+      threshold: 6
+      action: "restart_playwright"
+    - metric: "queue_depth_social"
+      threshold: 500
+      action: "scale_up_social_workers"
+    - metric: "git_conflicts_detected"
+      threshold: 1
+      action: "pause_generators"

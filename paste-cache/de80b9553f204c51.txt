@@ -1,0 +1,49 @@
+┌──(thief180㉿kali)-[~]
+└─$ nmap -sV -p 9091 --script=rpc-grind,msrpc-enum 192.168.1.30
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 06:08 -0300
+Nmap scan report for 192.168.1.30
+Host is up (0.045s latency).
+
+PORT     STATE SERVICE         VERSION
+9091/tcp open  xmltec-xmlmail?
+MAC Address: 0C:6B:02:29:95:A5 (Unknown)
+
+Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+Nmap done: 1 IP address (1 host up) scanned in 17.31 seconds
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ nc -v 192.168.1.30 9091                                    
+192.168.1.30: inverse host lookup failed: Unknown host
+(UNKNOWN) [192.168.1.30] 9091 (?) open
+
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ 
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ 
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ ss -tulpn | grep 9091
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ lsof -i :9091
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ ss -tuapn
+Netid             State              Recv-Q             Send-Q                                           Local Address:Port                              Peer Address:Port             Process                                              
+udp               ESTAB              0                  0                                            192.168.1.29%eth0:68                               192.168.1.254:67                                                                    
+udp               UNCONN             0                  0                              [fe80::a00:27ff:fee9:77d0]%eth0:546                                       [::]:*                                                                     
+tcp               ESTAB              0                  0                                                 192.168.1.29:44478                            34.107.243.93:443               users:(("firefox-esr",pid=22926,fd=59))             
+tcp               ESTAB              0                  0                                                 192.168.1.29:54856                           151.101.221.91:443               users:(("firefox-esr",pid=22926,fd=45))             
+tcp               ESTAB              0                  0                                                 192.168.1.29:57450                           151.101.221.91:443               users:(("firefox-esr",pid=22926,fd=38))             
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ tcpdump -i any host 192.168.1.30
+tcpdump: any: You don't have permission to perform this capture on that device
+(Attempt to create packet socket failed - CAP_NET_RAW may be required)
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ nc -v 192.168.1.30 9091
+192.168.1.30: inverse host lookup failed: Unknown host
+(UNKNOWN) [192.168.1.30] 9091 (?) open

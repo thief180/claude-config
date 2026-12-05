@@ -1,0 +1,150 @@
+# Proxy Setup Procedure for FCC (Claude Code with Local Proxy)
+
+## Overview
+This document describes how to set up and use the Python aiohttp retry proxy on port 8083 that forwards to port 8082, allowing Claude Code to work with FCC (Free Claude Code) using a local proxy instead of direct API calls.
+
+## Prerequisites
+- Python 3.8+ installed
+- WSL2 (Windows Subsystem for Linux) recommended for development
+- The proxy script (`proxy.py`) in the project directory
+
+## Proxy Configuration
+
+### Environment Variables
+Set these before running Claude Code:
+
+```bash
+# Windows PowerShell
+$env:ANTHROPIC_API_KEY="dummy"
+$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8083"
+
+# Linux/WSL2 bash
+export ANTHROPIC_API_KEY="dummy"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8083"
+```
+
+### Starting the Proxy
+The proxy runs on port 8083 and forwards requests to port 8082 with exponential backoff retry logic.
+
+```bash
+# From the project directory (C:\projects\fallback or /mnt/c/projects/fallback)
+python proxy.py
+```
+
+The proxy will:
+1. Listen on `http://127.0.0.1:8083`
+2. Forward requests to `http://127.0.0.1:8082`
+3. Retry with exponential backoff on failures
+4. Handle rate limiting (429 errors) automatically
+
+### Verifying the Proxy is Running
+```bash
+# Check if port 8083 is listening
+netstat -ano | findstr :8083  # Windows
+ss -tlnp | grep 8083           # Linux/WSL2
+
+# Test with curl
+curl -v http://127.0.0.1:8083/health
+```
+
+## Running Claude Code with Proxy
+
+### Command Template
+Always use these flags to ensure the proxy is used and token optimization is enabled:
+
+```bash
+claude.exe --bare --dangerously-skip-permissions --model fable --add-dir "C:/projects/net" -p "/ponytail <your prompt>"
+```
+
+### With Environment Variables (PowerShell)
+```powershell
+$env:ANTHROPIC_API_KEY="dummy"
+$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8083"
+claude.exe --bare --dangerously-skip-permissions --model fable --add-dir "C:/projects/net" -p "/ponytail Arregla todos los errores de compilacion en /mnt/c/projects/net/engine"
+```
+
+### With Environment Variables (WSL2/bash)
+```bash
+export ANTHROPIC_API_KEY="dummy"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:8083"
+claude --bare --dangerously-skip-permissions --model fable --add-dir "/mnt/c/projects/net/engine" -p "/ponytail Arregla todos los errores de compilacion en /mnt/c/projects/net/engine"
+```
+
+## Key Flags Explained
+
+| Flag | Purpose |
+|------|---------|
+| `--bare` | Run without interactive UI |
+| `--dangerously-skip-permissions` | Skip permission prompts for automation |
+| `--model fable` | Use Fable 5.2 model (most capable) |
+| `--add-dir` | Add project directory to context |
+| `-p` | Pass prompt directly |
+| `/ponytail` | **REQUIRED** - Enables "lazy senior dev" mode: smallest change that fully solves the task |
+| `RTK` | **REQUIRED** - Token optimization hook that cuts up to 90% of bash output |
+
+## Building in WSL2
+
+### Required Environment Variable for kube Crate
+```bash
+export K8S_OPENAPI_ENABLED_VERSION=1.28
+```
+
+### Build Commands
+```bash
+# Full workspace build
+cd /mnt/c/projects/net/engine
+source ~/.cargo/env
+K8S_OPENAPI_ENABLED_VERSION=1.28 cargo build --workspace
+
+# Check specific crate
+K8S_OPENAPI_ENABLED_VERSION=1.28 cargo check -p netsword-telemetry
+
+# Run tests
+K8S_OPENAPI_ENABLED_VERSION=1.28 cargo test --workspace
+```
+
+## Troubleshooting
+
+### Proxy Not Starting (Port 8083)
+```bash
+# Kill existing process on port 8083
+# Windows
+taskkill /F /PID $(netstat -ano | findstr :8083 | findstr LISTENING | % { ($_ -split '\s+')[-1] })
+
+# Linux/WSL2
+pkill -f "proxy.py"
+# or
+kill $(lsof -t -i:8083)
+
+# Restart proxy
+python proxy.py
+```
+
+### Rate Limit Errors (429)
+- Ensure `/ponytail` flag is used in every prompt
+- Ensure RTK hook is active (check with `rtk gain`)
+- The proxy handles retries automatically with exponential backoff
+
+### Compilation Errors in WSL2
+- Ensure `K8S_OPENAPI_ENABLED_VERSION=1.28` is set
+- Run `source ~/.cargo/env` before cargo commands
+- Use `cargo check` for faster iteration instead of `cargo build`
+
+## Prompt Template for Compilation Fixes
+Always use this format when asking for compilation fixes:
+
+```bash
+/ponytail Arregla todos los errores de compilacion en /mnt/c/projects/net/engine - hay muchos breaking changes en opentelemetry 0.28, dns-parser 0.8, xdp 0.8, aya 0.16, nix 0.28
+```
+
+## File Locations
+- Proxy script: `C:\projects\fallback\proxy.py` (or `/mnt/c/projects/fallback/proxy.py`)
+- Project workspace: `C:\projects\net\engine` (or `/mnt/c/projects/net/engine`)
+- Test binary: `C:\Users\Luciano\mi-app` (or `/home/thief180/mi-app` in WSL2)
+
+## Verification Steps
+1. Start proxy: `python proxy.py`
+2. Set env vars: `ANTHROPIC_API_KEY=dummy`, `ANTHROPIC_BASE_URL=http://127.0.0.1:8083`
+3. Run Claude with `/ponytail` flag
+4. Verify workspace compiles: `K8S_OPENAPI_ENABLED_VERSION=1.28 cargo check --workspace`
+5. Test telemetry binary: Run `mi-app` and check `http://localhost:9090/metrics`

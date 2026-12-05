@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""
+Hook: log_evidence.py
+Logs all operations to operations.log with ISO8601 timestamps.
+Maintains evidence chain of custody.
+"""
+import json
+import sys
+import hashlib
+import os
+from pathlib import Path
+from datetime import datetime
+from typing import Any
+
+
+def ensure_log_dir():
+    """Ensure log directory exists."""
+    log_dir = Path(__file__).parent.parent.parent / "output" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir
+
+
+def ensure_evidence_dir(application_id: str):
+    """Ensure evidence directory exists."""
+    evidence_dir = Path(__file__).parent.parent.parent / "output" / "evidence" / "raw" / application_id
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    return evidence_dir
+
+
+def calculate_hash(data: str) -> str:
+    """Calculate SHA-256 hash of data."""
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+
+
+def calculate_file_hash(file_path: str) -> str:
+    """Calculate SHA-256 hash of file."""
+    with open(file_path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def write_operations_log(entry: dict):
+    """Write entry to operations.log."""
+    log_dir = ensure_log_dir()
+    log_file = log_dir / "operations.log"
+
+    # Add timestamp if not present
+    if "timestamp" not in entry:
+        entry["timestamp"] = datetime.now().isoformat()
+
+    # Add hash for integrity
+    entry_json = json.dumps(entry, sort_keys=True, ensure_ascii=False)
+    entry["entry_hash"] = calculate_hash(entry_json)
+
+    with open(log_file, 'a', encoding='utf-8') as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+
+def write_evidence_metadata(application_id: str, metadata: dict):
+    """Write evidence metadata."""
+    evidence_dir = ensure_evidence_dir(application_id)
+    metadata_path = evidence_dir / "metadata.json"
+
+    # Add hash
+    metadata_json = json.dumps(metadata, sort_keys=True, ensure_ascii=False)
+    metadata["metadata_hash"] = calculate_hash(metadata_json)
+    metadata["recorded_at"] = datetime.now().isoformat()
+
+    with open(metadata_path, 'w', encoding='utf-8') as f:
+        json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+
+def write_evidence_hashes(application_id: str, file_hashes: dict):
+    """Write file hashes for chain of custody."""
+    evidence_dir = ensure_evidence_dir(application_id)
+    hash_path = evidence_dir / "hashes.json"
+
+    with open(hash_path, 'w', encoding='utf-8') as f:
+        json.dump(file_hashes, f, indent=2, ensure_ascii=False)
+
+
+def main():
+    """Main hook entry point."""
+    try:
+        input_data = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        print(json.dumps({"success": False, "error": "Invalid JSON input"}))
+        sys.exit(1)
+
+    operation = input_data.get("operation", "")
+    application_id = input_data.get("application_id", "")
+    data = input_data.get("data", {})
+    files = input_data.get("files", [])
+
+    try:
+        if operation == "log_action":
+            # Log general action
+            entry = {
+                "operation": "action",
+                "action_type": data.get("action_type", "unknown"),
+                "site": data.get("site", "unknown"),
+                "job_id": data.get("job_id", ""),
+                "application_id": application_id,
+                "details": data.get("details", {}),
+                "result": data.get("result", "unknown"),
+                "duration_ms": data.get("duration_ms", 0),
+            }
+            write_operations_log(entry)
+
+        elif operation == "log_application":
+            # Log application submission
+            entry = {
+                "operation": "application",
+                "application_id": application_id,
+                "job_id": data.get("job_id", ""),
+                "site": data.get("site", ""),
+                "company": data.get("company", ""),
+                "title": data.get("title", ""),
+                "match_score": data.get("match_score", 0),
+                "ats_score": data.get("ats_score", 0),
+                "cv_version": data.get("cv_version", ""),
+                "apply_method": data.get("apply_method", ""),
+                "apply_url": data.get("apply_url", ""),
+                "confirmation_text": data.get("confirmation_text", ""),
+                "result": data.get("result", "submitted"),
+            }
+            write_operations_log(entry)
+
+            # Write evidence metadata
+            write_evidence_metadata(application_id, entry)
+
+            # Write file hashes
+            file_hashes = {}
+            for file_path in files:
+                if os.path.exists(file_path):
+                    file_hashes[file_path] = calculate_file_hash(file_path)
+            write_evidence_hashes(application_id, file_hashes)
+
+        elif operation == "log_status_change":
+            # Log status change
+            entry = {
+                "operation": "status_change",
+                "application_id": application_id,
+                "job_id": data.get("job_id", ""),
+                "old_status": data.get("old_status", ""),
+                "new_status": data.get("new_status", ""),
+                "reason": data.get("reason", ""),
+                "source": data.get("source", "auto"),
+            }
+            write_operations_log(entry)
+
+        elif operation == "log_message":
+            # Log recruiter message
+            entry = {
+                "operation": "recruiter_message",
+                "application_id": application_id,
+                "message_id": data.get("message_id", ""),
+                "direction": data.get("direction", "inbound"),
+                "recruiter_name": data.get("recruiter_name", ""),
+                "company": data.get("company", ""),
+                "intent": data.get("intent", "unknown"),
+                "content_preview": data.get("content", "")[:200],
+            }
+            write_operations_log(entry)
+
+        elif operation == "log_error":
+            # Log error
+            entry = {
+                "operation": "error",
+                "application_id": application_id,
+                "job_id": data.get("job_id", ""),
+                "site": data.get("site", ""),
+                "error_type": data.get("error_type", "unknown"),
+                "error_message": data.get("error_message", ""),
+                "stack_trace": data.get("stack_trace", ""),
+                "recoverable": data.get("recoverable", False),
+            }
+            write_operations_log(entry)
+
+        else:
+            print(json.dumps({"success": False, "error": f"Unknown operation: {operation}"}))
+            sys.exit(1)
+
+        print(json.dumps({"success": True, "operation": operation}))
+
+    except Exception as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

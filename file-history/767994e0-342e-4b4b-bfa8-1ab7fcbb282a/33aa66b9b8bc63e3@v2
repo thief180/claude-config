@@ -1,0 +1,238 @@
+# LoL Coach - Threat Model (Matchup & Strategic Threats)
+
+## Overview
+This document models the "threats" a player faces in League of Legends — not security threats, but strategic and mechanical threats from opponents, matchups, and game states. Used by coaches to prioritize defensive and offensive preparation.
+
+## Threat Categories
+
+### 1. Laning Phase Threats (Early Game Coach)
+
+#### 1.1 Cheese & Level 1-3 Aggression
+| Threat | Champions | Detection | Counter |
+|--------|-----------|-----------|---------|
+| Level 1 invade | Lee Sin, Elise, Nunu, Shaco | Porofessor: jungle start prediction | Deep ward at 0:45, track level 2 timing |
+| Level 2 all-in | Darius, Renekton, Pantheon, LeBlanc | Minion wave count (7 melee = level 2) | Respect wave, don't overstep, know powerspike |
+| Level 3 dive | Elise, Jarvan, Sejuani, Zac | Jungler top side + enemy HP/mana advantage | Ward river bush, track enemy summoners |
+| Cheater recall | Caitlyn, Lucian, Ezreal, Jinx | Fast push + recall timer (7-8 sec) | Match push speed, crash wave, deny plates |
+
+#### 1.2 Wave Manipulation Threats
+| Threat | Mechanism | Risk | Response |
+|--------|-----------|------|----------|
+| Freeze denial | Enemy holds wave at tower | CS loss, XP deficit, gank vulnerability | Call jungler, break freeze with abilities, TP |
+| Slow push crash | 2-3 wave stack → tower | Plate loss, roam window for enemy | Match slow push, ward deep, ping missing |
+| Proxy farming | Singed, Tryndamere, Sion | Map pressure, tower damage | Collapse with jungler, don't chase, take objectives |
+
+#### 1.3 Trading Pattern Threats
+| Threat | Champions | Pattern | Counter |
+|--------|-----------|---------|---------|
+| Short trade → disengage | Fiora, Camille, Jax, Riven | Q → auto → E/dash out | Track cooldowns, trade back when CDs down |
+| Sustained DPS | Darius, Olaf, Tryndamere, Kayle | Extended fights, healing | Grievous Wounds, kite, short trades only |
+| Poke → all-in | Jayce, Syndra, Orianna, Zoe | Whittle → burst combo | Dodge skillshots, sustain, engage on miss |
+
+### 2. Macro Threats (Macro Coach)
+
+#### 2.1 Jungle Tracking Threats
+| Threat | Indicators | Impact | Mitigation |
+|--------|------------|--------|------------|
+| Invisible jungler | No vision 2+ min, lanes pushed | Unexpected ganks, objective loss | Deep wards, track CS, infer path from ganks |
+| Counter-jungling | Missing camps, enemy jungler spotted | XP/gold deficit, lost smite fights | Ward own jungle entrances, ping, match pathing |
+| Vertical jungling | Enemy on opposite side of map | Free objective control | Take opposite side objectives, ward river |
+
+#### 2.2 Objective Control Threats
+| Objective | Threat Vectors | Priority | Setup Time |
+|-----------|----------------|----------|------------|
+| First Drake | Early jungler fight, bot priority | High (soul value) | 60-90s vision |
+| Rift Herald | Top lane priority, plates | Medium-High | 30-60s vision |
+| Baron Nashor | Vision control, pick potential | Critical (game end) | 120-180s vision |
+| Elder Dragon | Soul team, execute threshold | Critical (execute) | 180s+ vision |
+
+#### 2.3 Rotation & Side Lane Threats
+| Threat | Scenario | Detection | Response |
+|--------|----------|-----------|----------|
+| 1-3-1 split | Enemy split pusher + 3 mid | Minimap: 1 top, 3 mid, 1 bot | Send 1 to match, 4 pressure mid/objective |
+| 1-4 split | Heavy side lane + 4 mid | Minimap: 1 top/bot, 4 mid | Collapse on 1, or force 4v5 mid |
+| Cross-map TP | Top TP bot for fight | TP channel visible, top missing | Match TP, or take top tower/free herald |
+
+### 3. Itemization Threats (Itemization Coach)
+
+#### 3.1 Build Path Threats
+| Enemy Build | Threat | Counter-Itemization |
+|-------------|--------|---------------------|
+| Heavy AP burst | One-shot potential | Banshee's Veil, Mercury's Treads, Hexdrinker |
+| Heavy AD burst | Assassin lethality | Plated Steelcaps, Guardian Angel, Stopwatch |
+| Sustained healing | Drain tanks, enchanters | Morellonomicon, Executioner's, Mortal Reminder |
+| Shield stacking | Lulu, Janna, Karma, Seraphine | Serpent's Fang, Axiom Arc |
+| Tank stacking | Ornn, Malphite, Sion, Maokai | Lord Dominik's, Void Staff, BotRK |
+| Crit hypercarry | Jinx, Kog'Maw, Twitch, Aphelios | Randuin's Omen, Frozen Heart, Thornmail |
+
+#### 3.2 Mythic Threat Matrix
+| Mythic | Champions | Powerspike | Counterplay |
+|--------|-----------|------------|-------------|
+| Divine Sunderer | Camille, Fiora, Jax, Irelia | 1 item + Sheen | Grievous Wounds, kite, armor |
+| Eclipse | Zed, Talon, Qiyana, Jayce | 1 item + lethality | Armor, Exhaust, Stopwatch |
+| Crown of the Shattered Queen | Syndra, Orianna, Viktor, Azir | 1 item + shield | Poke shield down, engage after |
+| Moonstone Renewer | Soraka, Sona, Yuumi, Seraphine | 1 item + healing | Grievous Wounds, burst |
+| Stridebreaker | Darius, Garen, Sett, Nasus | 1 item + slow | Kite, disengage, ranged |
+
+### 4. Draft Threats (Draft Coach)
+
+#### 4.1 Pick/Ban Threat Assessment
+| Threat Type | Indicators | Response |
+|-------------|------------|----------|
+| Blind pick counter | Enemy first picks blind counter | Flex pick, comfort pick, or ban |
+| One-trick target | Enemy OTP known champion | Targeted ban, counterpick preparation |
+| Comfort pick deny | Enemy comfort pick left open | Ban comfort, force off-meta |
+| Flex pick ambiguity | Enemy picks flex (mid/top, mid/jg) | Ban flex, prepare multiple counters |
+| Scaling comp | Enemy 3+ scaling champs | Early aggression, snowball, end fast |
+
+#### 4.2 Team Comp Threat Vectors
+| Comp Archetype | Win Condition | Disrupt At | Counter Comp |
+|----------------|---------------|------------|--------------|
+| Poke/Siege | Whittle → engage | Early engage, flank | Engage, dive, pick |
+| Teamfight AOE | 5v5 ult combo | Split push, picks | Split push, pick, disengage |
+| Pick/Assassin | Catch → snowball | Vision, grouping | Vision, anti-burst, peel |
+| Split Push | 1-3-1 / 1-4 pressure | Match split, force 4v5 | Teleport, wave clear, engage |
+| Protect Carry | Hypercarry 1v9 | Dive backline, burst | Dive, burst, anti-shield |
+
+### 5. Mental & Behavioral Threats (Mental Coach)
+
+#### 5.1 Tilt Triggers & Patterns
+| Trigger | Behavioral Pattern | Intervention |
+|---------|-------------------|--------------|
+| Death streak (3+ deaths) | Over-aggression, face-checking, chat | Auto-pause, 4-7-8 breathing, reframe |
+| Jungle diff (camps lost) | Blaming, AFK farming, surrender vote | Focus on controllable, wave management |
+| Teammate toxicity | Muting, reduced comms, tilt | Mute all, focus cues only, post-game debrief |
+| Loss streak (3+ losses) | Risk aversion, comfort picks only | Reset protocol, review wins, not losses |
+
+#### 5.2 Pressure Situations
+| Situation | Mental Threat | Protocol |
+|-----------|---------------|----------|
+| Clutch game (match point) | Performance anxiety | Visualization, routine, process focus |
+| Gold deficit (>3k) | Desperation plays | Controlled aggression, vision, picks |
+| Late game Baron dance | Indecision, face-check | Clear shotcalling, designated engage |
+| Base race | Panic, miscommunication | Pre-agreed protocol, clear comms |
+
+### 6. Patch & Meta Threats
+
+#### 6.1 Patch Drop Threats
+| Threat | Detection | Response Time |
+|--------|-----------|---------------|
+| Item rework (mythic/legendary) | Patch notes, PBE | Immediate (pre-patch prep) |
+| Champion buff/nerf (winrate ±3%) | OP.GG, lolalytics | 24-48h (scope update) |
+| Rune change (keystone rework) | Patch notes | Immediate (rune page update) |
+| System change (jungle, objectives) | Patch notes | Pre-patch theorycraft |
+
+#### 6.2 Meta Shift Threats
+| Shift | Indicators | Adaptation |
+|-------|------------|------------|
+| New OP champion | Pro play pick/ban, winrate spike | Add to scope, learn counterplay |
+| Role meta change (e.g., mage bot) | Pro play, high elo trends | Adjust champion pool, new drills |
+| Itemization meta (e.g., lethality) | Build stats, pro builds | Update build optimizer, validate |
+
+## Threat Prioritization Matrix
+
+| Threat | Likelihood | Impact | Detectability | Priority |
+|--------|------------|--------|---------------|----------|
+| Level 2 all-in (known matchup) | High | High | High (wave count) | P0 - Drill weekly |
+| Invisible jungler | High | High | Medium (wards) | P0 - Vision drills |
+| Wrong mythic vs comp | Medium | High | High (pre-game) | P0 - Build validation |
+| Tilt spiral | Medium | Critical | High (metrics) | P0 - Auto-detect |
+| Pro play spoiler | Low | Medium | Low | P1 - Hook block |
+| Patch stale build | Medium | High | High (auto-check) | P1 - Patch hook |
+
+## Coach Responsibilities by Threat
+
+| Coach | Owns Threats | Escalates To |
+|-------|-------------|--------------|
+| Early Game | 1.1, 1.2, 1.3 | Macro (jungle), Mental (tilt) |
+| Macro | 2.1, 2.2, 2.3 | Draft (comp), Itemization (objective items) |
+| Itemization | 3.1, 3.2 | Early Game (early items), Draft (counter-build) |
+| Mental | 5.1, 5.2 | All (performance impact) |
+| Draft | 4.1, 4.2 | Itemization (build vs comp), Macro (comp playstyle) |
+| VOD Review | All (detection) | Respective coach (remediation) |
+
+## Detection & Response Workflow
+
+```
+Replay/Live Data
+       │
+       ▼
+┌──────────────────┐
+│ Threat Classifier │ (VOD Review Coach + auto-detection)
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│ Priority Queue   │ (P0: immediate drill, P1: next session)
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│ Assigned Coach   │ (generates finding + drill)
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│ Player Execution │ (drill in Practice Tool / Custom)
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│ Validation       │ (next session: resolved?)
+└──────────────────┘
+```
+
+## Framework Reference Codes
+
+### Laning Threats
+- `CHEATING_01` - Level 1 invade
+- `CHEATING_02` - Level 2 all-in
+- `CHEATING_03` - Level 3 dive
+- `WAVE_01` - Freeze denial
+- `WAVE_02` - Slow push crash
+- `WAVE_03` - Proxy farming
+- `TRADING_01` - Short trade disengage
+- `TRADING_02` - Sustained DPS
+- `TRADING_03` - Poke to all-in
+
+### Macro Threats
+- `JUNGLE_01` - Invisible jungler
+- `JUNGLE_02` - Counter-jungling
+- `JUNGLE_03` - Vertical jungling
+- `OBJECTIVE_01` - Drake control
+- `OBJECTIVE_02` - Herald control
+- `OBJECTIVE_03` - Baron setup
+- `OBJECTIVE_04` - Elder execute
+- `ROTATION_01` - 1-3-1 split
+- `ROTATION_02` - 1-4 split
+- `ROTATION_03` - Cross-map TP
+
+### Itemization Threats
+- `ITEM_AP_BURST` - AP burst counter
+- `ITEM_AD_BURST` - AD burst counter
+- `ITEM_HEALING` - Anti-heal
+- `ITEM_SHIELDS` - Anti-shield
+- `ITEM_TANKS` - Tank shred
+- `ITEM_CRIT` - Anti-crit
+- `MYTHIC_01` - Divine Sunderer
+- `MYTHIC_02` - Eclipse
+- `MYTHIC_03` - Crown
+- `MYTHIC_04` - Moonstone
+- `MYTHIC_05` - Stridebreaker
+
+### Draft Threats
+- `DRAFT_01` - Blind pick counter
+- `DRAFT_02` - OTP target
+- `DRAFT_03` - Comfort deny
+- `DRAFT_04` - Flex ambiguity
+- `DRAFT_05` - Scaling comp
+
+### Mental Threats
+- `MENTAL_01` - Death spiral
+- `MENTAL_02` - Jungle diff
+- `MENTAL_03` - Toxicity
+- `MENTAL_04` - Loss streak
+- `MENTAL_05` - Clutch anxiety
+- `MENTAL_06` - Deficit desperation
+- `MENTAL_07` - Indecision
+- `MENTAL_08` - Base race panic

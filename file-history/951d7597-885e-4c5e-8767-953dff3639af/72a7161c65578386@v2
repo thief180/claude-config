@@ -1,0 +1,347 @@
+//! Host quarantine management
+
+use anyhow::{Result, Context};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn, error};
+
+use crate::types::{QuarantineConfig, QuarantineHandle, ActionTarget};
+
+/// Quarantine manager
+pub struct QuarantineManager {
+    config: QuarantineConfig,
+    quarantined_hosts: Arc<RwLock<HashMap<IpAddr, QuarantineHandle>>>,
+    vlan_manager: Option<Arc<dyn VlanManager + Send + Sync>>,
+    dhcp_manager: Option<Arc<dyn DhcpManager + Send + Sync>>,
+}
+
+impl QuarantineManager {
+    pub fn new(config: QuarantineConfig) -> Self {
+        Self {
+            config,
+            quarantined_hosts: Arc::new(RwLock::new(HashMap::new())),
+            vlan_manager: None,
+            dhcp_manager: None,
+        }
+    }
+
+    pub fn with_vlan_manager(mut self, vlan: Arc<dyn VlanManager + Send + Sync>) -> Self {
+        self.vlan_manager = Some(vlan);
+        self
+    }
+
+    pub fn with_dhcp_manager(mut self, dhcp: Arc<dyn DhcpManager + Send + Sync>) -> Self {
+        self.dhcp_manager = Some(dhcp);
+        self
+    }
+
+    /// Quarantine a host by moving to quarantine VLAN
+    pub async fn quarantine_host(&self, ip: IpAddr) -> Result<QuarantineHandle> {
+        // Check if already quarantined
+        if self.quarantined_hosts.read().await.contains_key(&ip) {
+            return Err(anyhow::anyhow!("Host already quarantined: {}", ip));
+        }
+
+        // Check capacity
+        if self.quarantined_hosts.read().await.len() >= self.config.max_quarantined_hosts {
+            return Err(anyhow::anyhow!("Quarantine capacity reached"));
+        }
+
+        // Get current VLAN if VLAN manager available
+        let original_vlan = if let Some(vlan_mgr) = &self.vlan_manager {
+            vlan_mgr.get_host_vlan(ip).await?
+        } else {
+            None
+        };
+
+        // Assign quarantine VLAN
+        let quarantine_vlan = self.config.quarantine_network
+            .split('/')
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(254);
+
+        if let Some(vlan_mgr) = &self.vlan_manager {
+            vlan_mgr.move_host_to_vlan(ip, quarantine_vlan).await?;
+        }
+
+        // Update DHCP if manager available
+        let dhcp_lease_id = if let Some(dhcp_mgr) = &self.dhcp_manager {
+            Some(dhcp_mgr.renew_lease(ip, &self.config.quarantine_network).await?)
+        } else {
+            None
+        };
+
+        let handle = QuarantineHandle {
+            host_ip: ip,
+            original_vlan,
+            quarantine_vlan,
+            dhcp_lease_id,
+        };
+
+        self.quarantined_hosts.write().await.insert(ip, handle.clone());
+        info!("Quarantined host: {} -> VLAN {}", ip, quarantine_vlan);
+        Ok(handle)
+    }
+
+    /// Release a host from quarantine
+    pub async fn release_host(&self, handle: &QuarantineHandle) -> Result<()> {
+        let ip = handle.host_ip;
+
+        // Restore original VLAN
+        if let (Some(vlan_mgr), Some(original_vlan)) = (&self.vlan_manager, handle.original_vlan) {
+            vlan_mgr.move_host_to_vlan(ip, original_vlan).await?;
+        }
+
+        // Release DHCP lease
+        if let (Some(dhcp_mgr), Some(lease_id)) = (&self.dhcp_manager, &handle.dhcp_lease_id) {
+            dhcp_mgr.release_lease(lease_id).await?;
+        }
+
+        self.quarantined_hosts.write().await.remove(&ip);
+        info!("Released host from quarantine: {}", ip);
+        Ok(())
+    }
+
+    /// Check if host is quarantined
+    pub async fn is_quarantined(&self, ip: IpAddr) -> bool {
+        self.quarantined_hosts.read().await.contains_key(&ip)
+    }
+
+    /// Get quarantine handle for host
+    pub async fn get_handle(&self, ip: IpAddr) -> Option<QuarantineHandle> {
+        self.quarantined_hosts.read().await.get(&ip).cloned()
+    }
+
+    /// Get all quarantined hosts
+    pub async fn get_quarantined_hosts(&self) -> Vec<QuarantineHandle> {
+        self.quarantined_hosts.read().await.values().cloned().collect()
+    }
+
+    /// Quarantine entire network segment
+    pub async fn quarantine_network(&self, network: &str) -> Result<Vec<QuarantineHandle>> {
+        // Parse CIDR and quarantine all hosts
+        // This is a simplified implementation
+        info!("Quarantining network: {}", network);
+        Ok(Vec::new())
+    }
+
+    /// Get quarantine statistics
+    pub async fn stats(&self) -> QuarantineStats {
+        let hosts = self.quarantined_hosts.read().await;
+        QuarantineStats {
+            total_quarantined: hosts.len(),
+            by_vlan: hosts.values()
+                .fold(HashMap::new(), |mut acc, h| {
+                    *acc.entry(h.quarantine_vlan).or_insert(0) += 1;
+                    acc
+                }),
+        }
+    }
+}
+
+/// Quarantine statistics
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct QuarantineStats {
+    pub total_quarantined: usize,
+    pub by_vlan: HashMap<u16, usize>,
+}
+
+/// VLAN manager trait
+#[async_trait::async_trait]
+pub trait VlanManager {
+    async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>>;
+    async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()>;
+}
+
+/// DHCP manager trait
+#[async_trait::async_trait]
+pub trait DhcpManager {
+    async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String>;
+    async fn release_lease(&self, lease_id: &str) -> Result<()>;
+}
+
+/// Open vSwitch VLAN manager implementation
+pub struct OvsVlanManager {
+    bridge: String,
+}
+
+impl OvsVlanManager {
+    pub fn new(bridge: String) -> Self {
+        Self { bridge }
+    }
+}
+
+#[async_trait::async_trait]
+impl VlanManager for OvsVlanManager {
+    async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>> {
+        // Query OVS for port VLAN
+        let output = tokio::process::Command::new("ovs-vsctl")
+            .args(["get", "interface", &format!("tap_{}", ip), "external_ids:iface-id"])
+            .output()
+            .await?;
+
+        // Parse output to get VLAN
+        Ok(None)
+    }
+
+    async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()> {
+        // Set VLAN tag on OVS port
+        tokio::process::Command::new("ovs-vsctl")
+            .args(["set", "port", &format!("tap_{}", ip), &format!("tag={}", vlan)])
+            .spawn()?
+            .wait()
+            .await?;
+        Ok(())
+    }
+}
+
+/// Linux bridge VLAN manager
+pub struct BridgeVlanManager {
+    bridge: String,
+}
+
+impl BridgeVlanManager {
+    pub fn new(bridge: String) -> Self {
+        Self { bridge }
+    }
+}
+
+#[async_trait::async_trait]
+impl VlanManager for BridgeVlanManager {
+    async fn get_host_vlan(&self, ip: IpAddr) -> Result<Option<u16>> {
+        // Query bridge VLAN
+        Ok(None)
+    }
+
+    async fn move_host_to_vlan(&self, ip: IpAddr, vlan: u16) -> Result<()> {
+        // Use bridge vlan command
+        tokio::process::Command::new("bridge")
+            .args(["vlan", "add", "dev", &format!("tap_{}", ip), "vid", &vlan.to_string()])
+            .spawn()?
+            .wait()
+            .await?;
+        Ok(())
+    }
+}
+
+/// ISC DHCP manager
+pub struct IscDhcpManager {
+    config_path: String,
+    lease_path: String,
+}
+
+impl IscDhcpManager {
+    pub fn new(config_path: String, lease_path: String) -> Self {
+        Self { config_path, lease_path }
+    }
+}
+
+#[async_trait::async_trait]
+impl DhcpManager for IscDhcpManager {
+    async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String> {
+        // Use omshell or dhcp-lease-list to renew
+        let lease_id = format!("{}_{}", ip, chrono::Utc::now().timestamp());
+        Ok(lease_id)
+    }
+
+    async fn release_lease(&self, lease_id: &str) -> Result<()> {
+        // Release DHCP lease
+        Ok(())
+    }
+}
+
+/// Kea DHCP manager
+pub struct KeaDhcpManager {
+    api_url: String,
+    api_key: String,
+}
+
+impl KeaDhcpManager {
+    pub fn new(api_url: String, api_key: String) -> Self {
+        Self { api_url, api_key }
+    }
+}
+
+#[async_trait::async_trait]
+impl DhcpManager for KeaDhcpManager {
+    async fn renew_lease(&self, ip: IpAddr, network: &str) -> Result<String> {
+        // Use Kea HTTP API
+        let client = reqwest::Client::new();
+        let response = client.post(&format!("{}/lease4-add", self.api_url))
+            .header("X-API-KEY", &self.api_key)
+            .json(&serde_json::json!({
+                "ip-address": ip.to_string(),
+                "subnet-id": network,
+            }))
+            .send()
+            .await?;
+
+        let result: serde_json::Value = response.json().await?;
+        Ok(result["lease-id"].as_str().unwrap_or("").to_string())
+    }
+
+    async fn release_lease(&self, lease_id: &str) -> Result<()> {
+        let client = reqwest::Client::new();
+        client.post(&format!("{}/lease4-del", self.api_url))
+            .header("X-API-KEY", &self.api_key)
+            .json(&serde_json::json!({"lease-id": lease_id}))
+            .send()
+            .await?;
+        Ok(())
+    }
+}
+
+/// Captive portal integration
+pub struct CaptivePortal {
+    url: String,
+    api_key: String,
+}
+
+impl CaptivePortal {
+    pub fn new(url: String, api_key: String) -> Self {
+        Self { url, api_key }
+    }
+
+    /// Register quarantined host with captive portal
+    pub async fn register_host(&self, ip: IpAddr, mac: String, reason: String) -> Result<()> {
+        let client = reqwest::Client::new();
+        client.post(&format!("{}/api/quarantine/register", self.url))
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .json(&serde_json::json!({
+                "ip": ip.to_string(),
+                "mac": mac,
+                "reason": reason,
+            }))
+            .send()
+            .await?;
+        Ok(())
+    }
+
+    /// Unregister host from captive portal
+    pub async fn unregister_host(&self, ip: IpAddr) -> Result<()> {
+        let client = reqwest::Client::new();
+        client.delete(&format!("{}/api/quarantine/{}", self.url, ip))
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .send()
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_quarantine_manager() {
+        let config = QuarantineConfig::default();
+        let manager = QuarantineManager::new(config);
+
+        let ip: IpAddr = "192.168.1.100".parse().unwrap();
+        // Would need VLAN/DHCP managers for full test
+    }
+}

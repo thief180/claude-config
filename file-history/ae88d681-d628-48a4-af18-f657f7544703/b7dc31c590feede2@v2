@@ -1,0 +1,80 @@
+"""
+Base scraper interface for multi-site job scraping.
+"""
+from abc import ABC, abstractmethod
+from typing import Any
+from dataclasses import dataclass
+
+from core.models import Job, SiteConfig, SearchCriteria, JobSource
+
+
+@dataclass
+class ScrapingResult:
+    """Result of a scraping operation."""
+    jobs: list[Job]
+    total_found: int
+    pages_scraped: int
+    errors: list[str]
+    metadata: dict = None
+
+    def __post_init__(self):
+        if self.metadata is None:
+            self.metadata = {}
+
+
+class BaseJobScraper(ABC):
+    """Abstract base class for job scrapers."""
+
+    def __init__(self, config: SiteConfig, browser_context=None):
+        self.config = config
+        self.browser_context = browser_context
+        self.page = None
+        self.session = None
+
+    @abstractmethod
+    async def search(self, criteria: SearchCriteria) -> ScrapingResult:
+        """Search for jobs matching criteria."""
+        pass
+
+    @abstractmethod
+    async def get_job_detail(self, job_url: str) -> Job:
+        """Get detailed job information from job URL."""
+        pass
+
+    @abstractmethod
+    async def initialize(self) -> bool:
+        """Initialize scraper (browser, session, auth)."""
+        pass
+
+    @abstractmethod
+    async def cleanup(self):
+        """Clean up resources."""
+        pass
+
+    def _create_job(self, job_id: str, title: str, company: str, url: str, **kwargs) -> Job:
+        """Helper to create a Job with common fields."""
+        return Job(
+            job_id=job_id,
+            source=self._get_source(),
+            title=title,
+            company=company,
+            url=url,
+            country=self.config.country,
+            **kwargs
+        )
+
+    @abstractmethod
+    def _get_source(self) -> JobSource:
+        """Get the JobSource enum for this scraper."""
+        pass
+
+    async def _rate_limit(self, min_interval_sec: float):
+        """Apply rate limiting between requests."""
+        import asyncio
+        import time
+        if not hasattr(self, '_last_request_time'):
+            self._last_request_time = 0
+        elapsed = time.time() - self._last_request_time
+        if elapsed < min_interval_sec:
+            await asyncio.sleep(min_interval_sec - elapsed)
+        self._last_request_time = time.time()

@@ -1,0 +1,521 @@
+import { useState } from 'react';
+import {
+  Search, ChevronDown, ChevronUp, Play, Edit, Copy, Trash2, Copy as CopyIcon,
+  Clock, Calendar, Bell, Tag, Eye, Download, Share2, RotateCcw, MoreHorizontal,
+  AlertTriangle, CheckCircle, Zap, Database, Filter,
+} from 'lucide-react';
+import { useHuntsStore } from '../huntsStore';
+import type { SavedHunt, HuntSchedule } from '../types';
+
+interface SavedHuntsProps {
+  onLoadHunt: (hunt: SavedHunt) => void;
+}
+
+export function SavedHunts({ onLoadHunt }: SavedHuntsProps) {
+  const {
+    savedHunts,
+    deleteHunt,
+    duplicateHunt,
+    updateSchedule,
+    toggleSchedule,
+    setActiveTab,
+  } = useHuntsStore();
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterTags, setFilterTags] = useState<string[]>([]);
+  const [showOnlyScheduled, setShowOnlyScheduled] = useState(false);
+  const [expandedHunt, setExpandedHunt] = useState<string | null>(null);
+  const [editingSchedule, setEditingSchedule] = useState<string | null>(null);
+  const [scheduleForm, setScheduleForm] = useState<Partial<HuntSchedule>>({});
+
+  // Get all unique tags
+  const allTags = Array.from(new Set(savedHunts.flatMap(h => h.tags))).sort();
+
+  // Filter hunts
+  const filteredHunts = savedHunts.filter(hunt => {
+    const matchesSearch = hunt.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      hunt.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      hunt.query.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesTags = filterTags.length === 0 || filterTags.some(tag => hunt.tags.includes(tag));
+    const matchesScheduled = !showOnlyScheduled || !!hunt.schedule;
+    return matchesSearch && matchesTags && matchesScheduled;
+  });
+
+  const toggleTagFilter = (tag: string) => {
+    setFilterTags(prev => prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag]);
+  };
+
+  const handleEditSchedule = (hunt: SavedHunt) => {
+    setEditingSchedule(hunt.id);
+    setScheduleForm(hunt.schedule || {
+      cron: '0 * * * *',
+      timezone: 'UTC',
+      enabled: true,
+      alertOnNewResults: true,
+    });
+  };
+
+  const handleSaveSchedule = async (huntId: string) => {
+    await updateSchedule(huntId, scheduleForm as HuntSchedule);
+    setEditingSchedule(null);
+    setScheduleForm({});
+  };
+
+  const handleToggleSchedule = async (huntId: string, enabled: boolean) => {
+    await toggleSchedule(huntId, enabled);
+  };
+
+  const formatCron = (cron: string) => {
+    const parts = cron.split(' ');
+    if (parts.length !== 5) return cron;
+    const [min, hour, day, month, weekday] = parts;
+    if (min === '0' && hour === '*') return 'Hourly';
+    if (min === '0' && hour !== '*') return `Daily at ${hour}:00`;
+    if (min !== '0' && hour === '*') return `Every hour at :${min.padStart(2, '0')}`;
+    return cron;
+  };
+
+  const getNextRunDisplay = (schedule?: HuntSchedule) => {
+    if (!schedule?.nextRun) return 'Not scheduled';
+    const next = new Date(schedule.nextRun);
+    const now = new Date();
+    const diff = next.getTime() - now.getTime();
+    if (diff < 0) return 'Overdue';
+    if (diff < 60000) return 'In <1 min';
+    if (diff < 3600000) return `In ${Math.floor(diff / 60000)} min`;
+    if (diff < 86400000) return `In ${Math.floor(diff / 3600000)} hours`;
+    return next.toLocaleDateString();
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-white dark:bg-dark-card">
+      {/* Toolbar */}
+      <div className="p-3 border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <div className="flex flex-col sm:flex-row gap-3 mb-3">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search hunts by name, description, or query..."
+              className="input pl-10"
+              aria-label="Search saved hunts"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showOnlyScheduled}
+                onChange={(e) => setShowOnlyScheduled(e.target.checked)}
+                className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+              />
+              Scheduled only
+            </label>
+          </div>
+        </div>
+
+        {/* Tag Filters */}
+        {allTags.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {allTags.map(tag => (
+              <button
+                key={tag}
+                onClick={() => toggleTagFilter(tag)}
+                className={`px-2 py-1 text-xs rounded-full transition-colors flex items-center gap-1 ${
+                  filterTags.includes(tag)
+                    ? 'bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                    : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+                aria-pressed={filterTags.includes(tag)}
+              >
+                <Tag className="w-3 h-3" aria-hidden="true" />
+                {tag}
+                {filterTags.includes(tag) && <X className="w-3 h-3" />}
+              </button>
+            ))}
+            {filterTags.length > 0 && (
+              <button
+                onClick={() => setFilterTags([])}
+                className="px-2 py-1 text-xs text-slate-500 dark:text-slate-400 hover:underline"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Hunts List */}
+      <div className="flex-1 overflow-y-auto">
+        {filteredHunts.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-full p-8 text-center">
+            <Database className="w-12 h-12 text-slate-300 dark:text-slate-600 mb-4" aria-hidden="true" />
+            <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">
+              {searchTerm || filterTags.length > 0 ? 'No matching hunts' : 'No saved hunts yet'}
+            </h3>
+            <p className="text-slate-500 dark:text-slate-400 mb-4">
+              {searchTerm || filterTags.length > 0
+                ? 'Try adjusting your search or filters'
+                : 'Create a query in the Query Builder and save it'}
+            </p>
+            {(!searchTerm && filterTags.length === 0) && (
+              <button onClick={() => setActiveTab('builder')} className="btn-primary">
+                <Zap className="w-4 h-4 mr-2" aria-hidden="true" />
+                Create Your First Hunt
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="p-3 space-y-2">
+            {filteredHunts.map(hunt => (
+              <SavedHuntCard
+                key={hunt.id}
+                hunt={hunt}
+                isExpanded={expandedHunt === hunt.id}
+                isEditingSchedule={editingSchedule === hunt.id}
+                scheduleForm={scheduleForm}
+                onToggleExpand={() => setExpandedHunt(expandedHunt === hunt.id ? null : hunt.id)}
+                onLoad={() => onLoadHunt(hunt)}
+                onEditSchedule={() => handleEditSchedule(hunt)}
+                onDuplicate={() => duplicateHunt(hunt.id)}
+                onDelete={() => { if (confirm('Delete this hunt?')) deleteHunt(hunt.id); }}
+                onSaveSchedule={() => handleSaveSchedule(hunt.id)}
+                onCancelSchedule={() => { setEditingSchedule(null); setScheduleForm({}); }}
+                onScheduleChange={(field, value) => setScheduleForm(prev => ({ ...prev, [field]: value }))}
+                onToggleSchedule={(enabled) => handleToggleSchedule(hunt.id, enabled)}
+                formatCron={formatCron}
+                getNextRunDisplay={getNextRunDisplay}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Stats Footer */}
+      <div className="p-3 border-t border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <div className="flex items-center justify-between text-sm text-slate-600 dark:text-slate-400">
+          <span>{filteredHunts.length} of {savedHunts.length} hunts</span>
+          <span>{savedHunts.filter(h => h.schedule?.enabled).length} scheduled</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface SavedHuntCardProps {
+  hunt: SavedHunt;
+  isExpanded: boolean;
+  isEditingSchedule: boolean;
+  scheduleForm: Partial<HuntSchedule>;
+  onToggleExpand: () => void;
+  onLoad: () => void;
+  onEditSchedule: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onSaveSchedule: () => void;
+  onCancelSchedule: () => void;
+  onScheduleChange: (field: string, value: any) => void;
+  onToggleSchedule: (enabled: boolean) => void;
+  formatCron: (cron: string) => string;
+  getNextRunDisplay: (schedule?: HuntSchedule) => string;
+}
+
+function SavedHuntCard({
+  hunt,
+  isExpanded,
+  isEditingSchedule,
+  scheduleForm,
+  onToggleExpand,
+  onLoad,
+  onEditSchedule,
+  onDuplicate,
+  onDelete,
+  onSaveSchedule,
+  onCancelSchedule,
+  onScheduleChange,
+  onToggleSchedule,
+  formatCron,
+  getNextRunDisplay,
+}: SavedHuntCardProps) {
+  const [showActions, setShowActions] = useState(false);
+
+  return (
+    <div className={`bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg overflow-hidden transition-all ${isExpanded ? 'ring-2 ring-primary-500' : ''}`}>
+      {/* Header */}
+      <div className="p-3 flex items-start justify-between" onClick={onToggleExpand}>
+        <div className="flex-1 min-w-0 pr-3">
+          <div className="flex items-center gap-2 mb-1">
+            <h4 className="font-medium text-slate-900 dark:text-white truncate">{hunt.name}</h4>
+            {hunt.isPublic && (
+              <span className="px-1.5 py-0.5 text-xs bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400 rounded">Public</span>
+            )}
+            {hunt.schedule?.enabled && (
+              <span className="px-1.5 py-0.5 text-xs bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400 rounded flex items-center gap-1">
+                <Clock className="w-3 h-3" aria-hidden="true" />
+                Scheduled
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-400 truncate mb-2">{hunt.description}</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="flex items-center gap-1">
+              <Database className="w-3 h-3" aria-hidden="true" />
+              v{hunt.version}
+            </span>
+            <span className="flex items-center gap-1">
+              <Clock className="w-3 h-3" aria-hidden="true" />
+              {hunt.runCount} runs
+            </span>
+            <span className="flex items-center gap-1">
+              <Zap className="w-3 h-3" aria-hidden="true" />
+              ~{Math.round(hunt.avgDuration / 1000)}s avg
+            </span>
+            <span className="flex items-center gap-1">
+              <Calendar className="w-3 h-3" aria-hidden="true" />
+              Updated {new Date(hunt.updatedAt).toLocaleDateString()}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={(e) => { e.stopPropagation(); onLoad(); }}
+            className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Load this hunt"
+          >
+            <Play className="w-4 h-4 text-green-600" aria-hidden="true" />
+          </button>
+          <button
+            onClick={(e) => { e.stopPropagation(); setShowActions(!showActions); }}
+            className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="More actions"
+          >
+            <MoreHorizontal className="w-4 h-4 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Actions Dropdown */}
+      {showActions && (
+        <div className="absolute right-3 mt-1 w-40 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg shadow-lg py-1 z-10 animate-in">
+          <button onClick={(e) => { e.stopPropagation(); onEditSchedule(); }} className="w-full px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2">
+            <Calendar className="w-4 h-4" aria-hidden="true" />
+            Edit Schedule
+          </button>
+          <button onClick={(e) => { e.stopPropagation(); onDuplicate(); }} className="w-full px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2">
+            <CopyIcon className="w-4 h-4" aria-hidden="true" />
+            Duplicate
+          </button>
+          <button onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(hunt.query); }} className="w-full px-3 py-2 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2">
+            <Copy className="w-4 h-4" aria-hidden="true" />
+            Copy Query
+          </button>
+          <hr className="my-1 border-slate-200 dark:border-dark-border" />
+          <button onClick={(e) => { e.stopPropagation(); onDelete(); }} className="w-full px-3 py-2 text-left text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-2">
+            <Trash2 className="w-4 h-4" aria-hidden="true" />
+            Delete
+          </button>
+        </div>
+      )}
+
+      {/* Expanded Content */}
+      {isExpanded && (
+        <div className="border-t border-slate-200 dark:border-dark-border p-3 space-y-3">
+          {/* Query Preview */}
+          <div>
+            <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Query</label>
+            <div className="relative">
+              <pre className="bg-slate-100 dark:bg-slate-900 p-3 rounded-lg text-xs font-mono text-slate-700 dark:text-slate-300 overflow-x-auto max-h-32">{hunt.query}</pre>
+              <button
+                onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(hunt.query); }}
+                className="absolute top-2 right-2 p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700"
+                aria-label="Copy query"
+              >
+                <Copy className="w-4 h-4 text-slate-500" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Tags */}
+          {hunt.tags.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Tags</label>
+              <div className="flex flex-wrap gap-1">
+                {hunt.tags.map(tag => (
+                  <span key={tag} className="px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Schedule Editor */}
+          <div className="border-t border-slate-200 dark:border-dark-border pt-3">
+            <div className="flex items-center justify-between mb-3">
+              <h5 className="font-medium text-slate-900 dark:text-white">Schedule</h5>
+              {!isEditingSchedule && hunt.schedule && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hunt.schedule.enabled}
+                    onChange={(e) => onToggleSchedule(e.target.checked)}
+                    className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                  />
+                  <span className="text-sm text-slate-600 dark:text-slate-400">Enabled</span>
+                </label>
+              )}
+            </div>
+
+            {isEditingSchedule ? (
+              <ScheduleForm
+                form={scheduleForm}
+                onChange={onScheduleChange}
+                onSave={onSaveSchedule}
+                onCancel={onCancelSchedule}
+              />
+            ) : hunt.schedule ? (
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Frequency</span>
+                  <div className="font-mono text-slate-900 dark:text-white">{formatCron(hunt.schedule.cron)}</div>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Timezone</span>
+                  <div className="font-mono text-slate-900 dark:text-white">{hunt.schedule.timezone}</div>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Alert on new</span>
+                  <div className="font-mono text-slate-900 dark:text-white">{hunt.schedule.alertOnNewResults ? 'Yes' : 'No'}</div>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Threshold</span>
+                  <div className="font-mono text-slate-900 dark:text-white">{hunt.schedule.alertThreshold || 'Any'}</div>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-slate-500 dark:text-slate-400">Next run</span>
+                  <div className="font-medium text-slate-900 dark:text-white">{getNextRunDisplay(hunt.schedule)}</div>
+                </div>
+                {hunt.schedule.lastRun && (
+                  <div className="col-span-2">
+                    <span className="text-slate-500 dark:text-slate-400">Last run</span>
+                    <div className="font-mono text-slate-900 dark:text-white">{new Date(hunt.schedule.lastRun).toLocaleString()}</div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-center py-4 text-slate-500 dark:text-slate-400">
+                <p className="mb-2">No schedule configured</p>
+                <button onClick={onEditSchedule} className="btn-secondary text-sm">
+                  <Calendar className="w-4 h-4 mr-1" aria-hidden="true" />
+                  Add Schedule
+                </button>
+              </div>
+            )}
+
+            {!isEditingSchedule && hunt.schedule && (
+              <button onClick={onEditSchedule} className="mt-2 text-sm text-primary-600 dark:text-primary-400 hover:underline">
+                Edit schedule
+              </button>
+            )}
+          </div>
+
+          {/* Last Result */}
+          {hunt.lastResult && (
+            <div className="border-t border-slate-200 dark:border-dark-border pt-3">
+              <h5 className="font-medium text-slate-900 dark:text-white mb-2">Last Run</h5>
+              <div className="flex items-center gap-4 text-sm">
+                <span className={`flex items-center gap-1 px-2 py-1 rounded text-xs ${
+                  hunt.lastResult.status === 'success' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' :
+                  hunt.lastResult.status === 'error' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' :
+                  'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400'
+                }`}>
+                  {hunt.lastResult.status === 'success' && <CheckCircle className="w-3 h-3" />}
+                  {hunt.lastResult.status === 'error' && <AlertTriangle className="w-3 h-3" />}
+                  {hunt.lastResult.status}
+                </span>
+                <span>{hunt.lastResult.resultCount} results</span>
+                <span>{Math.round(hunt.lastResult.duration / 1000)}s</span>
+                <span className="text-slate-500 dark:text-slate-400">{new Date(hunt.lastResult.executedAt).toLocaleString()}</span>
+              </div>
+              {hunt.lastResult.error && (
+                <p className="mt-1 text-sm text-red-600 dark:text-red-400">{hunt.lastResult.error}</p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ScheduleForm({ form, onChange, onSave, onCancel }: any) {
+  return (
+    <div className="space-y-3 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg">
+      <div>
+        <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Cron Expression</label>
+        <input
+          type="text"
+          value={form.cron || '0 * * * *'}
+          onChange={(e) => onChange('cron', e.target.value)}
+          placeholder="0 * * * *"
+          className="input font-mono text-sm"
+          aria-label="Cron expression"
+        />
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Min Hour Day Month Weekday (e.g., 0 * * * * = hourly)</p>
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Timezone</label>
+        <select
+          value={form.timezone || 'UTC'}
+          onChange={(e) => onChange('timezone', e.target.value)}
+          className="input text-sm"
+        >
+          <option value="UTC">UTC</option>
+          <option value="America/New_York">America/New_York</option>
+          <option value="America/Los_Angeles">America/Los_Angeles</option>
+          <option value="Europe/London">Europe/London</option>
+          <option value="Europe/Paris">Europe/Paris</option>
+          <option value="Asia/Tokyo">Asia/Tokyo</option>
+        </select>
+      </div>
+      <div className="flex items-center gap-4">
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.enabled !== false}
+            onChange={(e) => onChange('enabled', e.target.checked)}
+            className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+          />
+          <span className="text-sm text-slate-700 dark:text-slate-300">Enabled</span>
+        </label>
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.alertOnNewResults}
+            onChange={(e) => onChange('alertOnNewResults', e.target.checked)}
+            className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+          />
+          <span className="text-sm text-slate-700 dark:text-slate-300">Alert on new results</span>
+        </label>
+      </div>
+      <div>
+        <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Alert Threshold (min results)</label>
+        <input
+          type="number"
+          value={form.alertThreshold || ''}
+          onChange={(e) => onChange('alertThreshold', e.target.value ? parseInt(e.target.value) : undefined)}
+          placeholder="Any"
+          className="input text-sm w-24"
+          min="1"
+        />
+      </div>
+      <div className="flex justify-end gap-2 pt-2">
+        <button onClick={onCancel} className="btn-secondary text-sm">Cancel</button>
+        <button onClick={onSave} className="btn-primary text-sm">Save Schedule</button>
+      </div>
+    </div>
+  );
+}

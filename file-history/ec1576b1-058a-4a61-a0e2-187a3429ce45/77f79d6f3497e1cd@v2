@@ -1,0 +1,14 @@
+{{ hook }}
+
+{{ body }}
+
+🧪 **La pirámide olfativa:**
+🌿 Salida: {{ top_notes | join(', ') }}
+🌸 Corazón: {{ heart_notes | join(', ') }}
+🪵 Fondo: {{ base_notes | join(', ') }}
+
+💡 **Tip de experto:** {{ educational_tip }}
+
+{{ disclosure }}
+
+{{ hashtags | join(' ') }}

@@ -1,0 +1,649 @@
+"""
+Hashtag Strategy Engine - Macro/Niche/Branded clusters with rotation and performance tracking.
+
+Implements data-driven hashtag strategy:
+- Macro tags: High volume, broad reach (#perfume, #fragrance)
+- Niche tags: Targeted communities (#nicheperfume, #oudlovers)
+- Branded tags: Brand-specific (#diorsauvage, #tomford)
+- Campaign tags: Campaign-specific (#springfragrances2024)
+- Rotation logic to avoid shadowban
+- Performance tracking per tag cluster
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+from pathlib import Path
+from typing import Any
+from typing_extensions import Self
+
+from pydantic import BaseModel, Field
+
+from content.generators.fragrance_profiler import (
+    FragranceProfile,
+    OlfactoryFamily,
+    Occasion,
+    PriceTier,
+    Season,
+)
+
+
+class HashtagTier(str, Enum):
+    """Hashtag tier classification."""
+    MACRO = "macro"           # 1M+ posts, broad reach
+    MID = "mid"               # 100K-1M posts, targeted
+    NICHE = "niche"           # 10K-100K posts, highly targeted
+    MICRO = "micro"           # <10K posts, hyper-specific
+    BRANDED = "branded"       # Brand-specific
+    CAMPAIGN = "campaign"     # Campaign-specific
+    LOCATION = "location"     # Geographic
+    COMMUNITY = "community"   # Community/Challenge tags
+
+
+class HashtagCategory(str, Enum):
+    """Semantic category for hashtag organization."""
+    FRAGRANCE_GENERAL = "fragrance_general"
+    OLFACTORY_FAMILY = "olfactory_family"
+    NOTE_SPECIFIC = "note_specific"
+    BRAND = "brand"
+    CONCENTRATION = "concentration"
+    OCCASION = "occasion"
+    SEASON = "season"
+    PRICE_TIER = "price_tier"
+    COMMUNITY = "community"
+    ACTIVITY = "activity"          # layering, collecting, reviewing
+    MOOD_VIBE = "mood_vibe"
+    GEOGRAPHIC = "geographic"
+    CAMPAIGN = "campaign"
+    EDUCATIONAL = "educational"
+    UGC = "ugc"
+
+
+@dataclass(frozen=True)
+class Hashtag:
+    """Single hashtag with metadata."""
+    tag: str
+    tier: HashtagTier
+    category: HashtagCategory
+    post_count: int = 0           # Estimated Instagram post count
+    avg_engagement_rate: float = 0.0
+    competition_score: float = 0.0  # 0-1, higher = more competitive
+    last_used: datetime | None = None
+    use_count: int = 0
+    performance_score: float = 0.0  # Composite performance metric
+    banned_risk: float = 0.0       # 0-1, risk of shadowban
+    related_tags: list[str] = field(default_factory=list)
+
+    def __post_init__(self):
+        # Normalize tag format
+        if not self.tag.startswith("#"):
+            object.__setattr__(self, "tag", f"#{self.tag}")
+        object.__setattr__(self, "tag", self.tag.lower())
+
+
+class HashtagCluster(BaseModel):
+    """Group of related hashtags for a specific purpose."""
+    name: str
+    description: str
+    tags: list[Hashtag] = Field(default_factory=list)
+    tier_distribution: dict[HashtagTier, int] = Field(default_factory=dict)
+    target_post_count_range: tuple[int, int] = (10000, 1000000)
+    max_tags_per_post: int = 30
+    rotation_window_days: int = 7
+    performance_threshold: float = 0.05
+
+    def get_tags_by_tier(self, tier: HashtagTier) -> list[Hashtag]:
+        return [t for t in self.tags if t.tier == tier]
+
+    def get_available_tags(self, exclude_recent_days: int = 3) -> list[Hashtag]:
+        """Get tags not used recently."""
+        cutoff = datetime.utcnow() - timedelta(days=exclude_recent_days)
+        return [
+            t for t in self.tags
+            if t.last_used is None or t.last_used < cutoff
+        ]
+
+    def select_optimal_set(
+        self,
+        count: int = 30,
+        tier_weights: dict[HashtagTier, float] | None = None,
+    ) -> list[Hashtag]:
+        """Select optimal tag set using tier weights and performance."""
+        if tier_weights is None:
+            tier_weights = {
+                HashtagTier.MACRO: 0.2,
+                HashtagTier.MID: 0.3,
+                HashtagTier.NICHE: 0.3,
+                HashtagTier.MICRO: 0.1,
+                HashtagTier.BRANDED: 0.1,
+                HashtagTier.CAMPAIGN: 0.05,
+                HashtagTier.LOCATION: 0.03,
+                HashtagTier.COMMUNITY: 0.02,
+            }
+
+        available = self.get_available_tags()
+        if not available:
+            available = self.tags  # Fallback
+
+        # Score each tag
+        scored = []
+        for tag in available:
+            tier_weight = tier_weights.get(tag.tier, 0.1)
+            score = (
+                tag.performance_score * 0.4 +
+                (1 - tag.competition_score) * 0.2 +
+                tier_weight * 0.2 +
+                (1 - tag.banned_risk) * 0.2
+            )
+            scored.append((tag, score))
+
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return [t for t, _ in scored[:count]]
+
+    def mark_used(self, tags: list[Hashtag]) -> None:
+        """Mark tags as used now."""
+        now = datetime.utcnow()
+        for tag in tags:
+            tag.last_used = now
+            tag.use_count += 1
+
+    def update_performance(self, tag: str, engagement_rate: float, reach: int) -> None:
+        """Update tag performance metrics."""
+        for t in self.tags:
+            if t.tag == tag:
+                # Exponential moving average
+                alpha = 0.3
+                t.performance_score = (
+                    alpha * engagement_rate +
+                    (1 - alpha) * t.performance_score
+                )
+                t.avg_engagement_rate = (
+                    alpha * engagement_rate +
+                    (1 - alpha) * t.avg_engagement_rate
+                )
+                break
+
+
+class HashtagStrategy(BaseModel):
+    """Complete hashtag strategy for a fragrance/campaign."""
+    fragrance_id: str | None = None
+    campaign_name: str | None = None
+    clusters: list[HashtagCluster] = Field(default_factory=list)
+    global_rotation_days: int = 7
+    max_total_tags: int = 30
+    tier_allocation: dict[HashtagTier, float] = Field(default_factory=lambda: {
+        HashtagTier.MACRO: 0.20,
+        HashtagTier.MID: 0.25,
+        HashtagTier.NICHE: 0.25,
+        HashtagTier.MICRO: 0.10,
+        HashtagTier.BRANDED: 0.10,
+        HashtagTier.CAMPAIGN: 0.05,
+        HashtagTier.LOCATION: 0.03,
+        HashtagTier.COMMUNITY: 0.02,
+    })
+
+    def generate_tag_set(
+        self,
+        fragrance: FragranceProfile | None = None,
+        content_pillar: str | None = None,
+        custom_tags: list[str] | None = None,
+    ) -> list[str]:
+        """Generate optimized hashtag set for a post."""
+        all_selected: list[Hashtag] = []
+        remaining = self.max_total_tags
+
+        # Add custom tags first
+        if custom_tags:
+            for ct in custom_tags:
+                if not ct.startswith("#"):
+                    ct = f"#{ct}"
+                all_selected.append(Hashtag(
+                    tag=ct,
+                    tier=HashtagTier.CAMPAIGN,
+                    category=HashtagCategory.CAMPAIGN,
+                ))
+            remaining -= len(custom_tags)
+
+        # Select from each cluster proportionally
+        for cluster in self.clusters:
+            if remaining <= 0:
+                break
+            cluster_count = min(
+                int(remaining * 0.3),  # Max 30% from one cluster
+                cluster.max_tags_per_post,
+                remaining,
+            )
+            if cluster_count > 0:
+                selected = cluster.select_optimal_set(cluster_count, self.tier_allocation)
+                all_selected.extend(selected)
+                cluster.mark_used(selected)
+                remaining -= len(selected)
+
+        # Fill remaining with global macro tags
+        if remaining > 0:
+            macro_tags = self._get_global_macro_tags(fragrance, content_pillar)
+            for tag in macro_tags[:remaining]:
+                if not any(t.tag == tag.tag for t in all_selected):
+                    all_selected.append(tag)
+
+        # Format and deduplicate
+        final_tags = []
+        seen = set()
+        for tag in all_selected:
+            if tag.tag not in seen:
+                final_tags.append(tag.tag)
+                seen.add(tag.tag)
+
+        return final_tags[:self.max_total_tags]
+
+    def _get_global_macro_tags(
+        self,
+        fragrance: FragranceProfile | None,
+        content_pillar: str | None,
+    ) -> list[Hashtag]:
+        """Get universal high-performing macro tags."""
+        base_macro = [
+            Hashtag("#perfume", HashtagTier.MACRO, HashtagCategory.FRAGRANCE_GENERAL, 500000000, 0.03, 0.9),
+            Hashtag("#fragrance", HashtagTier.MACRO, HashtagCategory.FRAGRANCE_GENERAL, 400000000, 0.032, 0.88),
+            Hashtag("#scent", HashtagTier.MACRO, HashtagCategory.FRAGRANCE_GENERAL, 150000000, 0.035, 0.85),
+            Hashtag("#perfumelover", HashtagTier.MID, HashtagCategory.COMMUNITY, 8000000, 0.045, 0.6),
+            Hashtag("#fragrancecommunity", HashtagTier.MID, HashtagCategory.COMMUNITY, 5000000, 0.048, 0.55),
+            Hashtag("#smellgood", HashtagTier.MID, HashtagCategory.MOOD_VIBE, 12000000, 0.04, 0.65),
+            Hashtag("#perfumecollection", HashtagTier.MID, HashtagCategory.ACTIVITY, 6000000, 0.042, 0.58),
+            Hashtag("#fragrancereview", HashtagTier.MID, HashtagCategory.EDUCATIONAL, 4000000, 0.05, 0.55),
+        ]
+
+        if fragrance:
+            # Add family-specific macro
+            family_tag = f"#{fragrance.olfactory_family.value}perfume"
+            base_macro.append(Hashtag(family_tag, HashtagTier.MID, HashtagCategory.OLFACTORY_FAMILY))
+
+            # Add concentration
+            conc_tag = f"#{fragrance.concentration.value}"
+            base_macro.append(Hashtag(conc_tag, HashtagTier.MID, HashtagCategory.CONCENTRATION))
+
+            # Add price tier
+            price_tag = f"#{fragrance.price_tier.value}perfume"
+            base_macro.append(Hashtag(price_tag, HashtagTier.NICHE, HashtagCategory.PRICE_TIER))
+
+        if content_pillar:
+            pillar_tag = f"#{content_pillar}content"
+            base_macro.append(Hashtag(pillar_tag, HashtagTier.NICHE, HashtagCategory.EDUCATIONAL))
+
+        return base_macro
+
+    def record_performance(
+        self,
+        tags_used: list[str],
+        engagement_rate: float,
+        reach: int,
+        saves: int,
+        shares: int,
+    ) -> None:
+        """Record performance for all clusters."""
+        for cluster in self.clusters:
+            for tag_str in tags_used:
+                cluster.update_performance(tag_str, engagement_rate, reach)
+
+    def get_analytics_report(self) -> dict[str, Any]:
+        """Generate performance analytics report."""
+        all_tags = []
+        for cluster in self.clusters:
+            all_tags.extend(cluster.tags)
+
+        if not all_tags:
+            return {"total_tags": 0, "clusters": len(self.clusters)}
+
+        # Top performers
+        top_by_engagement = sorted(
+            all_tags, key=lambda t: t.performance_score, reverse=True
+        )[:10]
+
+        # Tier distribution
+        tier_dist = defaultdict(int)
+        for t in all_tags:
+            tier_dist[t.tier.value] += 1
+
+        # Category distribution
+        cat_dist = defaultdict(int)
+        for t in all_tags:
+            cat_dist[t.category.value] += 1
+
+        # Stale tags (not used in 30 days)
+        cutoff = datetime.utcnow() - timedelta(days=30)
+        stale = [t for t in all_tags if t.last_used is None or t.last_used < cutoff]
+
+        return {
+            "total_tags": len(all_tags),
+            "clusters": len(self.clusters),
+            "tier_distribution": dict(tier_dist),
+            "category_distribution": dict(cat_dist),
+            "top_performers": [
+                {
+                    "tag": t.tag,
+                    "performance_score": round(t.performance_score, 4),
+                    "engagement_rate": round(t.avg_engagement_rate, 4),
+                    "use_count": t.use_count,
+                    "tier": t.tier.value,
+                }
+                for t in top_by_engagement
+            ],
+            "stale_tags_count": len(stale),
+            "stale_tags": [t.tag for t in stale[:20]],
+            "avg_competition": sum(t.competition_score for t in all_tags) / len(all_tags),
+            "avg_banned_risk": sum(t.banned_risk for t in all_tags) / len(all_tags),
+        }
+
+
+class HashtagDatabase:
+    """Central hashtag database with pre-built clusters."""
+
+    def __init__(self):
+        self.clusters: dict[str, HashtagCluster] = {}
+        self._build_default_clusters()
+
+    def _build_default_clusters(self) -> None:
+        """Build default hashtag clusters for perfume content."""
+
+        # Olfactory Family Clusters
+        for family in OlfactoryFamily:
+            tags = self._build_family_tags(family)
+            self.clusters[f"family_{family.value}"] = HashtagCluster(
+                name=f"{family.value.title()} Family",
+                description=f"Hashtags for {family.value} fragrances",
+                tags=tags,
+                target_post_count_range=(50000, 500000),
+            )
+
+        # Season Clusters
+        for season in Season:
+            tags = self._build_season_tags(season)
+            self.clusters[f"season_{season.value}"] = HashtagCluster(
+                name=f"{season.value.title()} Fragrances",
+                description=f"Seasonal hashtags for {season.value}",
+                tags=tags,
+                target_post_count_range=(100000, 2000000),
+            )
+
+        # Occasion Clusters
+        for occasion in Occasion:
+            tags = self._build_occasion_tags(occasion)
+            self.clusters[f"occasion_{occasion.value}"] = HashtagCluster(
+                name=f"{occasion.value.replace('_', ' ').title()}",
+                description=f"Hashtags for {occasion.value} occasions",
+                tags=tags,
+                target_post_count_range=(50000, 1000000),
+            )
+
+        # Price Tier Clusters
+        for tier in PriceTier:
+            tags = self._build_price_tier_tags(tier)
+            self.clusters[f"price_{tier.value}"] = HashtagCluster(
+                name=f"{tier.value.replace('_', ' ').title()} Fragrances",
+                description=f"Hashtags for {tier.value} price range",
+                tags=tags,
+                target_post_count_range=(10000, 500000),
+            )
+
+        # Activity Clusters
+        self.clusters["layering"] = HashtagCluster(
+            name="Fragrance Layering",
+            description="Layering combo hashtags",
+            tags=self._build_layering_tags(),
+            target_post_count_range=(50000, 500000),
+        )
+
+        self.clusters["collecting"] = HashtagCluster(
+            name="Fragrance Collecting",
+            description="Collection & wardrobe hashtags",
+            tags=self._build_collecting_tags(),
+            target_post_count_range=(100000, 2000000),
+        )
+
+        self.clusters["educational"] = HashtagCluster(
+            name="Fragrance Education",
+            description="Educational content hashtags",
+            tags=self._build_educational_tags(),
+            target_post_count_range=(100000, 1000000),
+        )
+
+        self.clusters["community"] = HashtagCluster(
+            name="Fragrance Community",
+            description="Community engagement hashtags",
+            tags=self._build_community_tags(),
+            target_post_count_range=(500000, 5000000),
+        )
+
+    def _build_family_tags(self, family: OlfactoryFamily) -> list[Hashtag]:
+        base = family.value
+        tags = [
+            Hashtag(f"#{base}perfume", HashtagTier.MID, HashtagCategory.OLFACTORY_FAMILY, 500000, 0.045, 0.5),
+            Hashtag(f"#{base}fragance", HashtagTier.MID, HashtagCategory.OLFACTORY_FAMILY, 300000, 0.048, 0.5),
+            Hashtag(f"#{base}fragrance", HashtagTier.MID, HashtagCategory.OLFACTORY_FAMILY, 400000, 0.046, 0.5),
+            Hashtag(f"#{base}notes", HashtagTier.NICHE, HashtagCategory.NOTE_SPECIFIC, 50000, 0.055, 0.3),
+            Hashtag(f"#{base}lovers", HashtagTier.NICHE, HashtagCategory.COMMUNITY, 30000, 0.06, 0.25),
+            Hashtag(f"best{base}perfume", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 20000, 0.058, 0.3),
+        ]
+
+        # Family-specific additions
+        family_specific = {
+            OlfactoryFamily.FLORAL: ["rose", "jasmine", "tuberose", "orangeblossom", "violet"],
+            OlfactoryFamily.ORIENTAL_AMBER: ["vanilla", "amber", "tonka", "spices", "resins"],
+            OlfactoryFamily.WOODY: ["sandalwood", "cedar", "vetiver", "patchouli", "oud"],
+            OlfactoryFamily.FRESH: ["citrus", "aquatic", "green", "aromatic", "marine"],
+            OlfactoryFamily.GOURMAND: ["caramel", "chocolate", "coffee", "honey", "praline"],
+            OlfactoryFamily.CHYPRE: ["oakmoss", "bergamot", "labdanum", "chypre"],
+            OlfactoryFamily.FOUGERE: ["lavender", "coumarin", "fougere", "geranium"],
+        }
+
+        for note in family_specific.get(family, []):
+            tags.append(Hashtag(
+                f"#{note}", HashtagTier.NICHE, HashtagCategory.NOTE_SPECIFIC,
+                100000, 0.05, 0.4
+            ))
+
+        return tags
+
+    def _build_season_tags(self, season: Season) -> list[Hashtag]:
+        s = season.value
+        return [
+            Hashtag(f"#{s}fragrances", HashtagTier.MID, HashtagCategory.SEASON, 800000, 0.042, 0.55),
+            Hashtag(f"#{s}perfume", HashtagTier.MID, HashtagCategory.SEASON, 600000, 0.044, 0.52),
+            Hashtag(f"#{s}scents", HashtagTier.MID, HashtagCategory.SEASON, 400000, 0.046, 0.5),
+            Hashtag(f"#{s}vibes", HashtagTier.NICHE, HashtagCategory.MOOD_VIBE, 200000, 0.05, 0.4),
+            Hashtag(f"#{s}collection", HashtagTier.NICHE, HashtagCategory.ACTIVITY, 100000, 0.048, 0.35),
+            Hashtag(f"best{s}fragrance", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 50000, 0.055, 0.3),
+            Hashtag(f"{s}wardrobe", HashtagTier.MICRO, HashtagCategory.ACTIVITY, 20000, 0.06, 0.25),
+        ]
+
+    def _build_occasion_tags(self, occasion: Occasion) -> list[Hashtag]:
+        o = occasion.value
+        tags = [
+            Hashtag(f"#{o}perfume", HashtagTier.NICHE, HashtagCategory.OCCASION, 100000, 0.05, 0.35),
+            Hashtag(f"#{o}fragance", HashtagTier.NICHE, HashtagCategory.OCCASION, 80000, 0.052, 0.33),
+            Hashtag(f"#{o}scent", HashtagTier.NICHE, HashtagCategory.OCCASION, 60000, 0.055, 0.3),
+            Hashtag(f"best#{o}perfume", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 30000, 0.058, 0.28),
+        ]
+
+        # Occasion-specific
+        occasion_extras = {
+            Occasion.DATE_NIGHT: ["romantic", "seductive", "intimate", "complimentgetter"],
+            Occasion.OFFICE: ["officesafe", "professional", "subtle", "coworkerapproved"],
+            Occasion.FORMAL_EVENT: ["blacktie", "gala", "weddingguest", "formalwear"],
+            Occasion.BEACH: ["vacation", "tropical", "sunscreencombo", "travelsize"],
+            Occasion.WEDDING: ["weddingday", "bridal", "bridesmaid", "weddingseason"],
+            Occasion.GYM: ["gymfragrance", "sporty", "freshafterworkout", "longlasting"],
+            Occasion.TRAVEL: ["travelspray", "carryon", "vacationmode", "dutyfree"],
+            Occasion.LAYERING: ["layeringcombo", "fragrancelayering", "cocktailing", "mixandmatch"],
+        }
+
+        for extra in occasion_extras.get(occasion, []):
+            tags.append(Hashtag(
+                f"#{extra}", HashtagTier.MICRO, HashtagCategory.OCCASION,
+                10000, 0.06, 0.2
+            ))
+
+        return tags
+
+    def _build_price_tier_tags(self, tier: PriceTier) -> list[Hashtag]:
+        t = tier.value
+        return [
+            Hashtag(f"#{t}perfume", HashtagTier.NICHE, HashtagCategory.PRICE_TIER, 100000, 0.05, 0.35),
+            Hashtag(f"#{t}fragance", HashtagTier.NICHE, HashtagCategory.PRICE_TIER, 80000, 0.052, 0.33),
+            Hashtag(f"best{t}perfume", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 40000, 0.055, 0.3),
+            Hashtag(f"{t}fragrancefinds", HashtagTier.MICRO, HashtagCategory.COMMUNITY, 15000, 0.06, 0.25),
+        ]
+
+    def _build_layering_tags(self) -> list[Hashtag]:
+        return [
+            Hashtag("#fragrancelayering", HashtagTier.MID, HashtagCategory.ACTIVITY, 2000000, 0.048, 0.6),
+            Hashtag("#layeringcombo", HashtagTier.NICHE, HashtagCategory.ACTIVITY, 300000, 0.055, 0.4),
+            Hashtag("#perfumecocktail", HashtagTier.NICHE, HashtagCategory.ACTIVITY, 150000, 0.058, 0.35),
+            Hashtag("#mixandmatch", HashtagTier.NICHE, HashtagCategory.ACTIVITY, 100000, 0.052, 0.3),
+            Hashtag("#layeringhack", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 80000, 0.06, 0.3),
+            Hashtag("#baselayer", HashtagTier.MICRO, HashtagCategory.ACTIVITY, 30000, 0.065, 0.25),
+            Hashtag("#toplayer", HashtagTier.MICRO, HashtagCategory.ACTIVITY, 25000, 0.065, 0.25),
+        ]
+
+    def _build_collecting_tags(self) -> list[Hashtag]:
+        return [
+            Hashtag("#perfumecollection", HashtagTier.MID, HashtagCategory.ACTIVITY, 6000000, 0.042, 0.58),
+            Hashtag("#fragrancewardrobe", HashtagTier.NICHE, HashtagCategory.ACTIVITY, 800000, 0.048, 0.4),
+            Hashtag("#scentcollection", HashtagTier.NICHE, HashtagCategory.ACTIVITY, 400000, 0.05, 0.35),
+            Hashtag("#perfumeaddict", HashtagTier.MID, HashtagCategory.COMMUNITY, 3000000, 0.04, 0.55),
+            Hashtag("#fragranceaddict", HashtagTier.MID, HashtagCategory.COMMUNITY, 2500000, 0.041, 0.53),
+            Hashtag("#perfumehoarder", HashtagTier.NICHE, HashtagCategory.COMMUNITY, 500000, 0.045, 0.3),
+            Hashtag("#collectiontour", HashtagTier.NICHE, HashtagCategory.ACTIVITY, 200000, 0.05, 0.3),
+            Hashtag("#wardrobeessentials", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 150000, 0.052, 0.28),
+        ]
+
+    def _build_educational_tags(self) -> list[Hashtag]:
+        return [
+            Hashtag("#fragranceeducation", HashtagTier.MID, HashtagCategory.EDUCATIONAL, 1000000, 0.05, 0.45),
+            Hashtag("#perfumeknowledge", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 300000, 0.055, 0.35),
+            Hashtag("#fragrancetips", HashtagTier.MID, HashtagCategory.EDUCATIONAL, 800000, 0.048, 0.42),
+            Hashtag("#perfumetips", HashtagTier.MID, HashtagCategory.EDUCATIONAL, 700000, 0.049, 0.4),
+            Hashtag("#fragrancefacts", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 200000, 0.058, 0.3),
+            Hashtag("#notenotes", HashtagTier.NICHE, HashtagCategory.NOTE_SPECIFIC, 150000, 0.055, 0.28),
+            Hashtag("#perfumery", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 100000, 0.052, 0.25),
+            Hashtag("#fragrancescience", HashtagTier.NICHE, HashtagCategory.EDUCATIONAL, 80000, 0.06, 0.25),
+        ]
+
+    def _build_community_tags(self) -> list[Hashtag]:
+        return [
+            Hashtag("#fragrancecommunity", HashtagTier.MID, HashtagCategory.COMMUNITY, 5000000, 0.048, 0.55),
+            Hashtag("#perfumecommunity", HashtagTier.MID, HashtagCategory.COMMUNITY, 4000000, 0.047, 0.53),
+            Hashtag("#fragcomm", HashtagTier.NICHE, HashtagCategory.COMMUNITY, 800000, 0.052, 0.4),
+            Hashtag("#perfumelovers", HashtagTier.MID, HashtagCategory.COMMUNITY, 3000000, 0.045, 0.5),
+            Hashtag("#fragrancelovers", HashtagTier.MID, HashtagCategory.COMMUNITY, 2500000, 0.046, 0.48),
+            Hashtag("#scentoftheday", HashtagTier.MID, HashtagCategory.COMMUNITY, 2000000, 0.044, 0.45),
+            Hashtag("#whatiwore", HashtagTier.NICHE, HashtagCategory.COMMUNITY, 500000, 0.05, 0.35),
+            Hashtag("#fragfamily", HashtagTier.NICHE, HashtagCategory.COMMUNITY, 300000, 0.055, 0.3),
+        ]
+
+    def get_cluster(self, name: str) -> HashtagCluster | None:
+        return self.clusters.get(name)
+
+    def get_clusters_for_fragrance(self, fragrance: FragranceProfile) -> list[HashtagCluster]:
+        """Get relevant clusters for a fragrance."""
+        clusters = []
+
+        # Family cluster
+        family_cluster = self.get_cluster(f"family_{fragrance.olfactory_family.value}")
+        if family_cluster:
+            clusters.append(family_cluster)
+
+        # Season clusters
+        for season in fragrance.seasons:
+            cluster = self.get_cluster(f"season_{season.value}")
+            if cluster:
+                clusters.append(cluster)
+
+        # Occasion clusters
+        for occasion in fragrance.occasions:
+            cluster = self.get_cluster(f"occasion_{occasion.value}")
+            if cluster:
+                clusters.append(cluster)
+
+        # Price tier cluster
+        price_cluster = self.get_cluster(f"price_{fragrance.price_tier.value}")
+        if price_cluster:
+            clusters.append(price_cluster)
+
+        # Activity clusters (always include)
+        for key in ["layering", "collecting", "educational", "community"]:
+            cluster = self.get_cluster(key)
+            if cluster:
+                clusters.append(cluster)
+
+        return clusters
+
+    def create_strategy(
+        self,
+        fragrance: FragranceProfile | None = None,
+        campaign_name: str | None = None,
+    ) -> HashtagStrategy:
+        """Create a complete hashtag strategy."""
+        clusters = []
+        if fragrance:
+            clusters = self.get_clusters_for_fragrance(fragrance)
+        else:
+            # Default general strategy
+            clusters = [
+                self.clusters["educational"],
+                self.clusters["community"],
+                self.clusters["layering"],
+                self.clusters["collecting"],
+            ]
+
+        return HashtagStrategy(
+            fragrance_id=fragrance.id if fragrance else None,
+            campaign_name=campaign_name,
+            clusters=clusters,
+        )
+
+    def export_to_json(self, path: Path) -> None:
+        """Export database to JSON."""
+        data = {
+            "version": "1.0",
+            "exported_at": datetime.utcnow().isoformat(),
+            "clusters": {
+                name: {
+                    "name": cluster.name,
+                    "description": cluster.description,
+                    "tags": [
+                        {
+                            "tag": t.tag,
+                            "tier": t.tier.value,
+                            "category": t.category.value,
+                            "post_count": t.post_count,
+                            "avg_engagement_rate": t.avg_engagement_rate,
+                            "competition_score": t.competition_score,
+                            "performance_score": t.performance_score,
+                            "banned_risk": t.banned_risk,
+                            "use_count": t.use_count,
+                        }
+                        for t in cluster.tags
+                    ],
+                }
+                for name, cluster in self.clusters.items()
+            },
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+# Global database instance
+_hashtag_db: HashtagDatabase | None = None
+
+
+def get_hashtag_database() -> HashtagDatabase:
+    global _hashtag_db
+    if _hashtag_db is None:
+        _hashtag_db = HashtagDatabase()
+    return _hashtag_db

@@ -1,0 +1,51 @@
+[package]
+name = "netsword-local-hardening"
+version = "0.1.0"
+edition = "2021"
+description = "Local network hardening: ARP/NDP inspection, DHCP snooping, canaries, lateral movement detection, OS-specific hardening (Linux/Windows/macOS)"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/netsword/netsword"
+categories = ["security", "network", "hardening"]
+keywords = ["arp", "ndp", "dhcp", "canary", "lateral-movement", "eBPF", "WFP", "ETW", "EndpointSecurity", "auditd", "NetworkExtension"]
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+dashmap = { workspace = true }
+parking_lot = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+# MAC address handling
+macaddr = { version = "1.0", features = ["serde"] }
+# IP address handling
+ipnet = { workspace = true }
+# eBPF
+aya = { workspace = true }
+# Windows WFP
+#[cfg(target_os = "windows")]
+windows = { version = "0.58", features = [] }
+# macOS Network Extension / Endpoint Security
+#[cfg(target_os = "macos")]
+objc = "0.2"
+# Regex for WFP condition matching
+regex = { workspace = true }
+# SHA2 for macOS codesigning
+sha2 = "0.10"
+# Stats
+metrics = "0.21"
+# Async trait
+async-trait = { workspace = true }
+# Random number generation
+rand = { workspace = true }
+# Shared parsers
+netsword-parsers = { path = "../parsers" }
+# Shared config
+netsword-config = { path = "../config" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+mockall = { workspace = true }

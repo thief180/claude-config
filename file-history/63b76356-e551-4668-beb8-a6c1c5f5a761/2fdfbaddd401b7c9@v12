@@ -1,0 +1,289 @@
+import { randomUUID } from 'crypto';
+import { writeFile, mkdir } from 'fs/promises';
+import { join } from 'path';
+import { queries } from './db.js';
+
+const HF_API_URL = 'https://api-inference.huggingface.co/models';
+const POLLINATIONS_API_URL = 'https://image.pollinations.ai/prompt';
+
+export const IMAGE_MODELS = {
+  'flux-schnell': 'black-forest-labs/FLUX.1-schnell',
+  'flux-dev': 'black-forest-labs/FLUX.1-dev',
+  'flux-dev-fp8': 'black-forest-labs/FLUX.1-dev-fp8',
+  'sdxl': 'stabilityai/stable-diffusion-xl-base-1.0',
+  'sdxl-turbo': 'stabilityai/sdxl-turbo',
+  'playground': 'playgroundai/playground-v2.5-1024px-aesthetic',
+  'realistic': 'SG161222/Realistic_Vision_V5.1_noVAE',
+  'juggernaut': 'RunDiffusion/Juggernaut-XL-v9',
+  'dreamshaper': 'Lykon/DreamShaper-8',
+  'minimax': 'MiniMax/H3',
+  'gptimage': 'gpt-image-1',
+  'dalle3': 'dall-e-3',
+  'sana': 'sana',
+} as const;
+
+export const POLLINATIONS_MODELS: Record<string, string> = {
+  'flux-schnell': 'flux',
+  'flux-dev': 'flux',
+  'flux-dev-fp8': 'flux',
+  'sdxl': 'flux',
+  'sdxl-turbo': 'flux',
+  'playground': 'flux',
+  'realistic': 'flux',
+  'juggernaut': 'flux',
+  'dreamshaper': 'flux',
+  'minimax': 'gptimage',
+  'gptimage': 'gptimage',
+  'dalle3': 'flux',  // DALL-E 3 intermittent on Pollinations, fallback to FLUX
+  'sana': 'sana',
+} as const;
+
+export type ImageModel = keyof typeof IMAGE_MODELS;
+
+export interface ImageGenerationOptions {
+  width?: number;
+  height?: number;
+  steps?: number;
+  guidance?: number;
+  seed?: number;
+}
+
+export interface GeneratedImage {
+  url: string;
+  width: number;
+  height: number;
+  model: ImageModel;
+  prompt: string;
+  provider: 'huggingface' | 'pollinations';
+}
+
+export async function tryHuggingFace(
+  prompt: string,
+  model: ImageModel,
+  options: ImageGenerationOptions
+): Promise<GeneratedImage | null> {
+  const modelId = IMAGE_MODELS[model];
+  const width = Math.min(Math.max(options.width || 1024, 256), 2048);
+  const height = Math.min(Math.max(options.height || 1024, 256), 2048);
+  const steps = options.steps || 20;
+  const guidance = options.guidance || 7.5;
+  const seed = options.seed || Math.floor(Math.random() * 1000000);
+
+  const hfToken = process.env.HF_TOKEN;
+  if (!hfToken) {
+    console.log('[HuggingFace] HF_TOKEN no configurado');
+    return null;
+  }
+
+  console.log(`[HuggingFace] Generando imagen: model=${modelId}, prompt="${prompt.slice(0,50)}..."`);
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 120000);
+
+    const response = await fetch(`${HF_API_URL}/${modelId}`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${hfToken}`,
+        'Content-Type': 'application/json',
+        'Accept': 'image/png',
+      },
+      body: JSON.stringify({
+        inputs: prompt,
+        parameters: {
+          width,
+          height,
+          num_inference_steps: steps,
+          guidance_scale: guidance,
+          seed,
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error(`[HuggingFace] Error ${response.status}:`, errorText);
+
+      if (response.status === 503) {
+        console.log('[HuggingFace] Modelo cargando, esperando 20s...');
+        await new Promise(r => setTimeout(r, 20000));
+        return tryHuggingFace(prompt, model, options);
+      }
+
+      return null;
+    }
+
+    const buffer = await response.arrayBuffer();
+    const id = randomUUID();
+    const filename = `${id}.png`;
+
+    const publicDir = join(process.cwd(), 'public', 'images');
+    await mkdir(publicDir, { recursive: true });
+    await writeFile(join(publicDir, filename), Buffer.from(buffer));
+
+    const imageUrl = `/images/${filename}`;
+    console.log(`[HuggingFace] Imagen guardada: ${imageUrl}`);
+
+    return {
+      url: imageUrl,
+      width,
+      height,
+      model,
+      prompt,
+      provider: 'huggingface'
+    };
+  } catch (e: any) {
+    if (e.name === 'AbortError') {
+      console.error('[HuggingFace] Timeout (120s)');
+    } else if (e.code === 'ENOTFOUND' || e.code === 'ENODATA') {
+      console.log('[HuggingFace] DNS resolution failed, will try Pollinations fallback');
+    } else {
+      console.error('[HuggingFace] Error:', e.message);
+    }
+    return null;
+  }
+}
+
+export async function tryPollinations(
+  prompt: string,
+  model: ImageModel,
+  options: ImageGenerationOptions
+): Promise<GeneratedImage | null> {
+  const modelId = POLLINATIONS_MODELS[model] || 'flux';
+  const width = Math.min(Math.max(options.width || 1024, 256), 2048);
+  const height = Math.min(Math.max(options.height || 1024, 256), 2048);
+  const seed = options.seed || Math.floor(Math.random() * 1000000);
+  const nologo = true;
+  const enhance = true;
+  const privateImg = true;
+
+  // Trim prompt to remove any trailing newlines
+  const cleanPrompt = prompt.trim();
+
+  const params = new URLSearchParams({
+    model: modelId,
+    width: width.toString(),
+    height: height.toString(),
+    seed: seed.toString(),
+    nologo: nologo.toString(),
+    enhance: enhance.toString(),
+    private: privateImg.toString(),
+  });
+
+  const url = `${POLLINATIONS_API_URL}/${encodeURIComponent(cleanPrompt)}?${params.toString()}`;
+
+  console.log(`[Pollinations] Generando imagen: model=${modelId} (alias: ${model}), prompt="${cleanPrompt}", size=${width}x${height}, seed=${seed}`);
+  console.log(`[Pollinations] Full URL: ${url}`);
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60000);
+
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Accept': 'image/png',
+      },
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeout);
+
+    console.log(`[Pollinations] Response status: ${response.status}, content-type: ${response.headers.get('content-type')}`);
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error(`[Pollinations] Error ${response.status}:`, errorText);
+      return null;
+    }
+
+    // Check content-type to ensure we got an image
+    const contentType = response.headers.get('content-type');
+    if (!contentType?.startsWith('image/')) {
+      const text = await response.text();
+      console.error(`[Pollinations] Expected image, got: ${contentType}`, text.slice(0, 200));
+      return null;
+    }
+
+    const buffer = await response.arrayBuffer();
+    const id = randomUUID();
+    const filename = `${id}.png`;
+
+    const publicDir = join(process.cwd(), 'public', 'images');
+    await mkdir(publicDir, { recursive: true });
+    await writeFile(join(publicDir, filename), Buffer.from(buffer));
+
+    const imageUrl = `/images/${filename}`;
+    console.log(`[Pollinations] Imagen guardada: ${imageUrl}`);
+
+    return {
+      url: imageUrl,
+      width,
+      height,
+      model,
+      prompt,
+      provider: 'pollinations'
+    };
+  } catch (e: any) {
+    console.error('[Pollinations] Error:', e.message);
+    return null;
+  }
+}
+
+export async function generateImage(
+  prompt: string,
+  model: ImageModel = 'flux-schnell',
+  options: ImageGenerationOptions = {}
+): Promise<GeneratedImage> {
+  // Intentar Hugging Face primero (si hay HF_TOKEN)
+  const hfToken = process.env.HF_TOKEN;
+  if (hfToken) {
+    const hfResult = await tryHuggingFace(prompt, model, options);
+    if (hfResult) return hfResult;
+    console.log('[ImageGen] Hugging Face falló, intentando Pollinations.ai...');
+  } else {
+    console.log('[ImageGen] HF_TOKEN no configurado, usando Pollinations.ai directamente...');
+  }
+
+  // Fallback a Pollinations
+  const pollResult = await tryPollinations(prompt, model, options);
+  if (pollResult) return pollResult;
+
+  throw new Error('Ambos proveedores de imágenes fallaron (Hugging Face y Pollinations)');
+}
+
+export async function saveImageRecord(
+  userId: string,
+  sessionId: string | null,
+  prompt: string,
+  model: ImageModel,
+  url: string,
+  width: number,
+  height: number
+): Promise<string> {
+  const id = randomUUID();
+  queries.saveImage.run(id, userId, sessionId, prompt, model, url, width, height);
+  return id;
+}
+
+export function getModelInfo(model: ImageModel) {
+  const info: Record<ImageModel, { name: string; description: string; speed: 'fast' | 'medium' | 'slow'; quality: 'good' | 'great' | 'excellent' }> = {
+    'flux-schnell': { name: 'FLUX.1 Schnell', description: 'Muy rápido, buena calidad general', speed: 'fast', quality: 'good' },
+    'flux-dev': { name: 'FLUX.1 Dev', description: 'Mejor calidad, más lento', speed: 'medium', quality: 'excellent' },
+    'flux-dev-fp8': { name: 'FLUX.1 Dev FP8', description: 'Optimizado FP8, balance velocidad/calidad', speed: 'medium', quality: 'excellent' },
+    'sdxl': { name: 'SDXL Base', description: 'Clásico, calidad artística', speed: 'slow', quality: 'great' },
+    'sdxl-turbo': { name: 'SDXL Turbo', description: 'Ultra rápido, calidad decente', speed: 'fast', quality: 'good' },
+    'playground': { name: 'Playground v2.5', description: 'Estética mejorada', speed: 'medium', quality: 'great' },
+    'realistic': { name: 'Realistic Vision', description: 'Fotorrealismo', speed: 'medium', quality: 'great' },
+    'juggernaut': { name: 'Juggernaut XL v9', description: 'Muy popular, alta calidad general', speed: 'medium', quality: 'excellent' },
+    'dreamshaper': { name: 'DreamShaper 8', description: 'Estilo artístico, versátil', speed: 'medium', quality: 'great' },
+    'minimax': { name: 'MiniMax H3', description: 'Alta calidad, detalles precisos', speed: 'medium', quality: 'excellent' },
+    'gptimage': { name: 'GPT-Image-1', description: 'OpenAI GPT-Image-1, máxima calidad', speed: 'medium', quality: 'excellent' },
+    'dalle3': { name: 'DALL-E 3', description: 'OpenAI DALL-E 3, muy alta calidad', speed: 'slow', quality: 'excellent' },
+    'sana': { name: 'Sana', description: 'Modelo eficiente, buena calidad', speed: 'fast', quality: 'good' },
+  };
+  return info[model];
+}

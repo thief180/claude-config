@@ -1,0 +1,110 @@
+---
+name: vision-tool
+description: Analyze images and videos using the global vision-tool MCP server (Mistral ~4s, Ollama fallback ~120s). Use whenever user shares an image/video path, asks "what's in this image", "analyze this screenshot", "describe this photo", "read text from image", or needs visual content understanding. Works globally in any project folder.
+---
+
+# Vision Tool Skill
+
+Global image/video analysis via the vision-tool MCP server configured in `~/.claude/settings.json`.
+
+## Available Tools
+
+| Tool | Description | Speed |
+|------|-------------|-------|
+| `analyze_image` | Analyze any image file (PNG, JPG, JPEG, WebP, GIF) | Mistral ~4s, Ollama ~120s |
+| `analyze_video` | Analyze video by extracting keyframes (MP4, MOV, WebM) | Mistral ~4s/frame, Ollama ~120s/frame |
+
+## When to Use
+
+**Automatically trigger this skill when user:**
+- Pastes an image/video file path (e.g., `C:\Fotos\1.png`, `./screenshot.jpg`)
+- Asks "what's in this image", "analyze this screenshot", "describe this photo"
+- Asks to "read text from image", "extract text from screenshot", "OCR this"
+- Asks "what's wrong with this UI", "fix the dropdown in this screenshot"
+- Shares a design mockup and asks for implementation feedback
+- Asks to analyze a chart, diagram, or data visualization image
+- Requests video analysis ("summarize this video", "what happens in this clip")
+
+## Usage Patterns
+
+### Single Image Analysis
+```python
+# User pastes: C:\Fotos\1.png
+# Or asks: "analyze this image C:\Fotos\1.png"
+analyze_image({"path": "C:\\Fotos\\1.png", "prompt": "Describe this image in detail"})
+```
+
+### Targeted Analysis with Custom Prompt
+```python
+# User asks: "read the text in this screenshot"
+analyze_image({"path": "./screenshot.png", "prompt": "Extract all visible text from this image"})
+```
+
+### Video Analysis
+```python
+# User asks: "summarize this video"
+analyze_video({"path": "./demo.mp4", "prompt": "Summarize the key events in this video"})
+```
+
+## Backend Priority
+
+1. **Mistral (ministral-8b-latest)** — Primary, ~4 seconds per image
+2. **Ollama (minicpm-v:latest)** — Fallback, ~120 seconds per image (local, no API key needed)
+
+The MCP server automatically selects the best available backend.
+
+## Configuration
+
+Global MCP config in `~/.claude/settings.json`:
+```json
+{
+  "mcpServers": {
+    "vision-tool": {
+      "command": "python",
+      "args": ["C:/projects/instagram/vision-tool/vision_mcp_server.py"],
+      "env": {
+        "MISTRAL_API_KEY": "mstrl_InUoAQj2gbT2fwPiXb8nYtBr18NQJcHu_367fOZ",
+        "OLLAMA_BASE_URL": "http://localhost:11434"
+      }
+    }
+  }
+}
+```
+
+**Requires restart** of Claude Code after config changes.
+
+## Example Workflows
+
+### UI Bug Analysis
+```
+User: "C:\Fotos\bug.png — the dropdown is cut off, how do I fix it?"
+→ analyze_image with prompt: "Analyze this UI screenshot. Identify the dropdown issue and suggest CSS fixes."
+```
+
+### Perfume Bottle Photography
+```
+User: "analyze this perfume photo for Instagram content"
+→ analyze_image with prompt: "Analyze this perfume bottle photo for Instagram marketing. Describe lighting, composition, brand visibility, and suggest improvements for social media engagement."
+```
+
+### Code from Screenshot
+```
+User: "extract the code from this screenshot"
+→ analyze_image with prompt: "Extract all code/text from this screenshot. Return as clean, formatted code blocks."
+```
+
+## Error Handling
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| "MCP server not found" | vision-tool not in settings.json | Add config + restart Claude Code |
+| "Connection refused" | Ollama not running | `ollama serve` or rely on Mistral |
+| "Timeout" | Image too large / backend slow | Resize image, or wait for Ollama fallback |
+| "Invalid API key" | Mistral key expired | Update MISTRAL_API_KEY in settings.json |
+
+## Best Practices
+
+1. **Always pass a descriptive prompt** — guides the model to focus on what matters
+2. **Use absolute paths** on Windows (`C:\path\to\image.png`)
+3. **For videos**, keep clips short (<60s) for faster analysis
+4. **Combine with other skills** — e.g., use with `copywriter` for caption generation from product photos

@@ -1,0 +1,603 @@
+/**
+ * @kbeauty/rate-limiter
+ *
+ * Multi-platform rate limiting for social media APIs and external services.
+ * Supports token bucket, sliding window, and fixed window algorithms.
+ * Redis-backed for distributed rate limiting across workers.
+ */
+
+import Redis from 'ioredis';
+import { z } from 'zod';
+
+// ============================================================================
+// Types & Schemas
+// ============================================================================
+
+export const RateLimitConfigSchema = z.object({
+  // Token bucket settings
+  capacity: z.number().positive(),      // Max tokens in bucket
+  refillRate: z.number().positive(),    // Tokens added per second
+  initialTokens: z.number().nonnegative().optional(),
+
+  // Sliding window settings (alternative)
+  windowMs: z.number().positive().optional(),
+  maxRequests: z.number().positive().optional(),
+
+  // Key prefix for Redis
+  keyPrefix: z.string().default('ratelimit'),
+
+  // Block duration when limit exceeded (ms)
+  blockDurationMs: z.number().positive().optional(),
+
+  // Custom cost per request
+  cost: z.number().positive().default(1),
+});
+
+export type RateLimitConfig = z.infer<typeof RateLimitConfigSchema>;
+
+export interface RateLimitResult {
+  allowed: boolean;
+  remainingTokens: number;
+  retryAfterMs?: number;
+  blocked?: boolean;
+  resetTimeMs?: number;
+}
+
+export interface RateLimitInfo {
+  limit: number;
+  remaining: number;
+  reset: number; // Unix timestamp
+  blocked: boolean;
+}
+
+// Platform-specific rate limit configurations
+export const PLATFORM_LIMITS = {
+  instagram: {
+    graphApi: {
+      capacity: 200,
+      refillRate: 200 / 3600, // 200 per hour
+      windowMs: 3600000,
+      maxRequests: 200,
+      keyPrefix: 'ratelimit:instagram:graph',
+      blockDurationMs: 3600000, // 1 hour
+    },
+    basicDisplay: {
+      capacity: 200,
+      refillRate: 200 / 3600,
+      windowMs: 3600000,
+      maxRequests: 200,
+      keyPrefix: 'ratelimit:instagram:basic',
+      blockDurationMs: 3600000,
+    },
+  },
+  tiktok: {
+    business: {
+      capacity: 1000,
+      refillRate: 1000 / 86400, // 1000 per day
+      windowMs: 86400000,
+      maxRequests: 1000,
+      keyPrefix: 'ratelimit:tiktok:business',
+      blockDurationMs: 86400000,
+    },
+    loginKit: {
+      capacity: 100,
+      refillRate: 100 / 3600,
+      windowMs: 3600000,
+      maxRequests: 100,
+      keyPrefix: 'ratelimit:tiktok:loginkit',
+      blockDurationMs: 3600000,
+    },
+  },
+  twitter: {
+    basic: {
+      read: {
+        capacity: 300,
+        refillRate: 300 / 900, // 300 per 15 min
+        windowMs: 900000,
+        maxRequests: 300,
+        keyPrefix: 'ratelimit:twitter:basic:read',
+        blockDurationMs: 900000,
+      },
+      write: {
+        capacity: 50,
+        refillRate: 50 / 900, // 50 per 15 min
+        windowMs: 900000,
+        maxRequests: 50,
+        keyPrefix: 'ratelimit:twitter:basic:write',
+        blockDurationMs: 900000,
+      },
+    },
+    pro: {
+      read: {
+        capacity: 5000,
+        refillRate: 5000 / 900, // 5000 per 15 min
+        windowMs: 900000,
+        maxRequests: 5000,
+        keyPrefix: 'ratelimit:twitter:pro:read',
+        blockDurationMs: 900000,
+      },
+      write: {
+        capacity: 300,
+        refillRate: 300 / 900, // 300 per 15 min
+        windowMs: 900000,
+        maxRequests: 300,
+        keyPrefix: 'ratelimit:twitter:pro:write',
+        blockDurationMs: 900000,
+      },
+    },
+  },
+  facebook: {
+    graphApi: {
+      capacity: 200,
+      refillRate: 200 / 3600,
+      windowMs: 3600000,
+      maxRequests: 200,
+      keyPrefix: 'ratelimit:facebook:graph',
+      blockDurationMs: 3600000,
+    },
+  },
+  firecrawl: {
+    scale: {
+      capacity: 20,
+      refillRate: 20 / 60, // 20 concurrent
+      windowMs: 60000,
+      maxRequests: 20,
+      keyPrefix: 'ratelimit:firecrawl:scale',
+      blockDurationMs: 60000,
+    },
+    pro: {
+      capacity: 5,
+      refillRate: 5 / 60,
+      windowMs: 60000,
+      maxRequests: 5,
+      keyPrefix: 'ratelimit:firecrawl:pro',
+      blockDurationMs: 60000,
+    },
+  },
+  playwright: {
+    pool: {
+      capacity: 8,
+      refillRate: 8 / 60,
+      windowMs: 60000,
+      maxRequests: 8,
+      keyPrefix: 'ratelimit:playwright:pool',
+      blockDurationMs: 60000,
+    },
+  },
+} as const;
+
+// ============================================================================
+// Token Bucket Algorithm (Redis-backed)
+// ============================================================================
+
+export class TokenBucketRateLimiter {
+  private redis: Redis;
+  private config: RateLimitConfig;
+  private luaScript: string;
+
+  constructor(redis: Redis, config: RateLimitConfig) {
+    this.redis = redis;
+    this.config = RateLimitConfigSchema.parse(config);
+
+    // Lua script for atomic token bucket operations
+    this.luaScript = `
+      local key = KEYS[1]
+      local capacity = tonumber(ARGV[1])
+      local refillRate = tonumber(ARGV[2])
+      local cost = tonumber(ARGV[3])
+      local now = tonumber(ARGV[4])
+      local blockDuration = tonumber(ARGV[5])
+
+      local bucket = redis.call('HMGET', key, 'tokens', 'lastRefill', 'blockedUntil')
+      local tokens = tonumber(bucket[1])
+      local lastRefill = tonumber(bucket[2])
+      local blockedUntil = tonumber(bucket[3])
+
+      -- Initialize bucket if not exists
+      if tokens == nil then
+        tokens = capacity
+        lastRefill = now
+        blockedUntil = 0
+      end
+
+      -- Check if blocked
+      if blockedUntil > now then
+        return {0, tokens, blockedUntil - now, blockedUntil}
+      end
+
+      -- Refill tokens based on time passed
+      local elapsed = (now - lastRefill) / 1000
+      local newTokens = math.min(capacity, tokens + (elapsed * refillRate))
+
+      -- Try to consume tokens
+      if newTokens >= cost then
+        newTokens = newTokens - cost
+        redis.call('HMSET', key, 'tokens', newTokens, 'lastRefill', now, 'blockedUntil', 0)
+        redis.call('EXPIRE', key, math.ceil(capacity / refillRate) + 60)
+        return {1, newTokens, 0, 0}
+      else
+        -- Calculate retry time
+        local needed = cost - newTokens
+        local retryMs = math.ceil((needed / refillRate) * 1000)
+        return {0, newTokens, retryMs, 0}
+      end
+    `;
+  }
+
+  async acquire(key: string, cost?: number): Promise<RateLimitResult> {
+    const fullKey = `${this.config.keyPrefix}:${key}`;
+    const now = Date.now();
+    const actualCost = cost ?? this.config.cost;
+
+    const result = await this.redis.eval(
+      this.luaScript,
+      1,
+      fullKey,
+      this.config.capacity,
+      this.config.refillRate,
+      actualCost,
+      now,
+      this.config.blockDurationMs ?? 0
+    ) as [number, number, number, number];
+
+    const [allowed, remainingTokens, retryAfterMs, blockedUntil] = result;
+
+    if (!allowed && this.config.blockDurationMs && retryAfterMs > 0) {
+      // Block the key for blockDurationMs
+      await this.redis.hset(fullKey, 'blockedUntil', now + this.config.blockDurationMs);
+    }
+
+    return {
+      allowed: allowed === 1,
+      remainingTokens,
+      retryAfterMs: retryAfterMs > 0 ? retryAfterMs : undefined,
+      blocked: blockedUntil > now,
+      resetTimeMs: blockedUntil > 0 ? blockedUntil : now + (remainingTokens / this.config.refillRate) * 1000,
+    };
+  }
+
+  async getInfo(key: string): Promise<RateLimitInfo> {
+    const fullKey = `${this.config.keyPrefix}:${key}`;
+    const bucket = await this.redis.hmget(fullKey, 'tokens', 'lastRefill', 'blockedUntil');
+
+    const tokens = parseFloat(bucket[0] ?? this.config.capacity.toString());
+    const blockedUntil = parseInt(bucket[2] ?? '0');
+    const now = Date.now();
+
+    return {
+      limit: this.config.capacity,
+      remaining: Math.max(0, Math.floor(tokens)),
+      reset: Math.ceil((now + (tokens / this.config.refillRate) * 1000) / 1000),
+      blocked: blockedUntil > now,
+    };
+  }
+
+  async reset(key: string): Promise<void> {
+    const fullKey = `${this.config.keyPrefix}:${key}`;
+    await this.redis.del(fullKey);
+  }
+
+  async getAllKeys(): Promise<string[]> {
+    const pattern = `${this.config.keyPrefix}:*`;
+    const keys: string[] = [];
+    for await (const key of this.redis.scanStream({ match: pattern, count: 100 })) {
+      keys.push(key);
+    }
+    return keys;
+  }
+}
+
+// ============================================================================
+// Sliding Window Log Algorithm (Redis-backed)
+// ============================================================================
+
+export class SlidingWindowRateLimiter {
+  private redis: Redis;
+  private config: RateLimitConfig;
+  private luaScript: string;
+
+  constructor(redis: Redis, config: RateLimitConfig) {
+    this.redis = redis;
+    this.config = RateLimitConfigSchema.parse(config);
+
+    this.luaScript = `
+      local key = KEYS[1]
+      local windowMs = tonumber(ARGV[1])
+      local maxRequests = tonumber(ARGV[2])
+      local cost = tonumber(ARGV[3])
+      local now = tonumber(ARGV[4])
+      local blockDuration = tonumber(ARGV[5])
+
+      local windowStart = now - windowMs
+
+      -- Remove expired entries
+      redis.call('ZREMRANGEBYSCORE', key, '-inf', windowStart)
+
+      -- Check if blocked
+      local blockedUntil = tonumber(redis.call('GET', key .. ':blocked') or '0')
+      if blockedUntil > now then
+        return {0, maxRequests, blockedUntil - now, blockedUntil}
+      end
+
+      -- Count current requests
+      local currentCount = redis.call('ZCARD', key)
+
+      if currentCount + cost <= maxRequests then
+        -- Add new requests
+        for i = 1, cost do
+          redis.call('ZADD', key, now, now .. ':' .. i .. ':' .. math.random(1000000))
+        end
+        redis.call('EXPIRE', key, math.ceil(windowMs / 1000) + 1)
+        return {1, maxRequests - currentCount - cost, 0, 0}
+      else
+        -- Get oldest entry to calculate retry time
+        local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+        local retryMs = 0
+        if #oldest > 0 then
+          retryMs = tonumber(oldest[2]) + windowMs - now
+        end
+        return {0, 0, retryMs, 0}
+      end
+    `;
+  }
+
+  async acquire(key: string, cost?: number): Promise<RateLimitResult> {
+    const fullKey = `${this.config.keyPrefix}:${key}`;
+    const now = Date.now();
+    const actualCost = cost ?? this.config.cost;
+    const windowMs = this.config.windowMs ?? 60000;
+    const maxRequests = this.config.maxRequests ?? 100;
+
+    const result = await this.redis.eval(
+      this.luaScript,
+      1,
+      fullKey,
+      windowMs,
+      maxRequests,
+      actualCost,
+      now,
+      this.config.blockDurationMs ?? 0
+    ) as [number, number, number, number];
+
+    const [allowed, remaining, retryAfterMs, blockedUntil] = result;
+
+    if (!allowed && this.config.blockDurationMs && retryAfterMs > 0) {
+      await this.redis.set(fullKey + ':blocked', now + this.config.blockDurationMs, 'PX', this.config.blockDurationMs);
+    }
+
+    return {
+      allowed: allowed === 1,
+      remainingTokens: remaining,
+      retryAfterMs: retryAfterMs > 0 ? retryAfterMs : undefined,
+      blocked: blockedUntil > now,
+      resetTimeMs: now + windowMs,
+    };
+  }
+}
+
+// ============================================================================
+// Multi-Platform Rate Limiter Manager
+// ============================================================================
+
+export class RateLimiterManager {
+  private redis: Redis;
+  private limiters: Map<string, TokenBucketRateLimiter | SlidingWindowRateLimiter> = new Map();
+  private defaultAlgorithm: 'token-bucket' | 'sliding-window' = 'token-bucket';
+
+  constructor(redisUrl: string = 'redis://localhost:6379') {
+    this.redis = new Redis(redisUrl, {
+      maxRetriesPerRequest: 3,
+      retryStrategy: (times) => Math.min(times * 100, 3000),
+      enableReadyCheck: true,
+      lazyConnect: true,
+    });
+  }
+
+  async connect(): Promise<void> {
+    await this.redis.connect();
+  }
+
+  async disconnect(): Promise<void> {
+    await this.redis.quit();
+  }
+
+  // Create or get a rate limiter for a platform/endpoint
+  createLimiter(
+    name: string,
+    config: RateLimitConfig,
+    algorithm: 'token-bucket' | 'sliding-window' = this.defaultAlgorithm
+  ): TokenBucketRateLimiter | SlidingWindowRateLimiter {
+    if (this.limiters.has(name)) {
+      return this.limiters.get(name)!;
+    }
+
+    let limiter: TokenBucketRateLimiter | SlidingWindowRateLimiter;
+
+    if (algorithm === 'token-bucket') {
+      limiter = new TokenBucketRateLimiter(this.redis, config);
+    } else {
+      limiter = new SlidingWindowRateLimiter(this.redis, config);
+    }
+
+    this.limiters.set(name, limiter);
+    return limiter;
+  }
+
+  // Get pre-configured platform limiter
+  getPlatformLimiter(platform: keyof typeof PLATFORM_LIMITS, variant: string = 'default'): TokenBucketRateLimiter {
+    const platformConfig = PLATFORM_LIMITS[platform];
+    if (!platformConfig) {
+      throw new Error(`Unknown platform: ${platform}`);
+    }
+
+    const variantConfig = (platformConfig as Record<string, RateLimitConfig>)[variant];
+    if (!variantConfig) {
+      throw new Error(`Unknown variant ${variant} for platform ${platform}`);
+    }
+
+    return this.createLimiter(`${platform}:${variant}`, variantConfig) as TokenBucketRateLimiter;
+  }
+
+  // Convenience methods for common platforms
+  async checkInstagramGraphApi(appId: string, cost?: number): Promise<RateLimitResult> {
+    const limiter = this.getPlatformLimiter('instagram', 'graphApi');
+    return limiter.acquire(appId, cost);
+  }
+
+  async checkTikTokBusiness(clientKey: string, cost?: number): Promise<RateLimitResult> {
+    const limiter = this.getPlatformLimiter('tiktok', 'business');
+    return limiter.acquire(clientKey, cost);
+  }
+
+  async checkTwitterRead(userId: string, tier: 'basic' | 'pro' = 'basic', cost?: number): Promise<RateLimitResult> {
+    const limiter = this.getPlatformLimiter('twitter', `${tier}:read`);
+    return limiter.acquire(userId, cost);
+  }
+
+  async checkTwitterWrite(userId: string, tier: 'basic' | 'pro' = 'basic', cost?: number): Promise<RateLimitResult> {
+    const limiter = this.getPlatformLimiter('twitter', `${tier}:write`);
+    return limiter.acquire(userId, cost);
+  }
+
+  async checkFacebookGraphApi(appId: string, cost?: number): Promise<RateLimitResult> {
+    const limiter = this.getPlatformLimiter('facebook', 'graphApi');
+    return limiter.acquire(appId, cost);
+  }
+
+  async checkFirecrawl(apiKey: string, plan: 'scale' | 'pro' = 'scale', cost?: number): Promise<RateLimitResult> {
+    const limiter = this.getPlatformLimiter('firecrawl', plan);
+    return limiter.acquire(apiKey, cost);
+  }
+
+  async checkPlaywrightPool(sessionId: string, cost?: number): Promise<RateLimitResult> {
+    const limiter = this.getPlatformLimiter('playwright', 'pool');
+    return limiter.acquire(sessionId, cost);
+  }
+
+  // Get limiter by name
+  getLimiter(name: string): TokenBucketRateLimiter | SlidingWindowRateLimiter | undefined {
+    return this.limiters.get(name);
+  }
+
+  // Get all limiter stats
+  async getAllStats(): Promise<Record<string, RateLimitInfo>> {
+    const stats: Record<string, RateLimitInfo> = {};
+    for (const [name, limiter] of this.limiters) {
+      const keys = await limiter.getAllKeys();
+      for (const key of keys) {
+        const info = await limiter.getInfo(key.replace(`${limiter['config'].keyPrefix}:`, ''));
+        stats[`${name}:${key}`] = info;
+      }
+    }
+    return stats;
+  }
+
+  // Health check
+  async healthCheck(): Promise<boolean> {
+    try {
+      const result = await this.redis.ping();
+      return result === 'PONG';
+    } catch {
+      return false;
+    }
+  }
+}
+
+// ============================================================================
+// Express Middleware for API Rate Limiting
+// ============================================================================
+
+import { Request, Response, NextFunction } from 'express';
+
+export interface ExpressRateLimitOptions {
+  limiter: TokenBucketRateLimiter | SlidingWindowRateLimiter;
+  keyGenerator?: (req: Request) => string;
+  skipSuccessfulRequests?: boolean;
+  skipFailedRequests?: boolean;
+  handler?: (req: Request, res: Response, next: NextFunction, result: RateLimitResult) => void;
+}
+
+export function createRateLimitMiddleware(options: ExpressRateLimitOptions) {
+  const { limiter, keyGenerator, skipSuccessfulRequests, skipFailedRequests, handler } = options;
+
+  return async (req: Request, res: Response, next: NextFunction) => {
+    const key = keyGenerator ? keyGenerator(req) : req.ip ?? 'unknown';
+
+    try {
+      const result = await limiter.acquire(key);
+
+      // Set rate limit headers
+      res.set({
+        'X-RateLimit-Limit': limiter['config'].capacity.toString(),
+        'X-RateLimit-Remaining': result.remainingTokens.toString(),
+        'X-RateLimit-Reset': Math.ceil((result.resetTimeMs ?? Date.now()) / 1000).toString(),
+      });
+
+      if (!result.allowed) {
+        res.set('Retry-After', Math.ceil((result.retryAfterMs ?? 1000) / 1000).toString());
+
+        if (handler) {
+          handler(req, res, next, result);
+        } else {
+          return res.status(429).json({
+            error: 'Too Many Requests',
+            message: 'Rate limit exceeded. Please try again later.',
+            retryAfter: result.retryAfterMs,
+          });
+        }
+        return;
+      }
+
+      // Track response for skip options
+      if (skipSuccessfulRequests || skipFailedRequests) {
+        const originalSend = res.send;
+        res.send = function (body?: any): Response {
+          const shouldSkip =
+            (skipSuccessfulRequests && res.statusCode < 400) ||
+            (skipFailedRequests && res.statusCode >= 400);
+
+          if (shouldSkip) {
+            // Note: In practice, you'd want to refund the token
+            // This is a simplified version
+          }
+          return originalSend.call(this, body);
+        };
+      }
+
+      next();
+    } catch (error) {
+      // On rate limiter error, allow request but log error
+      console.error('Rate limiter error:', error);
+      next();
+    }
+  };
+}
+
+// ============================================================================
+// Factory Functions
+// ============================================================================
+
+export function createRateLimiterManager(redisUrl?: string): RateLimiterManager {
+  return new RateLimiterManager(redisUrl);
+}
+
+export function createInstagramGraphLimiter(redis: Redis, appId: string): TokenBucketRateLimiter {
+  return new TokenBucketRateLimiter(redis, PLATFORM_LIMITS.instagram.graphApi);
+}
+
+export function createTwitterLimiter(redis: Redis, tier: 'basic' | 'pro' = 'basic'): { read: TokenBucketRateLimiter; write: TokenBucketRateLimiter } {
+  return {
+    read: new TokenBucketRateLimiter(redis, PLATFORM_LIMITS.twitter[tier].read),
+    write: new TokenBucketRateLimiter(redis, PLATFORM_LIMITS.twitter[tier].write),
+  };
+}
+
+export default {
+  RateLimiterManager,
+  TokenBucketRateLimiter,
+  SlidingWindowRateLimiter,
+  createRateLimitMiddleware,
+  createRateLimiterManager,
+  PLATFORM_LIMITS,
+  RateLimitConfigSchema,
+};

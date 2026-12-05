@@ -1,0 +1,306 @@
+'use client';
+
+import { useFieldArray, useFormContext, Controller } from 'react-hook-form';
+import { Label } from '@kbeauty/ui-components/components/label';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { Textarea } from '@kbeauty/ui-components/components/textarea';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kbeauty/ui-components/components/select';
+import { Switch } from '@kbeauty/ui-components/components/switch';
+import { Checkbox } from '@kbeauty/ui-components/components/checkbox';
+import { cn } from '@kbeauty/ui-components/utils/cn';
+import { AlertCircle, Info } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@kbeauty/ui-components/components/tooltip';
+
+interface FormFieldProps {
+  name: string;
+  label: string;
+  description?: string;
+  placeholder?: string;
+  type?: 'text' | 'email' | 'password' | 'number' | 'url' | 'tel';
+  disabled?: boolean;
+  required?: boolean;
+  error?: string;
+  options?: { value: string; label: string }[];
+  asTextarea?: boolean;
+  rows?: number;
+  asSwitch?: boolean;
+  asCheckbox?: boolean;
+  checkboxLabel?: string;
+}
+
+export function FormField({
+  name,
+  label,
+  description,
+  placeholder,
+  type = 'text',
+  disabled = false,
+  required = false,
+  error,
+  options,
+  asTextarea = false,
+  rows = 3,
+  asSwitch = false,
+  asCheckbox = false,
+  checkboxLabel,
+}: FormFieldProps) {
+  const { control, formState: { errors }, setValue, watch } = useFormContext();
+  const fieldError = errors[name as keyof typeof errors];
+
+  const renderInput = () => {
+    if (asSwitch) {
+      return (
+        <div className="flex items-center space-x-2">
+          <Controller
+            name={name}
+            control={control}
+            render={({ field }) => (
+              <Switch
+                checked={field.value}
+                onCheckedChange={field.onChange}
+                disabled={disabled}
+              />
+            )}
+          />
+          <Label htmlFor={name} className="mb-0 cursor-pointer">
+            {checkboxLabel || label}
+          </Label>
+        </div>
+      );
+    }
+
+    if (asCheckbox) {
+      return (
+        <div className="flex items-center space-x-2">
+          <Controller
+            name={name}
+            control={control}
+            render={({ field }) => (
+              <Checkbox
+                id={name}
+                checked={field.value}
+                onCheckedChange={field.onChange}
+                disabled={disabled}
+              />
+            )}
+          />
+          <Label htmlFor={name} className="mb-0 cursor-pointer">
+            {checkboxLabel || label}
+          </Label>
+        </div>
+      );
+    }
+
+    if (options && options.length > 0) {
+      return (
+        <Controller
+          name={name}
+          control={control}
+          render={({ field }) => (
+            <Select
+              value={field.value}
+              onValueChange={field.onChange}
+              disabled={disabled}
+              placeholder={placeholder}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder={placeholder} />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        />
+      );
+    }
+
+    if (asTextarea) {
+      return (
+        <Controller
+          name={name}
+          control={control}
+          render={({ field }) => (
+            <Textarea
+              id={name}
+              placeholder={placeholder}
+              value={field.value}
+              onChange={field.onChange}
+              onBlur={field.onBlur}
+              disabled={disabled}
+              rows={rows}
+              className={cn(fieldError && 'border-destructive focus:border-destructive focus:ring-destructive')}
+            />
+          )}
+        />
+      );
+    }
+
+    return (
+      <Controller
+        name={name}
+        control={control}
+        render={({ field }) => (
+          <Input
+            id={name}
+            type={type}
+            placeholder={placeholder}
+            value={field.value}
+            onChange={field.onChange}
+            onBlur={field.onBlur}
+            disabled={disabled}
+            required={required}
+            className={cn(fieldError && 'border-destructive focus:border-destructive focus:ring-destructive')}
+            aria-invalid={!!fieldError}
+            aria-describedby={fieldError ? `${name}-error` : description ? `${name}-description` : undefined}
+          />
+        )}
+      />
+    );
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <Label htmlFor={name} className="text-sm font-medium">
+          {label}
+          {required && <span className="text-destructive ml-1">*</span>}
+        </Label>
+        {description && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Info className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground cursor-help" />
+              </TooltipTrigger>
+              <TooltipContent side="top" align="start">
+                <p>{description}</p>
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+      </div>
+      {renderInput()}
+      {fieldError && (
+        <p id={`${name}-error`} className="text-sm text-destructive flex items-center gap-1" role="alert">
+          <AlertCircle className="h-3.5 w-3.5" />
+          {fieldError.message}
+        </p>
+      )}
+      {description && !fieldError && (
+        <p id={`${name}-description`} className="text-sm text-muted-foreground">
+          {description}
+        </p>
+      )}
+    </div>
+  );
+}
+
+interface FormFieldArrayProps {
+  name: string;
+  label: string;
+  description?: string;
+  fields: FormFieldProps[];
+  minItems?: number;
+  maxItems?: number;
+  addButtonLabel?: string;
+  renderItem?: (fields: FormFieldProps[], index: number, { remove, moveUp, moveDown }: { remove: () => void; moveUp: () => void; moveDown: () => void }) => React.ReactNode;
+}
+
+export function FormFieldArray({
+  name,
+  label,
+  description,
+  fields,
+  minItems = 0,
+  maxItems = 10,
+  addButtonLabel = 'Add',
+  renderItem,
+}: FormFieldArrayProps) {
+  const { control, register } = useFormContext();
+  const { fields: fieldArray, append, remove, move, swap } = useFieldArray({ control, name });
+
+  const canAdd = fieldArray.length < maxItems;
+  const canRemove = fieldArray.length > minItems;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <Label className="text-sm font-medium">{label}</Label>
+          {description && <p className="text-sm text-muted-foreground">{description}</p>}
+        </div>
+        {canAdd && (
+          <button
+            type="button"
+            onClick={() => append(fields.reduce((acc, f) => ({ ...acc, [f.name]: '' }), {}))}
+            className="text-sm font-medium text-primary hover:text-primary/80"
+          >
+            + {addButtonLabel}
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-4">
+        {fieldArray.map((field, index) => (
+          <div key={field.id} className="border rounded-lg p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="font-medium">{label} {index + 1}</span>
+              <div className="flex items-center gap-2">
+                {index > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => move(index, index - 1)}
+                    className="text-muted-foreground hover:text-foreground p-1"
+                    title="Move up"
+                  >
+                    ↑
+                  </button>
+                )}
+                {index < fieldArray.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={() => move(index, index + 1)}
+                    className="text-muted-foreground hover:text-foreground p-1"
+                    title="Move down"
+                  >
+                    ↓
+                  </button>
+                )}
+                {canRemove && (
+                  <button
+                    type="button"
+                    onClick={() => remove(index)}
+                    className="text-destructive hover:text-destructive/80 p-1"
+                    title="Remove"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {renderItem
+              ? renderItem(fields, index, { remove: () => remove(index), moveUp: () => move(index, index - 1), moveDown: () => move(index, index + 1) })
+              : (
+                <div className="grid gap-4 md:grid-cols-2">
+                  {fields.map((f) => (
+                    <FormField key={f.name} name={`${name}.${index}.${f.name}`} {...f} />
+                  ))}
+                </div>
+              )}
+          </div>
+        ))}
+
+        {fieldArray.length === 0 && (
+          <p className="text-center text-muted-foreground py-8">
+            No {label.toLowerCase()} added yet. Click "{addButtonLabel}" to add one.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

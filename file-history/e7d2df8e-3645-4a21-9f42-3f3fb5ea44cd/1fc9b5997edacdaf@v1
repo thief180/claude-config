@@ -1,0 +1,77 @@
+﻿import { Request, Response, NextFunction } from '\''express'\'';
+import rateLimit from '\''express-rate-limit'\'';
+import helmet from '\''helmet'\'';
+import { body, query, param, validationResult } from '\''express-validator'\'';
+import DOMPurify from '\''isomorphic-dompurify'\'';
+
+export const rateLimiters = {
+  api: rateLimit({ windowMs: 15 * 60 * 1000, max: 100, message: { error: '\''Too many requests, please try again later'\'' }, standardHeaders: true, legacyHeaders: false }),
+  auth: rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: { error: '\''Too many login attempts, please try again later'\'' }, skipSuccessfulRequests: true }),
+  passwordReset: rateLimit({ windowMs: 60 * 60 * 1000, max: 3, message: { error: '\''Too many password reset attempts'\'' } }),
+  orders: rateLimit({ windowMs: 60 * 1000, max: 30, message: { error: '\''Too many orders created'\'' } }),
+  analytics: rateLimit({ windowMs: 60 * 1000, max: 60 }),
+};
+
+export const helmetConfig = helmet({
+  contentSecurityPolicy: { directives: { defaultSrc: ["'\''self'\''"], scriptSrc: ["'\''self'\''", "'\''unsafe-inline'\''", "'\''unsafe-eval'\''"], styleSrc: ["'\''self'\''", "'\''unsafe-inline'\''", '\''https://fonts.googleapis.com'\''], fontSrc: ["'\''self'\''", '\''https://fonts.gstatic.com'\''], imgSrc: ["'\''self'\''", '\''data:'\'', '\''https:'\'', '\''blob:'\''], connectSrc: ["'\''self'\''", '\''https://api.kbeauty.com'\'', '\''wss://api.kbeauty.com'\''], frameSrc: ["'\''none'\''"], objectSrc: ["'\''none'\''"], baseUri: ["'\''self'\''"], formAction: ["'\''self'\''"] } },
+  crossOriginEmbedderPolicy: false,
+  crossOriginOpenerPolicy: { policy: '\''same-origin'\'' },
+  crossOriginResourcePolicy: { policy: '\''same-origin'\'' },
+  dnsPrefetchControl: { allow: false },
+  frameguard: { action: '\''deny'\'' },
+  hidePoweredBy: true,
+  hsts: { maxAge: 31536000, includeSubDomains: true, preload: true },
+  ieNoOpen: true,
+  noSniff: true,
+  referrerPolicy: { policy: '\''strict-origin-when-cross-origin'\'' },
+  xssFilter: true,
+});
+
+export function sanitizeInput(req: Request, res: Response, next: NextFunction) {
+  if (req.body) req.body = sanitizeObject(req.body);
+  if (req.query) req.query = sanitizeObject(req.query);
+  if (req.params) req.params = sanitizeObject(req.params);
+  next();
+}
+function sanitizeObject(obj: any): any {
+  if (typeof obj === '\''string'\'') return DOMPurify.sanitize(obj, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] });
+  if (Array.isArray(obj)) return obj.map(sanitizeObject);
+  if (obj && typeof obj === '\''object'\'') { const sanitized: any = {}; for (const [key, value] of Object.entries(obj)) sanitized[key] = sanitizeObject(value); return sanitized; }
+  return obj;
+}
+export function handleValidationErrors(req: Request, res: Response, next: NextFunction) { const errors = validationResult(req); if (!errors.isEmpty()) { return res.status(400).json({ error: '\''Validation failed'\'', details: errors.array().map(e => ({ field: e.type === '\''field'\'' ? e.path : '\''unknown'\'', message: e.msg })) }); } next(); }
+export const validations = {
+  idParam: param('\''id'\'').isString().isLength({ min: 1 }).withMessage('\''Invalid ID'\''),
+  pagination: [query('\''page'\'').optional().isInt({ min: 1 }).toInt(), query('\''limit'\'').optional().isInt({ min: 1, max: 100 }).toInt(), query('\''sortBy'\'').optional().isString(), query('\''sortOrder'\'').optional().isIn(['\''asc'\'', '\''desc'\''])],
+  productCreate: [body('\''name'\'').isString().trim().isLength({ min: 1, max: 255 }), body('\''description'\'').optional().isString().trim(), body('\''categoryId'\'').isString().isUUID(), body('\''brandId'\'').optional().isString().isUUID(), body('\''costPrice'\'').isFloat({ min: 0 }), body('\''retailPrice'\'').isFloat({ min: 0 }), body('\''salePrice'\'').optional().isFloat({ min: 0 }), body('\''variants'\'').optional().isArray()],
+  orderCreate: [body('\''customerId'\'').isString().isUUID(), body('\''items'\'').isArray({ min: 1 }), body('\''items.*.productId'\'').isString().isUUID(), body('\''items.*.variantId'\'').optional().isString().isUUID(), body('\''items.*.quantity'\'').isInt({ min: 1 }), body('\''shippingAddress'\'').isObject(), body('\''shippingAddress.firstName'\'').isString().trim(), body('\''shippingAddress.lastName'\'').isString().trim(), body('\''shippingAddress.address1'\'').isString().trim(), body('\''shippingAddress.city'\'').isString().trim(), body('\''shippingAddress.state'\'').isString().trim(), body('\''shippingAddress.postalCode'\'').isString().trim(), body('\''shippingAddress.country'\'').isString().isLength({ min: 2, max: 2 })],
+  supplierCreate: [body('\''companyName'\'').isString().trim().isLength({ min: 1, max: 255 }), body('\''contactPerson'\'').isString().trim(), body('\''integrationType'\'').isIn(['\''REST_API'\'', '\''GRAPHQL'\'', '\''CSV_FTP'\'', '\''EDI'\'', '\''WEBHOOK'\'', '\''MANUAL'\'']), body('\''integrationConfig'\'').isObject()],
+};
+
+interface AuditLogEntry { userId?: string; action: string; resource: string; resourceId?: string; ip: string; userAgent: string; timestamp: Date; metadata?: Record<string, any>; }
+const auditLogs: AuditLogEntry[] = [];
+
+export function auditLog(action: string, resource: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const originalSend = res.send;
+    res.send = function (body?: any): Response {
+      const entry: AuditLogEntry = { userId: (req as any).user?.sub, action, resource, resourceId: req.params.id, ip: req.ip || req.socket.remoteAddress || '\''unknown'\'', userAgent: req.get('\''User-Agent'\'') || '\''unknown'\'', timestamp: new Date(), metadata: { method: req.method, url: req.originalUrl, statusCode: res.statusCode } };
+      auditLogs.push(entry);
+      if (process.env.NODE_ENV === '\''production'\'') console.log('\''[AUDIT]'\'', JSON.stringify(entry));
+      return originalSend.call(this, body);
+    };
+    next();
+  };
+}
+export function getAuditLogs(filters?: Partial<AuditLogEntry>): AuditLogEntry[] { let logs = auditLogs; if (filters) logs = logs.filter(log => Object.entries(filters).every(([key, value]) => log[key as keyof AuditLogEntry] === value)); return logs.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime()); }
+
+export function validateApiKey(req: Request, res: Response, next: NextFunction) {
+  const apiKey = req.headers['\''x-api-key'\''] as string;
+  if (!apiKey) return res.status(401).json({ error: '\''API key required'\'' });
+  if (!apiKey.startsWith('\''kbt_'\'')) return res.status(401).json({ error: '\''Invalid API key format'\'' });
+  next();
+}
+
+export const corsOptions = { origin: process.env.CORS_ORIGIN?.split('\'','\'\') || ['\''http://localhost:3000'\''], methods: ['\''GET'\'', '\''POST'\'', '\''PUT'\'', '\''PATCH'\'', '\''DELETE'\'', '\''OPTIONS'\''], allowedHeaders: ['\''Content-Type'\'', '\''Authorization'\'', '\''X-API-Key'\'', '\''X-Requested-With'\''], credentials: true, maxAge: 86400 };
+
+export function additionalSecurityHeaders(req: Request, res: Response, next: NextFunction) { res.setHeader('\''X-Frame-Options'\'', '\''DENY'\''); res.setHeader('\''X-Content-Type-Options'\'', '\''nosniff'\''); res.setHeader('\''X-XSS-Protection'\'', '\''1; mode=block'\''); res.setHeader('\''Referrer-Policy'\'', '\''strict-origin-when-cross-origin'\''); res.setHeader('\''Permissions-Policy'\'', '\''camera=(), microphone=(), geolocation=()'\''); res.removeHeader('\''X-Powered-By'\''); next(); }

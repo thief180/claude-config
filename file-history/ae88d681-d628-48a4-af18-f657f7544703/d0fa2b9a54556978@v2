@@ -1,0 +1,109 @@
+{
+  "version": "1.0",
+  "description": "Daily rate limits and operational constraints per site",
+  "global": {
+    "max_searches_per_day": 50,
+    "max_applies_per_day": 10,
+    "max_pages_per_search": 10,
+    "min_search_interval_sec": 30,
+    "min_apply_interval_sec": 60,
+    "max_concurrent_browsers": 1,
+    "browser_timeout_sec": 120,
+    "page_load_timeout_sec": 60,
+    "action_timeout_sec": 30
+  },
+  "computrabajo": {
+    "enabled": true,
+    "base_url": "https://ar.computrabajo.com",
+    "max_searches_per_day": 30,
+    "max_applies_per_day": 5,
+    "min_search_interval_sec": 45,
+    "min_apply_interval_sec": 90,
+    "max_pages_per_search": 10,
+    "login_required_for_apply": true,
+    "supports_easy_apply": false,
+    "apply_redirect_domain": "candidato.ar.computrabajo.com",
+    "selectors_file": "sites/computrabajo/computrabajo_selectors.json",
+    "rate_limit": {
+      "requests_per_minute": 10,
+      "requests_per_hour": 200,
+      "burst_limit": 5
+    },
+    "retry": {
+      "max_retries": 3,
+      "base_delay_sec": 5,
+      "max_delay_sec": 60,
+      "exponential_backoff": true
+    }
+  },
+  "laborum": {
+    "enabled": true,
+    "base_url": "https://www.laborum.cl",
+    "max_searches_per_day": 20,
+    "max_applies_per_day": 5,
+    "min_search_interval_sec": 60,
+    "min_apply_interval_sec": 120,
+    "max_pages_per_search": 10,
+    "login_required_for_apply": true,
+    "supports_easy_apply": false,
+    "apply_redirect_domain": "candidato.laborum.cl",
+    "selectors_file": "sites/laborum/laborum_selectors.json",
+    "cloudflare_protection": true,
+    "requires_scrapling": true,
+    "api_endpoint": "/api/candidates/fichaAvisoNormalizada/busqueda",
+    "rate_limit": {
+      "requests_per_minute": 5,
+      "requests_per_hour": 100,
+      "burst_limit": 3
+    },
+    "retry": {
+      "max_retries": 3,
+      "base_delay_sec": 10,
+      "max_delay_sec": 120,
+      "exponential_backoff": true
+    }
+  },
+  "linkedin": {
+    "enabled": false,
+    "base_url": "https://www.linkedin.com",
+    "max_searches_per_day": 10,
+    "max_applies_per_day": 3,
+    "min_search_interval_sec": 120,
+    "min_apply_interval_sec": 300,
+    "max_pages_per_search": 5,
+    "login_required_for_apply": true,
+    "supports_easy_apply": true,
+    "apply_redirect_domain": "www.linkedin.com",
+    "rate_limit": {
+      "requests_per_minute": 3,
+      "requests_per_hour": 50,
+      "burst_limit": 2
+    },
+    "retry": {
+      "max_retries": 2,
+      "base_delay_sec": 30,
+      "max_delay_sec": 300,
+      "exponential_backoff": true
+    }
+  },
+  "operational_windows": {
+    "timezone": "America/Argentina/Buenos_Aires",
+    "active_hours": {
+      "start": "09:00",
+      "end": "18:00"
+    },
+    "weekends_enabled": false,
+    "holidays_calendar": "ar,cl"
+  },
+  "safety": {
+    "max_applications_per_company_per_month": 2,
+    "company_cooldown_days": 15,
+    "max_applications_per_role_per_month": 3,
+    "require_match_score_above": 70,
+    "require_ats_score_above": 85,
+    "max_cv_versions_per_job": 3,
+    "auto_apply_threshold": 70,
+    "manual_review_threshold_min": 50,
+    "manual_review_threshold_max": 69
+  }
+}

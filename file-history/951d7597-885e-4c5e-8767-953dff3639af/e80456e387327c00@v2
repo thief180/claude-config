@@ -1,0 +1,465 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import type {
+  ComplianceFramework,
+  ComplianceControl,
+  CollectedEvidence,
+  ComplianceReport,
+  ComplianceGap,
+  DPIATemplate,
+  DataFlowMapping,
+  DSRWorkflow,
+  PCIAssessment,
+  AuditTrailEntry,
+  ComplianceDashboard,
+  EvidenceRequirement,
+} from './types';
+
+interface ComplianceState {
+  frameworks: ComplianceFramework[];
+  controls: ComplianceControl[];
+  evidence: CollectedEvidence[];
+  reports: ComplianceReport[];
+  gaps: ComplianceGap[];
+  dpiaTemplates: DPIATemplate[];
+  dataFlows: DataFlowMapping[];
+  dsrWorkflows: DSRWorkflow[];
+  pciAssessments: PCIAssessment[];
+  auditTrail: AuditTrailEntry[];
+
+  activeFramework: string | null;
+  activeReport: string | null;
+  filters: {
+    frameworkId?: string;
+    domain?: string;
+    status?: string;
+    severity?: string;
+  };
+
+  // Framework actions
+  setFrameworks: (frameworks: ComplianceFramework[]) => void;
+  addFramework: (framework: ComplianceFramework) => void;
+  updateFramework: (id: string, updates: Partial<ComplianceFramework>) => void;
+  deleteFramework: (id: string) => void;
+  setActiveFramework: (id: string | null) => void;
+
+  // Control actions
+  setControls: (controls: ComplianceControl[]) => void;
+  addControl: (control: ComplianceControl) => void;
+  updateControl: (id: string, updates: Partial<ComplianceControl>) => void;
+  deleteControl: (id: string) => void;
+  assessControl: (controlId: string, assessment: Partial<ComplianceControl>) => void;
+
+  // Evidence actions
+  setEvidence: (evidence: CollectedEvidence[]) => void;
+  addEvidence: (evidence: CollectedEvidence) => void;
+  updateEvidence: (id: string, updates: Partial<CollectedEvidence>) => void;
+  deleteEvidence: (id: string) => void;
+  verifyEvidence: (id: string, verifiedBy: string) => void;
+
+  // Report actions
+  setReports: (reports: ComplianceReport[]) => void;
+  addReport: (report: ComplianceReport) => void;
+  updateReport: (id: string, updates: Partial<ComplianceReport>) => void;
+  deleteReport: (id: string) => void;
+  setActiveReport: (id: string | null) => void;
+  generateReport: (frameworkId: string, period: { start: string; end: string }) => ComplianceReport;
+
+  // Gap actions
+  setGaps: (gaps: ComplianceGap[]) => void;
+  addGap: (gap: ComplianceGap) => void;
+  updateGap: (id: string, updates: Partial<ComplianceGap>) => void;
+  resolveGap: (id: string, resolvedBy: string, evidence?: CollectedEvidence[]) => void;
+
+  // DPIA actions
+  setDPIATemplates: (templates: DPIATemplate[]) => void;
+  addDPIATemplate: (template: DPIATemplate) => void;
+  updateDPIATemplate: (id: string, updates: Partial<DPIATemplate>) => void;
+
+  // Data Flow actions
+  setDataFlows: (flows: DataFlowMapping[]) => void;
+  addDataFlow: (flow: DataFlowMapping) => void;
+  updateDataFlow: (id: string, updates: Partial<DataFlowMapping>) => void;
+
+  // DSR actions
+  setDSRWorkflows: (workflows: DSRWorkflow[]) => void;
+  addDSRWorkflow: (workflow: DSRWorkflow) => void;
+  updateDSRWorkflow: (id: string, updates: Partial<DSRWorkflow>) => void;
+  addDSRAction: (workflowId: string, action: DSRWorkflow['actions'][0]) => void;
+
+  // PCI actions
+  setPCIAssessments: (assessments: PCIAssessment[]) => void;
+  addPCIAssessment: (assessment: PCIAssessment) => void;
+  updatePCIAssessment: (id: string, updates: Partial<PCIAssessment>) => void;
+
+  // Audit Trail actions
+  addAuditEntry: (entry: Omit<AuditTrailEntry, 'id' | 'timestamp' | 'hash' | 'previousHash'>) => void;
+  getAuditTrail: (filters?: { resourceType?: string; resourceId?: string; actor?: string; eventType?: string }) => AuditTrailEntry[];
+
+  // Dashboard
+  getDashboardData: () => ComplianceDashboard;
+
+  // Filters
+  setFilters: (filters: Partial<ComplianceState['filters']>) => void;
+  clearFilters: () => void;
+
+  // Export
+  exportData: (options: { format: string; frameworkIds?: string[] }) => string;
+}
+
+const generateHash = (data: string): string => {
+  let hash = 0;
+  for (let i = 0; i < data.length; i++) {
+    const char = data.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash = hash & hash;
+  }
+  return Math.abs(hash).toString(16);
+};
+
+const generateId = (): string => {
+  return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+};
+
+export const useComplianceStore = create<ComplianceState>()(
+  persist(
+    (set, get) => ({
+      frameworks: [],
+      controls: [],
+      evidence: [],
+      reports: [],
+      gaps: [],
+      dpiaTemplates: [],
+      dataFlows: [],
+      dsrWorkflows: [],
+      pciAssessments: [],
+      auditTrail: [],
+      activeFramework: null,
+      activeReport: null,
+      filters: {},
+
+      setFrameworks: (frameworks) => set({ frameworks }),
+      addFramework: (framework) => set((state) => ({ frameworks: [...state.frameworks, framework] })),
+      updateFramework: (id, updates) => set((state) => ({
+        frameworks: state.frameworks.map(f => f.id === id ? { ...f, ...updates } : f)
+      })),
+      deleteFramework: (id) => set((state) => ({
+        frameworks: state.frameworks.filter(f => f.id !== id),
+        controls: state.controls.filter(c => c.frameworkId !== id),
+      })),
+      setActiveFramework: (id) => set({ activeFramework: id }),
+
+      setControls: (controls) => set({ controls }),
+      addControl: (control) => set((state) => ({ controls: [...state.controls, control] })),
+      updateControl: (id, updates) => set((state) => ({
+        controls: state.controls.map(c => c.id === id ? { ...c, ...updates } : c)
+      })),
+      deleteControl: (id) => set((state) => ({
+        controls: state.controls.filter(c => c.id !== id),
+        evidence: state.evidence.filter(e => e.controlId !== id),
+      })),
+      assessControl: (controlId, assessment) => set((state) => ({
+        controls: state.controls.map(c => c.id === controlId ? { ...c, ...assessment, lastAssessed: new Date().toISOString() } : c)
+      })),
+
+      setEvidence: (evidence) => set({ evidence }),
+      addEvidence: (evidence) => set((state) => ({ evidence: [...state.evidence, evidence] })),
+      updateEvidence: (id, updates) => set((state) => ({
+        evidence: state.evidence.map(e => e.id === id ? { ...e, ...updates } : e)
+      })),
+      deleteEvidence: (id) => set((state) => ({
+        evidence: state.evidence.filter(e => e.id !== id)
+      })),
+      verifyEvidence: (id, verifiedBy) => set((state) => ({
+        evidence: state.evidence.map(e => e.id === id ? { ...e, verified: true, verifiedAt: new Date().toISOString(), verifiedBy } : e)
+      })),
+
+      setReports: (reports) => set({ reports }),
+      addReport: (report) => set((state) => ({ reports: [...state.reports, report] })),
+      updateReport: (id, updates) => set((state) => ({
+        reports: state.reports.map(r => r.id === id ? { ...r, ...updates } : r)
+      })),
+      deleteReport: (id) => set((state) => ({
+        reports: state.reports.filter(r => r.id !== id)
+      })),
+      setActiveReport: (id) => set({ activeReport: id }),
+      generateReport: (frameworkId, period) => {
+        const state = get();
+        const framework = state.frameworks.find(f => f.id === frameworkId);
+        const frameworkControls = state.controls.filter(c => c.frameworkId === frameworkId);
+        const frameworkGaps = state.gaps.filter(g =>
+          frameworkControls.some(c => c.id === g.controlId)
+        );
+        const frameworkEvidence = state.evidence.filter(e =>
+          frameworkControls.some(c => c.id === e.controlId)
+        );
+
+        const summary = {
+          totalControls: frameworkControls.length,
+          implemented: frameworkControls.filter(c => c.implementationStatus === 'implemented').length,
+          inProgress: frameworkControls.filter(c => c.implementationStatus === 'in_progress').length,
+          notStarted: frameworkControls.filter(c => c.implementationStatus === 'not_started').length,
+          nonApplicable: frameworkControls.filter(c => c.implementationStatus === 'non_applicable').length,
+          verified: frameworkControls.filter(c => c.implementationStatus === 'verified').length,
+          compliancePercentage: 0,
+          criticalGaps: frameworkGaps.filter(g => g.severity === 'critical').length,
+          highGaps: frameworkGaps.filter(g => g.severity === 'high').length,
+          mediumGaps: frameworkGaps.filter(g => g.severity === 'medium').length,
+          lowGaps: frameworkGaps.filter(g => g.severity === 'low').length,
+        };
+        summary.compliancePercentage = summary.totalControls > 0
+          ? Math.round(((summary.implemented + summary.verified) / summary.totalControls) * 100)
+          : 0;
+
+        const controlAssessments = frameworkControls.map(c => ({
+          controlId: c.id,
+          controlTitle: c.title,
+          domain: c.domain,
+          status: c.implementationStatus === 'implemented' || c.implementationStatus === 'verified' ? 'compliant' :
+                  c.implementationStatus === 'in_progress' ? 'partially_compliant' :
+                  c.implementationStatus === 'non_applicable' ? 'not_applicable' : 'non_compliant',
+          evidenceCount: state.evidence.filter(e => e.controlId === c.id).length,
+          verifiedEvidenceCount: state.evidence.filter(e => e.controlId === c.id && e.verified).length,
+          gaps: frameworkGaps.filter(g => g.controlId === c.id).map(g => g.description),
+          riskLevel: frameworkGaps.filter(g => g.controlId === c.id).reduce((max, g) => {
+            const severityOrder = { critical: 4, high: 3, medium: 2, low: 1 };
+            return severityOrder[g.severity] > severityOrder[max] ? g.severity : max;
+          }, 'info' as 'critical' | 'high' | 'medium' | 'low' | 'info'),
+          lastAssessed: c.lastAssessed || 'Never',
+          assessor: c.assessedBy || 'Unassigned',
+        }));
+
+        const recommendations = frameworkGaps
+          .filter(g => g.status === 'open' || g.status === 'in_progress')
+          .map(g => ({
+            id: generateId(),
+            title: `Remediate: ${g.controlTitle}`,
+            description: g.remediationPlan || g.description,
+            priority: g.severity,
+            category: 'control_improvement' as const,
+            relatedControls: [g.controlId],
+            effort: 'medium' as const,
+            impact: 'high' as const,
+          }));
+
+        const report: ComplianceReport = {
+          id: generateId(),
+          frameworkId,
+          name: `${framework?.name || 'Framework'} Compliance Report - ${period.start} to ${period.end}`,
+          generatedAt: new Date().toISOString(),
+          generatedBy: 'Current User',
+          period,
+          status: 'draft',
+          summary,
+          controls: controlAssessments,
+          gaps: frameworkGaps,
+          recommendations,
+          attachments: [],
+        };
+
+        set((state) => ({ reports: [...state.reports, report] }));
+        return report;
+      },
+
+      setGaps: (gaps) => set({ gaps }),
+      addGap: (gap) => set((state) => ({ gaps: [...state.gaps, gap] })),
+      updateGap: (id, updates) => set((state) => ({
+        gaps: state.gaps.map(g => g.id === id ? { ...g, ...updates } : g)
+      })),
+      resolveGap: (id, resolvedBy, evidence) => set((state) => ({
+        gaps: state.gaps.map(g => g.id === id ? {
+          ...g,
+          status: 'resolved',
+          resolvedAt: new Date().toISOString(),
+          resolvedBy,
+          evidence: evidence || g.evidence
+        } : g),
+        evidence: evidence ? [...state.evidence, ...evidence] : state.evidence,
+      })),
+
+      setDPIATemplates: (templates) => set({ dpiaTemplates: templates }),
+      addDPIATemplate: (template) => set((state) => ({ dpiaTemplates: [...state.dpiaTemplates, template] })),
+      updateDPIATemplate: (id, updates) => set((state) => ({
+        dpiaTemplates: state.dpiaTemplates.map(t => t.id === id ? { ...t, ...updates, updatedAt: new Date().toISOString() } : t)
+      })),
+
+      setDataFlows: (flows) => set({ dataFlows: flows }),
+      addDataFlow: (flow) => set((state) => ({ dataFlows: [...state.dataFlows, flow] })),
+      updateDataFlow: (id, updates) => set((state) => ({
+        dataFlows: state.dataFlows.map(f => f.id === id ? { ...f, ...updates, updatedAt: new Date().toISOString() } : f)
+      })),
+
+      setDSRWorkflows: (workflows) => set({ dsrWorkflows: workflows }),
+      addDSRWorkflow: (workflow) => set((state) => ({ dsrWorkflows: [...state.dsrWorkflows, workflow] })),
+      updateDSRWorkflow: (id, updates) => set((state) => ({
+        dsrWorkflows: state.dsrWorkflows.map(w => w.id === id ? { ...w, ...updates } : w)
+      })),
+      addDSRAction: (workflowId, action) => set((state) => ({
+        dsrWorkflows: state.dsrWorkflows.map(w => w.id === workflowId ?
+          { ...w, actions: [...w.actions, action] } : w)
+      })),
+
+      setPCIAssessments: (assessments) => set({ pciAssessments: assessments }),
+      addPCIAssessment: (assessment) => set((state) => ({ pciAssessments: [...state.pciAssessments, assessment] })),
+      updatePCIAssessment: (id, updates) => set((state) => ({
+        pciAssessments: state.pciAssessments.map(a => a.id === id ? { ...a, ...updates } : a)
+      })),
+
+      addAuditEntry: (entry) => {
+        const state = get();
+        const previousEntry = state.auditTrail[state.auditTrail.length - 1];
+        const newEntry: AuditTrailEntry = {
+          ...entry,
+          id: generateId(),
+          timestamp: new Date().toISOString(),
+          hash: generateHash(JSON.stringify(entry) + Date.now()),
+          previousHash: previousEntry?.hash,
+        };
+        set((state) => ({ auditTrail: [...state.auditTrail, newEntry] }));
+      },
+      getAuditTrail: (filters) => {
+        const state = get();
+        let trail = state.auditTrail;
+        if (filters?.resourceType) trail = trail.filter(e => e.resourceType === filters.resourceType);
+        if (filters?.resourceId) trail = trail.filter(e => e.resourceId === filters.resourceId);
+        if (filters?.actor) trail = trail.filter(e => e.actor === filters.actor);
+        if (filters?.eventType) trail = trail.filter(e => e.eventType === filters.eventType);
+        return trail.slice().reverse();
+      },
+
+      getDashboardData: () => {
+        const state = get();
+        const frameworks = state.frameworks.map(f => {
+          const fwControls = state.controls.filter(c => c.frameworkId === f.id);
+          const fwGaps = state.gaps.filter(g => fwControls.some(c => c.id === g.controlId));
+          const implemented = fwControls.filter(c => c.implementationStatus === 'implemented' || c.implementationStatus === 'verified').length;
+          const compliancePercentage = fwControls.length > 0 ? Math.round((implemented / fwControls.length) * 100) : 0;
+
+          return {
+            frameworkId: f.id,
+            name: f.name,
+            compliancePercentage,
+            lastAssessed: fwControls.reduce((latest, c) =>
+              c.lastAssessed && c.lastAssessed > latest ? c.lastAssessed : latest, 'Never'),
+            nextAssessment: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            criticalGaps: fwGaps.filter(g => g.severity === 'critical' && g.status === 'open').length,
+            status: compliancePercentage >= 80 ? 'on_track' : compliancePercentage >= 50 ? 'at_risk' : 'behind',
+          };
+        });
+
+        const upcomingDeadlines = state.controls
+          .filter(c => c.lastAssessed)
+          .map(c => {
+            const lastAssessed = new Date(c.lastAssessed!);
+            const nextAssessment = new Date(lastAssessed.getTime() + 90 * 24 * 60 * 60 * 1000);
+            if (nextAssessment > new Date()) {
+              return {
+                id: generateId(),
+                frameworkId: c.frameworkId,
+                controlId: c.id,
+                title: `Re-assessment: ${c.title}`,
+                dueDate: nextAssessment.toISOString(),
+                type: 'assessment' as const,
+                priority: (nextAssessment.getTime() - Date.now()) < 7 * 24 * 60 * 60 * 1000 ? 'high' : 'medium',
+              };
+            }
+            return null;
+          })
+          .filter(Boolean) as Deadline[];
+
+        const gapSummary = {
+          total: state.gaps.filter(g => g.status === 'open').length,
+          bySeverity: {
+            critical: state.gaps.filter(g => g.severity === 'critical' && g.status === 'open').length,
+            high: state.gaps.filter(g => g.severity === 'high' && g.status === 'open').length,
+            medium: state.gaps.filter(g => g.severity === 'medium' && g.status === 'open').length,
+            low: state.gaps.filter(g => g.severity === 'low' && g.status === 'open').length,
+          },
+          byStatus: {
+            open: state.gaps.filter(g => g.status === 'open').length,
+            in_progress: state.gaps.filter(g => g.status === 'in_progress').length,
+            resolved: state.gaps.filter(g => g.status === 'resolved').length,
+          },
+          byFramework: state.frameworks.reduce((acc, f) => {
+            const fwControls = state.controls.filter(c => c.frameworkId === f.id);
+            acc[f.id] = state.gaps.filter(g => fwControls.some(c => c.id === g.controlId) && g.status === 'open').length;
+            return acc;
+          }, {} as Record<string, number>),
+          oldestOpen: state.gaps.filter(g => g.status === 'open').reduce((oldest, g) =>
+            !oldest || g.identifiedAt < oldest ? g.identifiedAt : oldest, ''),
+          avgTimeToResolve: state.gaps.filter(g => g.status === 'resolved' && g.resolvedAt)
+            .reduce((sum, g) => sum + (new Date(g.resolvedAt!).getTime() - new Date(g.identifiedAt).getTime()), 0) /
+            Math.max(1, state.gaps.filter(g => g.status === 'resolved' && g.resolvedAt).length),
+        };
+
+        const evidenceStatus = {
+          totalRequirements: state.controls.reduce((sum, c) => sum + c.evidenceRequired.length, 0),
+          collected: state.evidence.length,
+          verified: state.evidence.filter(e => e.verified).length,
+          expired: state.evidence.filter(e => e.expiresAt && new Date(e.expiresAt) < new Date()).length,
+          expiringSoon: state.evidence.filter(e => e.expiresAt && new Date(e.expiresAt) < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)).length,
+          byType: state.evidence.reduce((acc, e) => { acc[e.type] = (acc[e.type] || 0) + 1; return acc; }, {} as Record<string, number>),
+          byFramework: state.frameworks.reduce((acc, f) => {
+            const fwControls = state.controls.filter(c => c.frameworkId === f.id);
+            acc[f.id] = state.evidence.filter(e => fwControls.some(c => c.id === e.controlId)).length;
+            return acc;
+          }, {} as Record<string, number>),
+        };
+
+        return {
+          frameworks,
+          upcomingDeadlines: upcomingDeadlines.slice(0, 10),
+          recentActivity: state.auditTrail.slice(-20).reverse(),
+          gapSummary,
+          evidenceStatus,
+        };
+      },
+
+      setFilters: (filters) => set((state) => ({ filters: { ...state.filters, ...filters } })),
+      clearFilters: () => set({ filters: {} }),
+
+      exportData: (options) => {
+        const state = get();
+        const data = {
+          frameworks: options.frameworkIds
+            ? state.frameworks.filter(f => options.frameworkIds!.includes(f.id))
+            : state.frameworks,
+          controls: options.frameworkIds
+            ? state.controls.filter(c => options.frameworkIds!.includes(c.frameworkId))
+            : state.controls,
+          evidence: options.frameworkIds
+            ? state.evidence.filter(e => {
+                const ctrl = state.controls.find(c => c.id === e.controlId);
+                return ctrl && options.frameworkIds!.includes(ctrl.frameworkId);
+              })
+            : state.evidence,
+          reports: options.frameworkIds
+            ? state.reports.filter(r => options.frameworkIds!.includes(r.frameworkId))
+            : state.reports,
+          gaps: options.frameworkIds
+            ? state.gaps.filter(g => {
+                const ctrl = state.controls.find(c => c.id === g.controlId);
+                return ctrl && options.frameworkIds!.includes(ctrl.frameworkId);
+              })
+            : state.gaps,
+        };
+        return JSON.stringify(data, null, 2);
+      },
+    }),
+    {
+      name: 'compliance-storage',
+      partialize: (state) => ({
+        frameworks: state.frameworks,
+        controls: state.controls,
+        evidence: state.evidence,
+        reports: state.reports,
+        gaps: state.gaps,
+        dpiaTemplates: state.dpiaTemplates,
+        dataFlows: state.dataFlows,
+        dsrWorkflows: state.dsrWorkflows,
+        pciAssessments: state.pciAssessments,
+        auditTrail: state.auditTrail.slice(-500),
+      }),
+    }
+  )
+);

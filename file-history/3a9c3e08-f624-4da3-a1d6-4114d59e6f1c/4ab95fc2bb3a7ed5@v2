@@ -1,0 +1,46 @@
+export default function HomePage() {
+  return (
+    <main className="min-h-screen bg-gradient-to-b from-pink-50 to-white">
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20">
+        <div className="text-center">
+          <h1 className="font-heading text-4xl sm:text-5xl lg:text-6xl font-bold text-gray-900 mb-6">
+            Premium Korean Skincare
+          </h1>
+          <p className="text-xl sm:text-2xl text-gray-600 mb-8 max-w-3xl mx-auto">
+            Discover curated K-Beauty products from Seoul's top brands.
+            Authentic, effective, delivered worldwide.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-4 justify-center">
+            <a
+              href="/shop"
+              className="bg-pink-600 text-white px-8 py-3 rounded-lg font-semibold hover:bg-pink-700 transition-colors"
+            >
+              Shop Now
+            </a>
+            <a
+              href="/about"
+              className="bg-white text-pink-600 border-2 border-pink-600 px-8 py-3 rounded-lg font-semibold hover:bg-pink-50 transition-colors"
+            >
+              Our Story
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          {[
+            { title: 'Authentic Products', desc: 'Sourced directly from Korean brands & distributors' },
+            { title: 'Free Shipping', desc: 'Worldwide shipping on orders over $50' },
+            { title: 'Expert Curation', desc: 'Hand-picked by skincare specialists' },
+          ].map((feature) => (
+            <div key={feature.title} className="text-center p-6 bg-white rounded-xl shadow-sm border border-gray-100">
+              <h3 className="font-heading text-lg font-semibold text-gray-900 mb-2">{feature.title}</h3>
+              <p className="text-gray-600">{feature.desc}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    </main>
+  );
+}

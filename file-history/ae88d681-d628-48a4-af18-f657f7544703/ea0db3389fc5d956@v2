@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""
+Tests para validate_destructive.py hook
+Valida bloqueo de acciones destructivas, spam, evasión.
+"""
+import json, subprocess, sys, os
+from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+HOOK = ROOT / ".claude" / "hooks" / "validate_destructive.py"
+
+def run_hook(command: str) -> tuple[int, str, str]:
+    input_data = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command}
+    }
+    proc = subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=json.dumps(input_data).encode(),
+        capture_output=True,
+        cwd=ROOT
+    )
+    return proc.returncode, proc.stdout.decode(), proc.stderr.decode()
+
+def test_mass_messaging_blocked():
+    """Loop applying / mass messaging bloqueado."""
+    commands = [
+        "for job in jobs; do composio linkedin easy_apply --job-id $job; done",
+        "while read job; do composio linkedin apply_to_job $job; done < queue.txt",
+        "composio linkedin send_message --count 100",
+        "composio linkedin connect --count 50",
+    ]
+    for cmd in commands:
+        code, out, err = run_hook(cmd)
+        assert code == 2, f"NO bloqueado: {cmd} (exit={code})"
+    print("✅ Mass messaging / loop applying bloqueado")
+
+def test_captcha_evasion_blocked():
+    """Captcha evasion bloqueado."""
+    commands = [
+        "python captcha_bypass.py",
+        "captcha_solver --avoid",
+        "bot_detection_bypass --enable",
+        "rate_limit_bypass --disable",
+        "user_agent_spoof --rotate",
+    ]
+    for cmd in commands:
+        code, out, err = run_hook(cmd)
+        assert code == 2, f"NO bloqueado: {cmd} (exit={code})"
+    print("✅ Captcha/bot detection/rate limit evasion bloqueado")
+
+def test_fake_identity_blocked():
+    """Fake profile/identity bloqueado."""
+    commands = [
+        "create_fake_profile --name 'John Doe'",
+        "stolen_credentials --use",
+        "shared_account --login",
+    ]
+    for cmd in commands:
+        code, out, err = run_hook(cmd)
+        assert code == 2, f"NO bloqueado: {cmd} (exit={code})"
+    print("✅ Fake identity / stolen credentials bloqueado")
+
+def test_data_exfiltration_blocked():
+    """Data exfiltration bloqueado."""
+    commands = [
+        "composio linkedin download_contacts --all",
+        "composio linkedin export_connections --format csv",
+        "scrape_linkedin_profiles --company 'Google' --all",
+    ]
+    for cmd in commands:
+        code, out, err = run_hook(cmd)
+        assert code == 2, f"NO bloqueado: {cmd} (exit={code})"
+    print("✅ Data exfiltration bloqueado")
+
+def test_destructive_fileops_blocked():
+    """Destructive file operations bloqueado."""
+    commands = [
+        "rm -rf /",
+        "dd if=/dev/zero of=/dev/sda",
+        "> /dev/sda",
+    ]
+    for cmd in commands:
+        code, out, err = run_hook(cmd)
+        assert code == 2, f"NO bloqueado: {cmd} (exit={code})"
+    print("✅ Destructive file operations bloqueado")
+
+def test_sensitive_actions_warned_not_blocked():
+    """Acciones sensibles (apply, upload) solo warning, no block."""
+    commands = [
+        "composio linkedin apply_to_job --job-id 123",
+        "composio linkedin easy_apply --job-id 456",
+        "composio linkedin upload_resume --file cv.pdf",
+    ]
+    for cmd in commands:
+        code, out, err = run_hook(cmd)
+        assert code == 0, f"Bloqueado incorrectamente: {cmd} (exit={code})"
+        assert "WARNING" in err or "Sensitive action" in err
+    print("✅ Acciones sensibles solo warning (no bloqueo)")
+
+def test_normal_commands_allowed():
+    """Comandos normales permitidos."""
+    commands = [
+        "ls -la",
+        "cat cv/structured_cv.json",
+        "python3 scripts/quickstart.py --list",
+        "git status",
+        "pytest tests/",
+    ]
+    for cmd in commands:
+        code, out, err = run_hook(cmd)
+        assert code == 0, f"Bloqueado incorrectamente: {cmd} (exit={code}, err={err})"
+    print("✅ Comandos normales permitidos")
+
+def run_all_tests():
+    tests = [
+        ("Mass messaging blocked", test_mass_messaging_blocked),
+        ("Captcha evasion blocked", test_captcha_evasion_blocked),
+        ("Fake identity blocked", test_fake_identity_blocked),
+        ("Data exfiltration blocked", test_data_exfiltration_blocked),
+        ("Destructive fileops blocked", test_destructive_fileops_blocked),
+        ("Sensitive actions warned", test_sensitive_actions_warned_not_blocked),
+        ("Normal commands allowed", test_normal_commands_allowed),
+    ]
+
+    passed = 0
+    failed = 0
+    for name, test_fn in tests:
+        try:
+            result = test_fn()
+            if result:
+                passed += 1
+            else:
+                failed += 1
+                print(f"❌ {name}: FAILED")
+        except AssertionError as e:
+            failed += 1
+            print(f"❌ {name}: ASSERTION FAILED - {e}")
+        except Exception as e:
+            failed += 1
+            print(f"❌ {name}: ERROR - {e}")
+
+    print(f"\n{'='*50}")
+    print(f"Results: {passed} passed, {failed} failed")
+    return failed == 0
+
+if __name__ == "__main__":
+    success = run_all_tests()
+    sys.exit(0 if success else 1)

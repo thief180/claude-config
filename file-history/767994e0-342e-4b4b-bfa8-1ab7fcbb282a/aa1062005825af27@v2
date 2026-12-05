@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "title": "LoL Coaching Finding",
+  "description": "Structured coaching finding with evidence, impact, and actionable drill",
+  "required": [
+    "finding_id",
+    "session_id",
+    "timestamp",
+    "coach",
+    "phase",
+    "severity",
+    "message",
+    "evidence",
+    "impact",
+    "drill",
+    "framework_refs",
+    "status",
+    "created_at",
+    "champion",
+    "role",
+    "elo",
+    "patch"
+  ],
+  "properties": {
+    "finding_id": {
+      "type": "string",
+      "pattern": "^FG-[0-9]{8}-[0-9]{3}$",
+      "description": "Finding ID: FG-YYYYMMDD-NNN"
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^SES-[0-9]{8}-[0-9]{3}$",
+      "description": "Session ID: SES-YYYYMMDD-NNN"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO8601 timestamp when finding was created"
+    },
+    "coach": {
+      "type": "string",
+      "enum": [
+        "early-game-coach",
+        "macro-coach",
+        "itemization-coach",
+        "mental-coach",
+        "draft-coach",
+        "vod-review-coach"
+      ],
+      "description": "Subagent that generated this finding"
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "early_game",
+        "macro",
+        "itemization",
+        "mental",
+        "draft",
+        "vod_review"
+      ],
+      "description": "Session phase when finding was made (matches LOL_COACH_PHASE)"
+    },
+    "technique": {
+      "type": "string",
+      "pattern": "^[A-Z_]+_[0-9]{2}$",
+      "description": "Framework technique code (e.g., WAVE_MGMT_01, TRADING_02)"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "mechanics",
+        "macro",
+        "itemization",
+        "mental",
+        "draft",
+        "vision",
+        "wave"
+      ],
+      "description": "Finding category"
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "description": "Severity: critical=game-losing, high=significant disadvantage, medium=missed opportunity, low=minor optimization"
+    },
+    "message": {
+      "type": "string",
+      "description": "Detailed finding message/description"
+    },
+    "evidence": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Array of evidence strings (legacy format)"
+        },
+        {
+          "type": "object",
+          "required": ["type", "reference", "value"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "replay_timestamp",
+                "stat_comparison",
+                "pro_benchmark",
+                "patch_data"
+              ],
+              "description": "Type of evidence supporting this finding"
+            },
+            "reference": {
+              "type": "string",
+              "description": "Specific reference (e.g., '12:34', 'OP.GG 14.23 Diamond Jinx')"
+            },
+            "value": {
+              "oneOf": [
+                { "type": "number" },
+                { "type": "string" }
+              ],
+              "description": "Quantified value (e.g., CS diff, winrate delta, gold efficiency)"
+            }
+          }
+        }
+      ],
+      "description": "Evidence supporting the finding"
+    },
+    "impact": {
+      "type": "string",
+      "description": "LP/winrate projection (e.g., '~15 LP loss per game', 'Winrate -3% vs benchmark')"
+    },
+    "drill": {
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "Drill instructions (simplified format)"
+        },
+        {
+          "type": "object",
+          "required": ["name", "description", "frequency", "success_criteria", "difficulty"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Drill name (e.g., 'Freeze Wave Level 3-5')"
+            },
+            "description": {
+              "type": "string",
+              "description": "Step-by-step drill instructions"
+            },
+            "frequency": {
+              "type": "string",
+              "description": "How often (e.g., '3×/week, 10 min each')"
+            },
+            "success_criteria": {
+              "type": "string",
+              "description": "Measurable success condition (e.g., 'Maintain freeze for 3 waves 80% of attempts')"
+            },
+            "difficulty": {
+              "type": "string",
+              "enum": [
+                "beginner",
+                "intermediate",
+                "advanced"
+              ],
+              "description": "Drill difficulty level"
+            }
+          }
+        }
+      ],
+      "description": "Actionable drill recommendation"
+    },
+    "framework_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z_]+_[0-9]{2}$"
+      },
+      "minItems": 1,
+      "description": "Framework reference codes (e.g., WAVE_MGMT_01, TRADING_07)"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "in_progress",
+        "resolved",
+        "archived"
+      ],
+      "default": "open",
+      "description": "Finding resolution status"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO8601 creation timestamp"
+    },
+    "resolved_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "ISO8601 resolution timestamp, null if not resolved"
+    },
+    "champion": {
+      "type": "string",
+      "description": "Champion this finding applies to"
+    },
+    "role": {
+      "type": "string",
+      "enum": ["Top", "Jungle", "Mid", "ADC", "Support"],
+      "description": "Role context"
+    },
+    "elo": {
+      "type": "string",
+      "enum": ["Iron", "Bronze", "Silver", "Gold", "Platinum", "Emerald", "Diamond", "Master", "Grandmaster", "Challenger"],
+      "description": "Player elo at time of finding"
+    },
+    "patch": {
+      "type": "string",
+      "pattern": "^[0-9]{2}\\.[0-9]{1,2}$",
+      "description": "Game patch version (e.g., 14.23)"
+    }
+  },
+  "additionalProperties": false
+}

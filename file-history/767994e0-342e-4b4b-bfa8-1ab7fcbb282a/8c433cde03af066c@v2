@@ -1,0 +1,57 @@
+version: '3.8'
+
+services:
+  lcu-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.lcu-proxy
+    container_name: lol-coach-lcu-proxy
+    ports:
+      - "8080:8080"
+    environment:
+      - LCU_PORT=${LCU_PORT:-2999}
+      - LCU_TOKEN=${LCU_TOKEN}
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - lol-coach-net
+
+  replay-parser:
+    build:
+      context: .
+      dockerfile: Dockerfile.replay-parser
+    container_name: lol-coach-replay-parser
+    environment:
+      - LOG_LEVEL=INFO
+    volumes:
+      - ${REPLAY_DIR:-./replays}:/replays:ro
+      - ${OUTPUT_DIR:-./output}:/output
+    networks:
+      - lol-coach-net
+    profiles:
+      - tools
+
+  redis:
+    image: redis:7-alpine
+    container_name: lol-coach-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+    networks:
+      - lol-coach-net
+
+volumes:
+  redis-data:
+
+networks:
+  lol-coach-net:
+    driver: bridge

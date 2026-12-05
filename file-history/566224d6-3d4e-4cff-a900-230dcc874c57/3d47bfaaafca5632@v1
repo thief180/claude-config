@@ -1,0 +1,81 @@
+# Build stage
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Install dependencies
+COPY package*.json ./
+COPY turbo.json ./
+COPY tsconfig.json ./
+
+# Copy package files for all packages
+COPY packages/api-gateway/package*.json ./packages/api-gateway/
+COPY packages/database/package*.json ./packages/database/
+COPY packages/auth/package*.json ./packages/auth/
+COPY packages/utils/package*.json ./packages/utils/
+COPY packages/inventory-service/package*.json ./packages/inventory-service/
+COPY packages/order-service/package*.json ./packages/order-service/
+COPY packages/supplier-service/package*.json ./packages/supplier-service/
+COPY packages/notification-service/package*.json ./packages/notification-service/
+COPY packages/analytics-service/package*.json ./packages/analytics-service/
+
+# Install all dependencies
+RUN npm ci
+
+# Copy source code for all packages
+COPY packages/api-gateway/src ./packages/api-gateway/src
+COPY packages/api-gateway/tsconfig.json ./packages/api-gateway/
+COPY packages/database/src ./packages/database/src
+COPY packages/database/tsconfig.json ./packages/database/
+COPY packages/database/prisma ./packages/database/prisma
+COPY packages/auth/src ./packages/auth/src
+COPY packages/auth/tsconfig.json ./packages/auth/
+COPY packages/utils/src ./packages/utils/src
+COPY packages/utils/tsconfig.json ./packages/utils/
+
+# Generate Prisma client
+RUN cd packages/database && npx prisma generate
+
+# Build all packages
+RUN npm run build
+
+# Production stage
+FROM node:20-alpine AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+# Create non-root user
+RUN addgroup --system --gid 1001 nodejs
+RUN adduser --system --uid 1001 nextjs
+
+# Copy built files
+COPY --from=builder /app/packages/api-gateway/dist ./packages/api-gateway/dist
+COPY --from=builder /app/packages/api-gateway/package.json ./packages/api-gateway/package.json
+COPY --from=builder /app/packages/database/dist ./packages/database/dist
+COPY --from=builder /app/packages/database/prisma ./packages/database/prisma
+COPY --from=builder /app/packages/database/node_modules/.prisma ./packages/database/node_modules/.prisma
+COPY --from=builder /app/packages/database/package.json ./packages/database/package.json
+COPY --from=builder /app/packages/auth/dist ./packages/auth/dist
+COPY --from=builder /app/packages/auth/package.json ./packages/auth/package.json
+COPY --from=builder /app/packages/utils/dist ./packages/utils/dist
+COPY --from=builder /app/packages/utils/package.json ./packages/utils/package.json
+COPY --from=builder /app/packages/inventory-service/dist ./packages/inventory-service/dist
+COPY --from=builder /app/packages/inventory-service/package.json ./packages/inventory-service/package.json
+COPY --from=builder /app/packages/order-service/dist ./packages/order-service/dist
+COPY --from=builder /app/packages/order-service/package.json ./packages/order-service/package.json
+COPY --from=builder /app/packages/supplier-service/dist ./packages/supplier-service/dist
+COPY --from=builder /app/packages/supplier-service/package.json ./packages/supplier-service/package.json
+COPY --from=builder /app/packages/notification-service/dist ./packages/notification-service/dist
+COPY --from=builder /app/packages/notification-service/package.json ./packages/notification-service/package.json
+COPY --from=builder /app/packages/analytics-service/dist ./packages/analytics-service/dist
+COPY --from=builder /app/packages/analytics-service/package.json ./packages/analytics-service/package.json
+
+# Install production dependencies
+COPY --from=builder /app/node_modules ./node_modules
+
+USER nextjs
+
+# Run worker processes
+CMD ["sh", "-c", "node packages/order-service/dist/index.js & node packages/inventory-service/dist/index.js & node packages/supplier-service/dist/index.js & node packages/notification-service/dist/index.js & node packages/analytics-service/dist/index.js & wait"]

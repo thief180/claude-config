@@ -1,0 +1,53 @@
+{
+  "enabledPlugins": {
+    "c-level-skills@claude-code-skills": true,
+    "egregore@claude-night-market": true,
+    "leyline@claude-night-market": true,
+    "herald@claude-night-market": true,
+    "attune@claude-night-market": true,
+    "abstract@claude-night-market": true,
+    "memory-palace@claude-night-market": true,
+    "frontend-design@anthropic-plugin-directory": true,
+    "codex@openai-codex": true,
+    "apify@anthropic-plugin-directory": true,
+    "caveman@anthropic-plugin-directory": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-code-skills": {
+      "source": {
+        "source": "github",
+        "repo": "borghei/Claude-Skills"
+      }
+    },
+    "claude-night-market": {
+      "source": {
+        "source": "github",
+        "repo": "athola/claude-night-market"
+      }
+    },
+    "openai-codex": {
+      "source": {
+        "source": "github",
+        "repo": "openai/codex-plugin-cc"
+      }
+    }
+  },
+  "mcpServers": {
+    "vision-tool": {
+      "command": "python",
+      "args": [
+        "C:/projects/instagram/vision-tool/vision_mcp_server.py"
+      ],
+      "env": {
+        "HF_TOKEN": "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",
+        "MISTRAL_API_KEY": "mstrl_InUoAQj2gbT2fwPiXb8nYtBr18NQJcHu_367fOZ",
+        "OLLAMA_BASE_URL": "http://localhost:11434"
+      }
+    }
+  },
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "high"
+    }
+  }
+}

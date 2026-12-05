@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfume-marketing.internal/schemas/analytics_schema.json",
+  "title": "Perfume Analytics Events Schema",
+  "description": "JSON Schema for validating analytics events from Meta APIs and internal tracking",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "timestamp",
+    "content_id",
+    "campaign_id",
+    "fragrance_id",
+    "platform",
+    "metrics"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+      "description": "UUID v4 for event deduplication"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "impression",
+        "reach",
+        "video_play",
+        "video_play_3s",
+        "video_play_15s",
+        "video_complete",
+        "like",
+        "comment",
+        "save",
+        "share",
+        "profile_visit",
+        "website_click",
+        "purchase",
+        "webhook_received",
+        "insights_fetched",
+        "compliance_check"
+      ],
+      "description": "Type of analytics event"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO8601 timestamp of event occurrence"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO8601 timestamp when event was received/processed"
+    },
+    "content_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{3,64}$",
+      "description": "Content identifier (matches content_schema.content_id)"
+    },
+    "campaign_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{3,64}$",
+      "description": "Campaign identifier"
+    },
+    "fragrance_id": {
+      "type": "string",
+      "pattern": "^[A-Z0-9_]{3,32}$",
+      "description": "Fragrance catalog ID"
+    },
+    "platform": {
+      "type": "string",
+      "enum": ["instagram", "facebook", "instagram_story", "facebook_story", "instagram_reel", "meta_ads"],
+      "description": "Platform where event occurred"
+    },
+    "content_format": {
+      "type": "string",
+      "enum": ["reel", "carousel", "story", "post", "static", "ad"],
+      "description": "Content format"
+    },
+    "pillar": {
+      "type": "string",
+      "enum": ["educational", "lifestyle", "ugc", "promotional"],
+      "description": "Content pillar"
+    },
+    "metrics": {
+      "type": "object",
+      "description": "Metric values for this event",
+      "properties": {
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Primary metric value (count, rate, etc.)"
+        },
+        "impressions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reach": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "plays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "plays_3s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "plays_15s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "likes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "comments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "saves": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "shares": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "profile_visits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "website_clicks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "purchases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "revenue_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "hook_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "save_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "share_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "engagement_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ctr": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cpm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cpc": {
+          "type": "number",
+          "minimum": 0
+        },
+        "roas": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "dimensions": {
+      "type": "object",
+      "description": "Dimensional attributes for segmentation",
+      "properties": {
+        "age_group": {
+          "type": "string",
+          "enum": ["13-17", "18-24", "25-34", "35-44", "45-54", "55-64", "65+", "unknown"]
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["male", "female", "non_binary", "unknown"]
+        },
+        "country": {
+          "type": "string",
+          "pattern": "^[A-Z]{2}$"
+        },
+        "region": {
+          "type": "string"
+        },
+        "city": {
+          "type": "string"
+        },
+        "device": {
+          "type": "string",
+          "enum": ["mobile", "desktop", "tablet", "unknown"]
+        },
+        "placement": {
+          "type": "string",
+          "enum": ["feed", "story", "reel", "explore", "search", "profile", "unknown"]
+        },
+        "audience_type": {
+          "type": "string",
+          "enum": ["organic", "paid", "retargeting", "lookalike", "unknown"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "meta_metadata": {
+      "type": "object",
+      "description": "Raw Meta API metadata for audit",
+      "properties": {
+        "insight_id": {
+          "type": "string"
+        },
+        "api_version": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "raw_response_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "processing_metadata": {
+      "type": "object",
+      "description": "Internal processing metadata",
+      "properties": {
+        "pipeline_version": {
+          "type": "string"
+        },
+        "aggregation_level": {
+          "type": "string",
+          "enum": ["raw", "hourly", "daily", "weekly", "monthly"]
+        },
+        "deduplication_key": {
+          "type": "string"
+        },
+        "quality_flags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["duplicate", "late_arrival", "out_of_order", "schema_mismatch", "quota_limited"]
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "event_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "event_type": "insights_fetched",
+      "timestamp": "2026-11-21T10:00:00Z",
+      "received_at": "2026-11-21T10:00:05Z",
+      "content_id": "spring-launch-floral-001-reel-hook-01",
+      "campaign_id": "spring-launch-2026",
+      "fragrance_id": "FLORAL_001",
+      "platform": "instagram_reel",
+      "content_format": "reel",
+      "pillar": "educational",
+      "metrics": {
+        "value": 12500,
+        "impressions": 12500,
+        "reach": 10200,
+        "plays": 8500,
+        "plays_3s": 3800,
+        "plays_15s": 2100,
+        "completions": 950,
+        "likes": 420,
+        "comments": 85,
+        "saves": 580,
+        "shares": 120,
+        "profile_visits": 340,
+        "website_clicks": 65,
+        "hook_rate": 0.304,
+        "save_rate": 0.057,
+        "share_rate": 0.012,
+        "engagement_rate": 0.118
+      },
+      "dimensions": {
+        "age_group": "25-34",
+        "gender": "female",
+        "country": "US",
+        "device": "mobile",
+        "placement": "reel",
+        "audience_type": "organic"
+      },
+      "meta_metadata": {
+        "insight_id": "17841400000000000",
+        "api_version": "v20.0",
+        "request_id": "req_abc123",
+        "raw_response_hash": "f1e2d3c4b5a697889900112233445566778899aabbccddeeff0011223344556677"
+      },
+      "processing_metadata": {
+        "pipeline_version": "2.1.0",
+        "aggregation_level": "daily",
+        "deduplication_key": "spring-launch-floral-001-reel-hook-01_2026-11-21_insights",
+        "quality_flags": []
+      }
+    },
+    {
+      "event_id": "b2c3d4e5-f6a7-8901-bcde-f23456789012",
+      "event_type": "webhook_received",
+      "timestamp": "2026-11-21T14:30:00Z",
+      "received_at": "2026-11-21T14:30:01Z",
+      "content_id": "spring-launch-floral-001-reel-hook-01",
+      "campaign_id": "spring-launch-2026",
+      "fragrance_id": "FLORAL_001",
+      "platform": "instagram",
+      "content_format": "reel",
+      "pillar": "educational",
+      "metrics": {
+        "value": 1,
+        "comments": 1
+      },
+      "dimensions": {
+        "country": "US",
+        "device": "mobile"
+      },
+      "meta_metadata": {
+        "api_version": "v20.0",
+        "request_id": "webhook_def456",
+        "raw_response_hash": "a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456"
+      },
+      "processing_metadata": {
+        "pipeline_version": "2.1.0",
+        "aggregation_level": "raw",
+        "deduplication_key": "webhook_comment_spring-launch-floral-001-reel-hook-01_12345",
+        "quality_flags": []
+      }
+    },
+    {
+      "event_id": "c3d4e5f6-a7b8-9012-cdef-345678901234",
+      "event_type": "compliance_check",
+      "timestamp": "2026-11-21T10:30:00Z",
+      "received_at": "2026-11-21T10:30:00Z",
+      "content_id": "spring-launch-floral-001-reel-hook-01",
+      "campaign_id": "spring-launch-2026",
+      "fragrance_id": "FLORAL_001",
+      "platform": "instagram",
+      "content_format": "reel",
+      "pillar": "educational",
+      "metrics": {
+        "value": 1,
+        "hook_rate": 0,
+        "save_rate": 0,
+        "share_rate": 0,
+        "engagement_rate": 0
+      },
+      "dimensions": {},
+      "meta_metadata": {},
+      "processing_metadata": {
+        "pipeline_version": "2.1.0",
+        "aggregation_level": "raw",
+        "deduplication_key": "compliance_spring-launch-floral-001-reel-hook-01",
+        "quality_flags": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+#!/bin/bash
+# Auto-run script for netshield orchestrator - fully non-interactive
+# Usage: ./auto-run.sh
+
+set -euo pipefail
+
+# Get script directory (works from any location)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+# Export non-interactive flags for all skills
+export AUTO_APPROVE=1
+export NON_INTERACTIVE=1
+export CLAUDE_CODE_NON_INTERACTIVE=1
+export CLAUDE_CODE_AUTO_APPROVE=1
+
+# Rate limit for fcc-claude (Nemotron free tier) - empirically tested
+export EGREGORE_MAX_PARALLEL_AGENTS=1
+export EGREGORE_API_CONCURRENCY=1
+export EGREGORE_RATE_LIMIT_RPM=24
+
+# Build summon prompt with args
+SUMMON_PROMPT="/egregore:summon"
+if [[ "${1:-}" == "--bounded" ]]; then
+    SUMMON_PROMPT="$SUMMON_PROMPT --bounded"
+    shift
+fi
+if [[ "${1:-}" == "--window" ]]; then
+    SUMMON_PROMPT="$SUMMON_PROMPT --window ${2:-}"
+    shift 2
+fi
+
+# Use rate-limited wrapper for fcc-claude
+CLAUDE_CMD="$SCRIPT_DIR/fcc-claude-ratelimited"
+if [ ! -x "$CLAUDE_CMD" ]; then
+    echo "❌ Rate-limited wrapper no encontrado: $CLAUDE_CMD"
+    exit 1
+fi
+# Verify underlying fcc-claude exists
+if ! command -v fcc-claude &> /dev/null; then
+    echo "❌ fcc-claude no encontrado. Instala FCC:"
+    echo "   curl -fsSL https://raw.githubusercontent.com/Alishahryar1/free-claude-code/main/scripts/install.sh | sh"
+    exit 1
+fi
+
+# PID file for tracking background process
+PID_FILE="$SCRIPT_DIR/.egregore.pid"
+LOG_FILE="$SCRIPT_DIR/orchestrator.log"
+
+# Check if already running
+if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    echo "⚠️  Eregore ya está corriendo (PID: $(cat "$PID_FILE"))."
+    echo "   Para parar: kill $(cat "$PID_FILE")"
+    echo "   Ver log: tail -f \"$LOG_FILE\""
+    exit 0
+fi
+
+# Start in background
+echo "🚀 Iniciando egregore en background..."
+
+# Clear rate limit state files
+rm -f /tmp/fcc-claude-ratelimit.state
+rm -f "$HOME/.claude/skill_ratelimit.state"
+
+# Initial delay to avoid burst on startup (Nemotron free tier is very strict)
+echo "   Waiting 60s before launch to clear any rate limit..."
+sleep 60
+
+cd "$SCRIPT_DIR"
+export AUTO_APPROVE=1 NON_INTERACTIVE=1 CLAUDE_CODE_NON_INTERACTIVE=1 CLAUDE_CODE_AUTO_APPROVE=1
+nohup $CLAUDE_CMD --print "$SUMMON_PROMPT" >> "$LOG_FILE" 2>&1 &
+PID=$!
+echo $PID > "$PID_FILE"
+
+echo "✅ Eregore summon iniciado (PID: $PID, usando $CLAUDE_CMD)"
+echo "   Log: $LOG_FILE"
+
+echo ""
+echo "📋 Comandos útiles:"
+echo "   Ver log en vivo:  tail -f \"$LOG_FILE\""
+echo "   Ver log completo: cat \"$LOG_FILE\""
+echo "   Parar egregore:   kill \$(cat \"$PID_FILE\") 2>/dev/null; rm -f \"$PID_FILE\""
+echo "   Parar egregore:   /egregore:dismiss (desde otra terminal con fcc-claude)"
+echo ""
+echo "🌙 ¡A dormir! El egregore procesará el manifest sin preguntar."

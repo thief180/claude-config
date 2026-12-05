@@ -1,0 +1,81 @@
+# Application Finding Report
+
+**Application ID:** {{application_id}}
+**Job ID:** {{job_id}}
+**Company:** {{company}}
+**Role:** {{title}}
+**Source:** {{source}}
+**Date Applied:** {{applied_date}}
+**Match Score:** {{match_score}}%
+**ATS Score:** {{ats_score}}%
+**CV Version:** {{cv_version}}
+**Apply Method:** {{apply_method}}
+
+## Job Analysis Summary
+
+### Requirements Match
+{{#each requirements_analysis}}
+- **{{requirement}}**: {{status}} ({{confidence}}% confidence)
+{{/each}}
+
+### Skill Gaps Identified
+{{#each skill_gaps}}
+- **{{skill}}** ({{importance}}): CV has {{cv_level}}, JD requires {{jd_level}}
+{{/each}}
+
+### Red Flags
+{{#each red_flags}}
+- {{flag}}
+{{/each}}
+
+### Green Flags
+{{#each green_flags}}
+- {{flag}}
+{{/each}}
+
+## Application Details
+
+### Submission
+- **URL:** {{apply_url}}
+- **Confirmation:** {{confirmation_text}}
+- **Screenshots:** {{screenshots_count}} captured
+
+### Documents Submitted
+- **CV:** {{cv_file}} ({{cv_version}})
+- **Cover Letter:** {{cover_letter_file}}
+- **Additional:** {{#each additional_files}}{{this}}{{/each}}
+
+## Post-Application Tracking
+
+### Status History
+{{#each status_history}}
+- **{{date}}** — {{status}} ({{source}}): {{reason}}
+{{/each}}
+
+### Recruiter Interactions
+{{#each recruiter_messages}}
+- **{{date}}** [{{direction}}] — {{intent}}: {{content_summary}}
+{{/each}}
+
+### Interview Schedule
+{{#each interviews}}
+- **{{date}}** — {{type}} ({{duration_minutes}} min) with {{#each interviewers}}{{this}}{{#unless @last}}, {{/unless}}{{/each}} {{#if outcome}}→ {{outcome}}{{/if}}
+{{/each}}
+
+## Outcome
+**Final Status:** {{final_status}}
+**Date:** {{final_date}}
+**Notes:** {{final_notes}}
+
+## Lessons Learned
+{{#each lessons}}
+- {{lesson}}
+{{/each}}
+
+## Recommendations for Future Applications
+{{#each recommendations}}
+- {{recommendation}}
+{{/each}}
+
+---
+*Generated: {{generated_at}} | Evidence Hash: {{evidence_hash}}*

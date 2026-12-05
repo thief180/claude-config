@@ -1,0 +1,77 @@
+import json
+import re
+from pathlib import Path
+
+analysis = json.loads(Path('graphify-out/.graphify_analysis.json').read_text(encoding="utf-8"))
+communities = {int(k): v for k, v in analysis['communities'].items()}
+
+def generate_label(nodes):
+    """Generate a label from node names in a community."""
+    if not nodes:
+        return "Empty"
+
+    # Collect package/path prefixes
+    prefixes = []
+    for node in nodes[:20]:  # Look at first 20 nodes
+        # Extract meaningful parts
+        parts = node.split('_')
+        # Look for package names like packages_admin_dashboard, packages_api_gateway, etc.
+        for i, part in enumerate(parts):
+            if part == 'packages' and i+1 < len(parts):
+                pkg = parts[i+1]
+                if i+2 < len(parts):
+                    sub = parts[i+2]
+                    prefixes.append(f"{pkg}/{sub}")
+                else:
+                    prefixes.append(pkg)
+                break
+            elif part in ('admin', 'dashboard', 'api', 'gateway', 'auth', 'database', 'worker', 'devops', 'ui', 'components', 'utils', 'rate', 'limiter', 'social', 'customer', 'storefront'):
+                # Find context
+                ctx = []
+                for j in range(max(0,i-2), min(len(parts), i+3)):
+                    if parts[j] not in ('src', 'components', 'lib', 'app', 'routes', 'hooks', 'utils', 'types'):
+                        ctx.append(parts[j])
+                if ctx:
+                    prefixes.append('_'.join(ctx))
+
+    # Count prefix frequencies
+    from collections import Counter
+    cnt = Counter(prefixes)
+    if cnt:
+        top = cnt.most_common(1)[0][0]
+        # Clean up
+        top = top.replace('_', ' ').title()
+        return top
+
+    # Fallback: use first node
+    first = nodes[0]
+    # Try to extract package name
+    if 'packages_' in first:
+        match = re.search(r'packages_([^_]+)_?([^_]*)', first)
+        if match:
+            pkg = match.group(1)
+            sub = match.group(2) if match.group(2) else ''
+            return f"{pkg} {sub}".strip().title()
+
+    return "Community"
+
+labels = {}
+for cid, nodes in communities.items():
+    labels[cid] = generate_label(nodes)
+
+# Fix specific known communities
+labels[0] = "Admin Dashboard Core"
+labels[1] = "Loki Logging Config"
+labels[2] = "Admin Dashboard Analytics"
+labels[3] = "Social Worker Package"
+labels[4] = "UI Components Library"
+labels[5] = "API Gateway Cache & Health"
+labels[6] = "Root Package Config"
+
+print(f"Generated labels for {len(labels)} communities")
+for cid in sorted(labels.keys())[:10]:
+    print(f"  {cid}: {labels[cid]}")
+
+# Save labels
+Path('graphify-out/.graphify_labels.json').write_text(json.dumps({str(k): v for k, v in labels.items()}, ensure_ascii=False), encoding="utf-8")
+print("Labels saved")

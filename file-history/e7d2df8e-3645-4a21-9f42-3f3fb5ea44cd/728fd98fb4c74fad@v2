@@ -1,0 +1,148 @@
+﻿import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import { registerInstrumentations } from '@opentelemetry/instrumentation';
+import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express';
+import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
+import { PgInstrumentation } from '@opentelemetry/instrumentation-pg';
+import { RedisInstrumentation } from '@opentelemetry/instrumentation-redis';
+import { Resource } from '@opentelemetry/resources';
+import { SemanticResourceAttributes } from '@opentelemetry/semantic-conventions';
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { trace, SpanStatusCode, context, Context, propagation } from '@opentelemetry/api';
+import { JaegerExporter } from '@opentelemetry/exporter-jaeger';
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import pino from 'pino';
+
+const logger = pino({ name: 'tracing' });
+let tracerProvider: NodeTracerProvider | null = null;
+
+export function initializeTracing(): NodeTracerProvider | null {
+  if (tracerProvider) return tracerProvider;
+  const serviceName = process.env.OTEL_SERVICE_NAME || 'kbeauty-api-gateway';
+  const jaegerEndpoint = process.env.JAEGER_ENDPOINT;
+  const otlpEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const resource = new Resource({
+    [SemanticResourceAttributes.SERVICE_NAME]: serviceName,
+    [SemanticResourceAttributes.SERVICE_VERSION]: process.env.npm_package_version || '1.0.0',
+    [SemanticResourceAttributes.DEPLOYMENT_ENVIRONMENT]: process.env.NODE_ENV || 'development',
+    [SemanticResourceAttributes.HOST_NAME]: process.env.HOSTNAME || 'localhost'
+  });
+  tracerProvider = new NodeTracerProvider({ resource });
+  const spanProcessors: BatchSpanProcessor[] = [];
+  if (jaegerEndpoint) {
+    const jaegerExporter = new JaegerExporter({ endpoint: jaegerEndpoint });
+    spanProcessors.push(new BatchSpanProcessor(jaegerExporter));
+    logger.info({ endpoint: jaegerEndpoint }, 'Jaeger exporter configured');
+  }
+  if (otlpEndpoint) {
+    const otlpExporter = new OTLPTraceExporter({ url: `${otlpEndpoint}/v1/traces` });
+    spanProcessors.push(new BatchSpanProcessor(otlpExporter));
+    logger.info({ endpoint: otlpEndpoint }, 'OTLP exporter configured');
+  }
+  if (process.env.NODE_ENV === 'development' && !jaegerEndpoint && !otlpEndpoint) {
+    const { ConsoleSpanExporter } = require('@opentelemetry/sdk-trace-base');
+    spanProcessors.push(new BatchSpanProcessor(new ConsoleSpanExporter()));
+  }
+  spanProcessors.forEach(processor => tracerProvider!.addSpanProcessor(processor));
+  registerInstrumentations({
+    tracerProvider,
+    instrumentations: [
+      new HttpInstrumentation({
+        requestHook: (span, request: any) => {
+          span.setAttribute('http.request.header.user-agent', request.headers?.['user-agent'] || '');
+        },
+        responseHook: (span, response: any) => {
+          span.setAttribute('http.response.header.content-type', response.getHeader?.('content-type') || '');
+        }
+      }),
+      new ExpressInstrumentation({
+        requestHook: (span, req: any) => {
+          if (req.user) {
+            span.setAttribute('user.id', req.user.sub);
+            span.setAttribute('user.role', req.user.role);
+          }
+        }
+      }),
+      new PgInstrumentation({ requireParentSpan: true, enhancedDatabaseReporting: true }),
+      new RedisInstrumentation({ requireParentSpan: true })
+    ]
+  });
+  tracerProvider.register();
+  logger.info({ serviceName }, 'OpenTelemetry tracing initialized');
+  return tracerProvider;
+}
+export function getTracer(name: string) { return trace.getTracer(name); }
+export function createSpan(name: string, attributes?: Record<string, any>) {
+  const tracer = getTracer('kbeauty-api');
+  return tracer.startSpan(name, { attributes: { 'service.name': process.env.OTEL_SERVICE_NAME || 'kbeauty-api-gateway', ...attributes } });
+}
+export function traceContextMiddleware() {
+  return (req: any, res: any, next: any) => {
+    const tracer = getTracer('http');
+    const ctx = propagation.extract(context.active(), req.headers);
+    const span = tracer.startSpan(`${req.method} ${req.route?.path || req.path}`, {
+      attributes: {
+        'http.method': req.method,
+        'http.url': req.originalUrl,
+        'http.route': req.route?.path,
+        'http.scheme': req.protocol,
+        'http.host': req.get('host'),
+        'http.target': req.path,
+        'http.user_agent': req.get('user-agent'),
+        'net.peer.ip': req.ip
+      }
+    }, ctx);
+    req.span = span;
+    req.traceContext = trace.setSpan(ctx, span);
+    res.on('finish', () => {
+      span.setAttribute('http.status_code', res.statusCode);
+      span.setAttribute('http.response_content_length', res.getHeader('content-length') || 0);
+      if (res.statusCode >= 500) span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${res.statusCode}` });
+      else if (res.statusCode >= 400) span.setStatus({ code: SpanStatusCode.ERROR, message: `HTTP ${res.statusCode}` });
+      else span.setStatus({ code: SpanStatusCode.OK });
+      span.end();
+    });
+    next();
+  };
+}
+export function runWithTrace<T>(ctx: Context, fn: () => T): T { return context.with(ctx, fn); }
+export const SpanAttributes = {
+  DB_SYSTEM: 'db.system',
+  DB_OPERATION: 'db.operation',
+  DB_TABLE: 'db.table',
+  DB_QUERY: 'db.query',
+  DB_ROWS_AFFECTED: 'db.rows_affected',
+  HTTP_METHOD: 'http.method',
+  HTTP_URL: 'http.url',
+  HTTP_STATUS_CODE: 'http.status_code',
+  HTTP_ROUTE: 'http.route',
+  MESSAGING_SYSTEM: 'messaging.system',
+  MESSAGING_DESTINATION: 'messaging.destination',
+  MESSAGING_OPERATION: 'messaging.operation',
+  CACHE_OPERATION: 'cache.operation',
+  CACHE_KEY: 'cache.key',
+  CACHE_HIT: 'cache.hit',
+  USER_ID: 'user.id',
+  USER_ROLE: 'user.role',
+  ORDER_ID: 'order.id',
+  PRODUCT_ID: 'product.id',
+  CUSTOMER_ID: 'customer.id'
+} as const;
+export function addSpanAttributes(attributes: Record<string, any>) {
+  const span = trace.getActiveSpan();
+  if (span) Object.entries(attributes).forEach(([key, value]) => { if (value !== undefined && value !== null) span.setAttribute(key, value); });
+}
+export function recordSpanError(error: Error, attributes?: Record<string, any>) {
+  const span = trace.getActiveSpan();
+  if (span) {
+    span.recordException(error);
+    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+    if (attributes) addSpanAttributes(attributes);
+  }
+}
+export async function shutdownTracing(): Promise<void> {
+  if (tracerProvider) {
+    await tracerProvider.shutdown();
+    tracerProvider = null;
+    logger.info('OpenTelemetry tracing shut down');
+  }
+}

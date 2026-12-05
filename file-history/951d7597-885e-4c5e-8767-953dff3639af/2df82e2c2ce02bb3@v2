@@ -1,0 +1,160 @@
+//! WiFi security module: monitor mode, rogue AP detection, PMKID/SAE analysis, client fingerprinting
+
+pub mod monitor;
+pub mod rogue_ap;
+pub mod pmkid_sae;
+pub mod fingerprinting;
+
+use anyhow::Result;
+use std::sync::Arc;
+use tracing::info;
+
+use crate::monitor::{MonitorConfig, MonitorMode, DriverCompatibility, DriverInfo, ChannelInfo, RegulatoryDomain, get_driver_compatibility_matrix};
+use crate::rogue_ap::{RogueApDetector, RogueApAlert, RogueApAlertType, RogueApConfig};
+use crate::pmkid_sae::{PmkidSaeAnalyzer, PmkidSaeAlert, PmkidSaeAlertType, PmkidSaeConfig};
+use crate::fingerprinting::{ClientFingerprinter, FingerprintingAlert, FingerprintingAlertType, FingerprintingConfig};
+
+/// Re-export monitor types
+pub use monitor::{MonitorStatsSnapshot, ChannelStats, InterfaceStats, WifiFrame, RadiotapParsed, ChannelHopEntry};
+/// Re-export rogue AP types
+pub use rogue_ap::{RogueApAlert, RogueApAlertType, RogueApConfig};
+/// Re-export PMKID/SAE types
+pub use pmkid_sae::{PmkidSaeAlert, PmkidSaeAlertType, PmkidSaeConfig};
+/// Re-export fingerprinting types
+pub use fingerprinting::{FingerprintingAlert, FingerprintingAlertType, FingerprintingConfig};
+
+/// Main WiFi module entry point
+pub struct WifiModule {
+    monitor: Arc<MonitorMode>,
+    rogue_ap: Arc<RogueApDetector>,
+    pmkid_sae: Arc<PmkidSaeAnalyzer>,
+    fingerprinter: Arc<ClientFingerprinter>,
+}
+
+impl WifiModule {
+    /// Create a new WiFi module
+    pub async fn new(config: WifiConfig) -> Result<Self> {
+        info!("Initializing WiFi module");
+
+        let monitor = Arc::new(MonitorMode::new(config.monitor).await?);
+        let rogue_ap = Arc::new(RogueApDetector::new(config.rogue_ap));
+        let pmkid_sae = Arc::new(PmkidSaeAnalyzer::new(config.pmkid_sae));
+        let fingerprinter = Arc::new(ClientFingerprinter::new(config.fingerprinting));
+
+        Ok(Self {
+            monitor,
+            rogue_ap,
+            pmkid_sae,
+            fingerprinter,
+        })
+    }
+
+    /// Start monitor mode on interface
+    pub async fn start_monitor(&self, interface: &str) -> Result<()> {
+        self.monitor.start(interface).await
+    }
+
+    /// Stop monitor mode
+    pub async fn stop_monitor(&self) -> Result<()> {
+        self.monitor.stop().await
+    }
+
+    /// Get rogue AP detector
+    pub fn rogue_ap(&self) -> &RogueApDetector {
+        &self.rogue_ap
+    }
+
+    /// Get PMKID/SAE analyzer
+    pub fn pmkid_sae(&self) -> &PmkidSaeAnalyzer {
+        &self.pmkid_sae
+    }
+
+    /// Get client fingerprinter
+    pub fn fingerprinter(&self) -> &ClientFingerprinter {
+        &self.fingerprinter
+    }
+}
+
+/// WiFi module configuration
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WifiConfig {
+    pub monitor: MonitorConfig,
+    pub rogue_ap: RogueApConfig,
+    pub pmkid_sae: PmkidSaeConfig,
+    pub fingerprinting: FingerprintingConfig,
+}
+
+impl Default for WifiConfig {
+    fn default() -> Self {
+        Self {
+            monitor: MonitorConfig::default(),
+            rogue_ap: RogueApConfig::default(),
+            pmkid_sae: PmkidSaeConfig::default(),
+            fingerprinting: FingerprintingConfig::default(),
+        }
+    }
+}
+
+/// Rogue AP detection configuration
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RogueApConfig {
+    pub enabled: bool,
+    pub evil_twin_threshold: f32,
+    pub krack_detection: bool,
+    pub flood_threshold: u32,
+    pub flood_window_secs: u32,
+}
+
+impl Default for RogueApConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            evil_twin_threshold: 0.8,
+            krack_detection: true,
+            flood_threshold: 100,
+            flood_window_secs: 60,
+        }
+    }
+}
+
+/// PMKID/SAE analysis configuration
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PmkidSaeConfig {
+    pub enabled: bool,
+    pub capture_pmkid: bool,
+    pub analyze_sae: bool,
+    pub privacy_mode: bool,
+}
+
+impl Default for PmkidSaeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            capture_pmkid: true,
+            analyze_sae: true,
+            privacy_mode: true,
+        }
+    }
+}
+
+/// Client fingerprinting configuration
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FingerprintingConfig {
+    pub enabled: bool,
+    pub mac_randomization_detection: bool,
+    pub probe_analysis: bool,
+    pub mac_hashing: bool,
+    pub retention_secs: u64,
+}
+
+impl Default for FingerprintingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mac_randomization_detection: true,
+            probe_analysis: true,
+            mac_hashing: false,
+            retention_secs: 3600,
+        }
+    }
+}

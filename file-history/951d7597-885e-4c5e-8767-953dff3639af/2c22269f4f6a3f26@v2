@@ -1,0 +1,908 @@
+import { useState, useMemo } from 'react';
+import {
+  FileText, CheckCircle, XCircle, AlertCircle, Clock, Search,
+  ChevronDown, ChevronRight, Edit2, Trash2, Eye, Plus, Shield,
+  Copy, MoreHorizontal, RotateCcw, Calendar, Archive, RefreshCw,
+  Users, Database, Globe, Lock, AlertTriangle, CheckSquare,
+  ArrowRight, ArrowLeft, Send, Download, Upload, Settings,
+  BarChart2, Layers, Filter, Zap,
+} from 'lucide-react';
+import { useComplianceStore } from '../complianceStore';
+import type { DPIA, DPIATemplate, ComplianceFramework, DataFlow } from '../types';
+
+export function DPIAManager() {
+  const {
+    dpiaAssessments,
+    dpiaTemplates,
+    frameworks,
+    dataFlows,
+    addDPIA,
+    updateDPIA,
+    deleteDPIA,
+    addDPIATemplate,
+    addAuditEntry,
+  } = useComplianceStore();
+
+  const [activeTab, setActiveTab] = useState<'assessments' | 'templates'>('assessments');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | DPIA['status']>('all');
+  const [frameworkFilter, setFrameworkFilter] = useState<string>('all');
+  const [sortField, setSortField] = useState<'createdAt' | 'title' | 'status' | 'riskLevel'>('createdAt');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [selectedDPIA, setSelectedDPIA] = useState<DPIA | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [showEditModal, setShowEditModal] = useState<DPIA | null>(null);
+  const [showTemplateModal, setShowTemplateModal] = useState(false);
+  const [showDetailModal, setShowDetailModal] = useState<DPIA | null>(null);
+
+  const filteredDPIAs = useMemo(() => {
+    return dpiaAssessments
+      .filter(d => {
+        if (searchTerm) {
+          const searchLower = searchTerm.toLowerCase();
+          if (!d.id.toLowerCase().includes(searchLower) &&
+              !d.title.toLowerCase().includes(searchLower) &&
+              !d.description.toLowerCase().includes(searchLower)) {
+            return false;
+          }
+        }
+        if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+        if (frameworkFilter !== 'all' && d.frameworkId !== frameworkFilter) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        let aVal: any = a[sortField];
+        let bVal: any = b[sortField];
+        if (sortField === 'createdAt') {
+          aVal = new Date(aVal).getTime();
+          bVal = new Date(bVal).getTime();
+        }
+        const comparison = aVal < bVal ? -1 : aVal > bVal ? 1 : 0;
+        return sortDirection === 'asc' ? comparison : -comparison;
+      });
+  }, [dpiaAssessments, searchTerm, statusFilter, frameworkFilter, sortField, sortDirection]);
+
+  const totalPages = Math.ceil(filteredDPIAs.length / pageSize);
+  const start = (currentPage - 1) * pageSize;
+  const paginatedDPIAs = filteredDPIAs.slice(start, start + pageSize);
+
+  const handleSort = (field: typeof sortField) => {
+    if (sortField === field) {
+      setSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortField(field);
+      setSortDirection('desc');
+    }
+  };
+
+  const getSortIcon = (field: typeof sortField) => {
+    if (sortField !== field) return <ChevronDown className="w-4 h-4 text-slate-400" />;
+    return sortDirection === 'asc' ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />;
+  };
+
+  const statusColors: Record<DPIA['status'], string> = {
+    draft: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300',
+    in_review: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
+    approved: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+    rejected: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
+    expired: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+  };
+
+  const riskColors: Record<DPIA['riskLevel'], string> = {
+    low: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+    medium: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+    high: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400',
+    critical: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
+  };
+
+  const handleDelete = (dpia: DPIA) => {
+    if (confirm('Are you sure you want to delete this DPIA?')) {
+      deleteDPIA(dpia.id);
+      addAuditEntry({
+        eventType: 'gap_created',
+        actor: 'Current User',
+        actorType: 'user',
+        resourceType: 'dpia',
+        resourceId: dpia.id,
+        action: 'dpia_deleted',
+        details: { title: dpia.title, frameworkId: dpia.frameworkId },
+      });
+    }
+  };
+
+  const handleStatusChange = (dpia: DPIA, newStatus: DPIA['status']) => {
+    updateDPIA(dpia.id, { status: newStatus });
+    addAuditEntry({
+      eventType: 'gap_resolved',
+      actor: 'Current User',
+      actorType: 'user',
+      resourceType: 'dpia',
+      resourceId: dpia.id,
+      action: 'dpia_status_changed',
+      details: { oldStatus: dpia.status, newStatus, title: dpia.title },
+    });
+  };
+
+  if (activeTab === 'templates') {
+    return (
+      <div className="flex flex-col h-full" role="region" aria-label="DPIA Templates">
+        {/* Header */}
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileText className="w-6 h-6 text-primary-600" aria-hidden="true" />
+                DPIA Templates
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Manage reusable DPIA templates for common processing activities
+              </p>
+            </div>
+            <button onClick={() => setShowTemplateModal(true)} className="btn-primary flex items-center gap-2">
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Create Template
+            </button>
+          </div>
+        </div>
+
+        {/* Templates List */}
+        <div className="flex-1 overflow-auto p-4">
+          {dpiaTemplates.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center">
+              <div className="text-center">
+                <FileText className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-4" aria-hidden="true" />
+                <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">No templates yet</h3>
+                <p className="text-slate-500 dark:text-slate-400">Create a template to standardize DPIA assessments</p>
+              </div>
+            </div>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {dpiaTemplates.map(template => (
+                <div key={template.id} className="bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg p-4 hover:shadow-md transition-shadow">
+                  <div className="flex items-start justify-between mb-3">
+                    <h3 className="font-semibold text-slate-900 dark:text-white">{template.name}</h3>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-primary-100 text-primary-800 dark:bg-primary-900/30 dark:text-primary-400">
+                      v{template.version}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mb-3 line-clamp-2">{template.description}</p>
+                  <div className="flex flex-wrap gap-1 mb-3">
+                    {template.categories.map(cat => (
+                      <span key={cat} className="px-2 py-0.5 rounded text-xs bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {cat}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span>{template.sections.length} sections</span>
+                    <span>Updated {new Date(template.updatedAt).toLocaleDateString()}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Template Modal */}
+        {showTemplateModal && (
+          <DPIATemplateModal
+            onClose={() => setShowTemplateModal(false)}
+            onSubmit={(data) => {
+              const newTemplate: DPIATemplate = {
+                id: `dpia-tpl-${Date.now()}`,
+                ...data,
+                version: '1.0',
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              };
+              addDPIATemplate(newTemplate);
+              setShowTemplateModal(false);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full" role="region" aria-label="DPIA Assessments">
+      {/* Header */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
+          <div>
+            <h2 className="text-xl font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <Shield className="w-6 h-6 text-primary-600" aria-hidden="true" />
+              DPIA Assessments
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Data Protection Impact Assessments for GDPR compliance
+            </p>
+          </div>
+          <button onClick={() => setShowAddModal(true)} className="btn-primary flex items-center gap-2">
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            New Assessment
+          </button>
+        </div>
+
+        {/* Summary Stats */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
+          <StatCard
+            title="Total DPIAs"
+            value={dpiaAssessments.length}
+            icon={<FileText className="w-5 h-5" />}
+            color="blue"
+          />
+          <StatCard
+            title="In Review"
+            value={dpiaAssessments.filter(d => d.status === 'in_review').length}
+            icon={<Clock className="w-5 h-5" />}
+            color="blue"
+          />
+          <StatCard
+            title="Approved"
+            value={dpiaAssessments.filter(d => d.status === 'approved').length}
+            icon={<CheckCircle className="w-5 h-5" />}
+            color="green"
+          />
+          <StatCard
+            title="High Risk"
+            value={dpiaAssessments.filter(d => d.riskLevel === 'high' || d.riskLevel === 'critical').length}
+            icon={<AlertTriangle className="w-5 h-5" />}
+            color="orange"
+          />
+          <StatCard
+            title="Expired"
+            value={dpiaAssessments.filter(d => d.status === 'expired').length}
+            icon={<XCircle className="w-5 h-5" />}
+            color="red"
+          />
+        </div>
+
+        {/* Filters */}
+        <div className="flex flex-col sm:flex-row gap-3 mb-4">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search DPIAs..."
+              className="input pl-10 pr-3 py-2"
+              aria-label="Search DPIAs"
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by status"
+          >
+            <option value="all">All Statuses</option>
+            <option value="draft">Draft</option>
+            <option value="in_review">In Review</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+            <option value="expired">Expired</option>
+          </select>
+          <select
+            value={frameworkFilter}
+            onChange={(e) => setFrameworkFilter(e.target.value)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by framework"
+          >
+            <option value="all">All Frameworks</option>
+            {frameworks.map(fw => (
+              <option key={fw.id} value={fw.id}>{fw.name}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* DPIA Table */}
+      <div className="flex-1 overflow-auto">
+        {filteredDPIAs.length === 0 ? (
+          <div className="flex-1 flex items-center justify-center p-8">
+            <div className="text-center">
+              <Shield className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-4" aria-hidden="true" />
+              <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">No DPIAs found</h3>
+              <p className="text-slate-500 dark:text-slate-400">Create a new assessment or adjust your filters</p>
+            </div>
+          </div>
+        ) : (
+          <table className="w-full text-sm" role="grid" aria-label="DPIA assessments">
+            <thead className="sticky top-0 bg-white dark:bg-dark-card border-b border-slate-200 dark:border-dark-border z-10">
+              <tr>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400">
+                  <button onClick={() => handleSort('title')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    Title
+                    {getSortIcon('title')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-28">
+                  <button onClick={() => handleSort('status')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    Status
+                    {getSortIcon('status')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-24">
+                  <button onClick={() => handleSort('riskLevel')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                    Risk
+                    {getSortIcon('riskLevel')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  <button onClick={() => handleSort('createdAt')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    <Calendar className="w-4 h-4" aria-hidden="true" />
+                    Created
+                    {getSortIcon('createdAt')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  Framework
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  Review Date
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-dark-border">
+              {paginatedDPIAs.map(dpia => (
+                <tr key={dpia.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors" role="row">
+                  <td className="px-3 py-2">
+                    <div className="font-medium text-slate-900 dark:text-white truncate max-w-[300px]">{dpia.title}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">{dpia.id}</div>
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${statusColors[dpia.status]}`}>
+                      {dpia.status.replace('_', ' ')}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${riskColors[dpia.riskLevel]}`}>
+                      {dpia.riskLevel}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-400">
+                    {new Date(dpia.createdAt).toLocaleDateString()}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-400 truncate max-w-[150px]">
+                    {frameworks.find(f => f.id === dpia.frameworkId)?.name || dpia.frameworkId}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    {dpia.reviewDate ? (
+                      <span className={new Date(dpia.reviewDate) < new Date() ? 'text-red-600 dark:text-red-400' : 'text-slate-600 dark:text-slate-400'}>
+                        {new Date(dpia.reviewDate).toLocaleDateString()}
+                        {new Date(dpia.reviewDate) < new Date() && ' (Overdue)'}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">Not set</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1">
+                      <button onClick={() => setShowDetailModal(dpia)} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="View details">
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button onClick={() => setShowEditModal(dpia)} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Edit">
+                        <Edit2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      {dpia.status === 'draft' && (
+                        <button onClick={() => handleStatusChange(dpia, 'in_review')} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-blue-600" aria-label="Submit for review">
+                          <Send className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      )}
+                      {dpia.status === 'in_review' && (
+                        <>
+                          <button onClick={() => handleStatusChange(dpia, 'approved')} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-green-600" aria-label="Approve">
+                            <CheckCircle className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                          <button onClick={() => handleStatusChange(dpia, 'rejected')} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-red-600" aria-label="Reject">
+                            <XCircle className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
+                      <button onClick={() => handleDelete(dpia)} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-red-600" aria-label="Delete">
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Pagination */}
+      {totalPages > 1 && (
+        <nav className="p-4 border-t border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between" aria-label="Pagination">
+          <div className="text-sm text-slate-600 dark:text-slate-400">
+            Page {currentPage} of {totalPages} · {filteredDPIAs.length} items
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={pageSize}
+              onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+              className="input py-1 px-2 text-sm w-auto"
+              aria-label="Page size"
+            >
+              {[10, 20, 50, 100].map(size => (
+                <option key={size} value={size}>{size} per page</option>
+              ))}
+            </select>
+            <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage === 1} className="btn-secondary p-2" aria-label="Previous page">
+              <ChevronDown className="w-4 h-4 rotate-90" aria-hidden="true" />
+            </button>
+            <button onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages} className="btn-secondary p-2" aria-label="Next page">
+              <ChevronDown className="w-4 h-4 -rotate-90" aria-hidden="true" />
+            </button>
+          </div>
+        </nav>
+      )}
+
+      {/* Add DPIA Modal */}
+      {showAddModal && (
+        <DPIAFormModal
+          onClose={() => setShowAddModal(false)}
+          onSubmit={(data) => {
+            const newDPIA: DPIA = {
+              id: `dpia-${Date.now()}`,
+              ...data,
+              status: 'draft',
+              riskLevel: 'medium',
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
+            addDPIA(newDPIA);
+            addAuditEntry({
+              eventType: 'gap_created',
+              actor: 'Current User',
+              actorType: 'user',
+              resourceType: 'dpia',
+              resourceId: newDPIA.id,
+              action: 'dpia_created',
+              details: { title: newDPIA.title, frameworkId: newDPIA.frameworkId },
+            });
+            setShowAddModal(false);
+          }}
+          frameworks={frameworks}
+          dataFlows={dataFlows}
+        />
+      )}
+
+      {/* Edit DPIA Modal */}
+      {showEditModal && (
+        <DPIAFormModal
+          initialData={showEditModal}
+          onClose={() => setShowEditModal(null)}
+          onSubmit={(data) => {
+            updateDPIA(showEditModal.id, { ...data, updatedAt: new Date().toISOString() });
+            addAuditEntry({
+              eventType: 'gap_resolved',
+              actor: 'Current User',
+              actorType: 'user',
+              resourceType: 'dpia',
+              resourceId: showEditModal.id,
+              action: 'dpia_updated',
+              details: { title: data.title, frameworkId: data.frameworkId },
+            });
+            setShowEditModal(null);
+          }}
+          frameworks={frameworks}
+          dataFlows={dataFlows}
+        />
+      )}
+
+      {/* DPIA Detail Modal */}
+      {showDetailModal && (
+        <DPIADetailModal
+          dpia={showDetailModal}
+          onClose={() => setShowDetailModal(null)}
+          onStatusChange={handleStatusChange}
+          frameworks={frameworks}
+          dataFlows={dataFlows}
+        />
+      )}
+    </div>
+  );
+}
+
+function StatCard({ title, value, icon, color }: { title: string; value: number; icon: React.ReactNode; color: string }) {
+  const colors = {
+    blue: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
+    green: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
+    amber: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
+    red: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
+    orange: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
+  };
+
+  return (
+    <div className={`p-3 rounded-lg ${colors[color as keyof typeof colors] || colors.blue}`}>
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wider">{title}</p>
+          <p className="text-2xl font-bold mt-1">{value}</p>
+        </div>
+        <div className="p-2 bg-white/50 dark:bg-slate-800/50 rounded-lg">{icon}</div>
+      </div>
+    </div>
+  );
+}
+
+function DPIAFormModal({
+  initialData,
+  onClose,
+  onSubmit,
+  frameworks,
+  dataFlows,
+}: {
+  initialData?: DPIA;
+  onClose: () => void;
+  onSubmit: (data: any) => void;
+  frameworks: ComplianceFramework[];
+  dataFlows: DataFlow[];
+}) {
+  const [formData, setFormData] = useState({
+    title: initialData?.title || '',
+    description: initialData?.description || '',
+    frameworkId: initialData?.frameworkId || '',
+    dataFlowIds: initialData?.dataFlowIds || [],
+    processingPurposes: initialData?.processingPurposes || '',
+    legalBasis: initialData?.legalBasis || '',
+    dataCategories: initialData?.dataCategories || '',
+    recipientCategories: initialData?.recipientCategories || '',
+    internationalTransfers: initialData?.internationalTransfers || '',
+    retentionPeriod: initialData?.retentionPeriod || '',
+    securityMeasures: initialData?.securityMeasures || '',
+    riskLevel: initialData?.riskLevel || 'medium',
+    riskAssessment: initialData?.riskAssessment || '',
+    mitigationMeasures: initialData?.mitigationMeasures || '',
+    residualRisk: initialData?.residualRisk || '',
+    dpoConsulted: initialData?.dpoConsulted || false,
+    dpoAdvice: initialData?.dpoAdvice || '',
+    reviewDate: initialData?.reviewDate || '',
+    approver: initialData?.approver || '',
+  });
+
+  const handleChange = (field: string, value: any) => {
+    setFormData(prev => ({ ...prev, [field]: value }));
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="dpia-form-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-3xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="dpia-form-title" className="text-lg font-semibold text-slate-900 dark:text-white">
+            {initialData ? 'Edit DPIA' : 'New DPIA Assessment'}
+          </h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Framework <span className="text-red-500">*</span></label>
+              <select value={formData.frameworkId} onChange={(e) => handleChange('frameworkId', e.target.value)} className="input" required>
+                <option value="">Select Framework</option>
+                {frameworks.map(fw => <option key={fw.id} value={fw.id}>{fw.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Risk Level</label>
+              <select value={formData.riskLevel} onChange={(e) => handleChange('riskLevel', e.target.value)} className="input">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="critical">Critical</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="dpia-title" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Title <span className="text-red-500">*</span></label>
+            <input id="dpia-title" type="text" value={formData.title} onChange={(e) => handleChange('title', e.target.value)} className="input" required />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
+            <textarea value={formData.description} onChange={(e) => handleChange('description', e.target.value)} className="input min-h-[80px]" />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Data Flows</label>
+            <select multiple value={formData.dataFlowIds} onChange={(e) => handleChange('dataFlowIds', Array.from(e.target.selectedOptions).map(o => o.value))} className="input min-h-[100px]">
+              {dataFlows.map(df => <option key={df.id} value={df.id}>{df.name} ({df.direction})</option>)}
+            </select>
+            <p className="text-xs text-slate-500 mt-1">Hold Ctrl/Cmd to select multiple</p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Processing Purposes</label>
+              <textarea value={formData.processingPurposes} onChange={(e) => handleChange('processingPurposes', e.target.value)} className="input min-h-[80px]" placeholder="Describe the purposes of processing..." />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Legal Basis</label>
+              <textarea value={formData.legalBasis} onChange={(e) => handleChange('legalBasis', e.target.value)} className="input min-h-[80px]" placeholder="GDPR Article 6 legal basis..." />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Data Categories</label>
+              <textarea value={formData.dataCategories} onChange={(e) => handleChange('dataCategories', e.target.value)} className="input min-h-[80px]" placeholder="Types of personal data processed..." />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Recipient Categories</label>
+              <textarea value={formData.recipientCategories} onChange={(e) => handleChange('recipientCategories', e.target.value)} className="input min-h-[80px]" placeholder="Who receives the data..." />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">International Transfers</label>
+              <textarea value={formData.internationalTransfers} onChange={(e) => handleChange('internationalTransfers', e.target.value)} className="input min-h-[80px]" placeholder="Transfers outside EEA..." />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Retention Period</label>
+              <textarea value={formData.retentionPeriod} onChange={(e) => handleChange('retentionPeriod', e.target.value)} className="input min-h-[80px]" placeholder="How long data is retained..." />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Security Measures</label>
+            <textarea value={formData.securityMeasures} onChange={(e) => handleChange('securityMeasures', e.target.value)} className="input min-h-[80px]" placeholder="Technical and organizational measures..." />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Risk Assessment</label>
+              <textarea value={formData.riskAssessment} onChange={(e) => handleChange('riskAssessment', e.target.value)} className="input min-h-[80px]" placeholder="Assessment of risks to rights and freedoms..." />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Mitigation Measures</label>
+              <textarea value={formData.mitigationMeasures} onChange={(e) => handleChange('mitigationMeasures', e.target.value)} className="input min-h-[80px]" placeholder="Measures to mitigate identified risks..." />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Residual Risk</label>
+            <textarea value={formData.residualRisk} onChange={(e) => handleChange('residualRisk', e.target.value)} className="input min-h-[80px]" placeholder="Risk remaining after mitigation..." />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="flex items-center gap-2">
+              <input type="checkbox" id="dpo-consulted" checked={formData.dpoConsulted} onChange={(e) => handleChange('dpoConsulted', e.target.checked)} className="w-4 h-4" />
+              <label htmlFor="dpo-consulted" className="text-sm font-medium text-slate-700 dark:text-slate-300">DPO Consulted</label>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">DPO Advice</label>
+              <textarea value={formData.dpoAdvice} onChange={(e) => handleChange('dpoAdvice', e.target.value)} className="input min-h-[80px]" placeholder="DPO recommendations..." />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Review Date</label>
+              <input type="date" value={formData.reviewDate} onChange={(e) => handleChange('reviewDate', e.target.value)} className="input" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Approver</label>
+              <input type="text" value={formData.approver} onChange={(e) => handleChange('approver', e.target.value)} className="input" placeholder="Name of approver" />
+            </div>
+          </div>
+        </div>
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary">Cancel</button>
+          <button onClick={() => onSubmit(formData)} disabled={!formData.title.trim() || !formData.frameworkId} className="btn-primary">
+            {initialData ? 'Update' : 'Create'} Assessment
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DPIADetailModal({
+  dpia,
+  onClose,
+  onStatusChange,
+  frameworks,
+  dataFlows,
+}: {
+  dpia: DPIA;
+  onClose: () => void;
+  onStatusChange: (dpia: DPIA, status: DPIA['status']) => void;
+  frameworks: ComplianceFramework[];
+  dataFlows: DataFlow[];
+}) {
+  const framework = frameworks.find(f => f.id === dpia.frameworkId);
+  const relatedFlows = dataFlows.filter(df => dpia.dataFlowIds.includes(df.id));
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="dpia-detail-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="dpia-detail-title" className="text-lg font-semibold text-slate-900 dark:text-white">DPIA Details</h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">DPIA ID:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2 truncate block">{dpia.id}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Status:</span>
+              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ml-2 ${{
+                draft: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300',
+                in_review: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
+                approved: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+                rejected: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
+                expired: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+              }[dpia.status]}`}>
+                {dpia.status.replace('_', ' ')}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Risk Level:</span>
+              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ml-2 ${{
+                low: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+                medium: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+                high: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400',
+                critical: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
+              }[dpia.riskLevel]}`}>
+                {dpia.riskLevel}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Framework:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2 truncate block">{framework?.name || dpia.frameworkId}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Created:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2">{new Date(dpia.createdAt).toLocaleDateString()}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Updated:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2">{new Date(dpia.updatedAt).toLocaleDateString()}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Review Date:</span>
+              <span className={`font-mono text-slate-900 dark:text-white ml-2 ${dpia.reviewDate && new Date(dpia.reviewDate) < new Date() ? 'text-red-600' : ''}`}>
+                {dpia.reviewDate ? new Date(dpia.reviewDate).toLocaleDateString() : 'Not set'}
+                {dpia.reviewDate && new Date(dpia.reviewDate) < new Date() && ' (Overdue)'}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">DPO Consulted:</span>
+              <span className="ml-2">{dpia.dpoConsulted ? 'Yes' : 'No'}</span>
+            </div>
+          </div>
+
+          {relatedFlows.length > 0 && (
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+              <h4 className="font-medium text-slate-900 dark:text-white mb-2">Related Data Flows</h4>
+              <div className="flex flex-wrap gap-2">
+                {relatedFlows.map(df => (
+                  <span key={df.id} className="px-2 py-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-dark-border rounded text-sm">
+                    {df.name} ({df.direction})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-4">
+            <DetailSection title="Description" content={dpia.description} />
+            <DetailSection title="Processing Purposes" content={dpia.processingPurposes} />
+            <DetailSection title="Legal Basis" content={dpia.legalBasis} />
+            <DetailSection title="Data Categories" content={dpia.dataCategories} />
+            <DetailSection title="Recipient Categories" content={dpia.recipientCategories} />
+            <DetailSection title="International Transfers" content={dpia.internationalTransfers} />
+            <DetailSection title="Retention Period" content={dpia.retentionPeriod} />
+            <DetailSection title="Security Measures" content={dpia.securityMeasures} />
+            <DetailSection title="Risk Assessment" content={dpia.riskAssessment} />
+            <DetailSection title="Mitigation Measures" content={dpia.mitigationMeasures} />
+            <DetailSection title="Residual Risk" content={dpia.residualRisk} />
+            {dpia.dpoAdvice && <DetailSection title="DPO Advice" content={dpia.dpoAdvice} />}
+            {dpia.approver && <DetailSection title="Approver" content={dpia.approver} />}
+          </div>
+        </div>
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary">Close</button>
+          {dpia.status === 'draft' && (
+            <button onClick={() => onStatusChange(dpia, 'in_review')} className="btn-primary flex items-center gap-2">
+              <Send className="w-4 h-4" aria-hidden="true" />
+              Submit for Review
+            </button>
+          )}
+          {dpia.status === 'in_review' && (
+            <>
+              <button onClick={() => onStatusChange(dpia, 'approved')} className="btn-primary flex items-center gap-2">
+                <CheckCircle className="w-4 h-4" aria-hidden="true" />
+                Approve
+              </button>
+              <button onClick={() => onStatusChange(dpia, 'rejected')} className="btn-secondary flex items-center gap-2 text-red-600">
+                <XCircle className="w-4 h-4" aria-hidden="true" />
+                Reject
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailSection({ title, content }: { title: string; content: string }) {
+  if (!content) return null;
+  return (
+    <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+      <h4 className="font-medium text-slate-900 dark:text-white mb-2">{title}</h4>
+      <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap">{content}</p>
+    </div>
+  );
+}
+
+function DPIATemplateModal({
+  onClose,
+  onSubmit,
+}: {
+  onClose: () => void;
+  onSubmit: (data: any) => void;
+}) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [categories, setCategories] = useState('');
+  const [sections, setSections] = useState('');
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="template-form-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="template-form-title" className="text-lg font-semibold text-slate-900 dark:text-white">Create DPIA Template</h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Template Name <span className="text-red-500">*</span></label>
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} className="input" required />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} className="input min-h-[80px]" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Categories (comma-separated)</label>
+            <input type="text" value={categories} onChange={(e) => setCategories(e.target.value)} className="input" placeholder="marketing, hr, analytics" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Sections (JSON array)</label>
+            <textarea value={sections} onChange={(e) => setSections(e.target.value)} className="input min-h-[120px] font-mono text-sm" placeholder='[{"id": "sec1", "title": "Processing Description", "required": true}, {"id": "sec2", "title": "Risk Assessment", "required": true}]' />
+          </div>
+        </div>
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary">Cancel</button>
+          <button onClick={() => onSubmit({ name, description, categories: categories.split(',').map(c => c.trim()).filter(Boolean), sections: sections ? JSON.parse(sections) : [] })} disabled={!name.trim()} className="btn-primary">
+            Create Template
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

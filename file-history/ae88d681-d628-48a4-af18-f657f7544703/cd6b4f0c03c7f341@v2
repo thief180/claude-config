@@ -1,0 +1,196 @@
+# Arquitectura del Sistema LinkedIn Job Auto-Applier
+
+## Visión General
+Pipeline automatizado ético: CV → Job Discovery → Analysis → Matching → Tailoring → Application → Tracking → Response
+
+## Componentes Principales
+
+### 1. Data Layer
+```
+cv/
+  original/CV_LSthioulNov2026.docx     # Fuente de verdad (inmutable)
+  structured_cv.json                    # CV parseado validado (schema cv.json)
+
+scope/
+  job_criteria.json                     # Criterios de búsqueda (fuente de verdad)
+  daily_limits.json                     # Rate limits configurables
+  matching_thresholds.json              # Thresholds de scoring
+  linkedin_selectors.json               # Selectores DOM para Composio/Playwright
+
+evidence/                               # WORM storage (append-only, SHA-256)
+  raw/                                  # HTML crudo, responses API, screenshots
+  processed/                            # Parseado, enriquecido, correlacionado
+  screenshots/                          # Evidencia visual con EXIF metadata
+  chain_of_custody.log                  # Registro inmutable de todas las acciones
+
+findings/
+  findings.db                           # SQLite para queries rápidas
+  findings.jsonl                        # Export para reporting
+```
+
+### 2. Processing Pipeline (Fases)
+
+```
+┌─────────────┐   ┌─────────────┐   ┌─────────────┐   ┌─────────────┐
+│   Phase 0   │──▶│   Phase 1   │──▶│   Phase 2   │──▶│   Phase 3   │
+│  CV Ingest  │   │ Job Discovery│   │ JD Analysis │   │  Matching   │
+│ cv-parser   │   │ job-scraper │   │job-analyzer │   │matching-eng │
+└─────────────┘   └─────────────┘   └─────────────┘   └─────────────┘
+                                                                    │
+┌─────────────┐   ┌─────────────┐   ┌─────────────┐                │
+│   Phase 7   │◀──│   Phase 6   │◀──│   Phase 5   │◀──┤   Phase 4   │
+│  Reporting  │   │  Tracking   │   │ Application │   │  Tailoring  │
+│  analytics  │   │  & Followup │   │  Submitter  │   │ cv-tailor   │
+└─────────────┘   └─────────────┘   └─────────────┘   │ cover-letter│
+                                                      │ ats-opt     │
+                                                      └─────────────┘
+```
+
+### 3. Agent Architecture (11 Specialized Agents)
+
+| Agent | Phase | Input | Output | Model |
+|-------|-------|-------|--------|-------|
+| cv-parser | 0 | CV docx | structured_cv.json | Sonnet |
+| job-scraper | 1 | job_criteria | jobs_deduped.jsonl | Sonnet |
+| job-analyzer | 2 | jobs_deduped | jobs_analyzed.jsonl | Opus |
+| matching-engine | 3 | CV + analyzed | scored_jobs.jsonl + queues | Opus |
+| cv-tailor | 4 | CV + job + score | tailored CVs (v1-v3) | Opus |
+| cover-letter-writer | 4 | job + CV + score | cover letters | Sonnet |
+| ats-optimizer | 4 | tailored docs | ATS validation reports | Sonnet |
+| application-submitter | 5 | auto_apply_queue | applications_log.jsonl | Sonnet |
+| application-tracker | 6 | applications_log | status updates, analytics | Sonnet |
+| recruiter-responder | 6 | inbound messages | responses, scheduling | Opus |
+| opsec-validator | All | hooks + audits | compliance logs, alerts | Opus |
+
+### 4. Hooks System (Deterministic Guards)
+
+```
+PreToolUse (Bash)     → validate_scope.py     → Rate limits, job scope, TOS
+PreToolUse (Bash)     → validate_destructive.py → Spam, captcha bypass, fake profiles
+PreToolUse (Write)    → validate_opsec_write.py → No invented skills, no false claims
+PostToolUse (Bash)    → log_evidence.py       → Chain of custody, operations log
+PostToolUse (Bash)    → validate_opsec_output.py → PII/secret scanning, defanging
+PostToolUse (Write)   → ruff + mypy           → Code quality gates
+```
+
+### 5. External Integrations (MCP)
+
+| Server | Purpose | Auth |
+|--------|---------|------|
+| Composio | LinkedIn actions (search, apply, messages, upload) | COMPOSIO_API_KEY |
+| SQLite | Findings DB queries | Local file |
+| GitHub | Version control, CI/CD | GITHUB_TOKEN |
+| Glassdoor (opt) | Company reviews, salary data | GLASSDOOR_API_KEY |
+| Crunchbase (opt) | Company funding, news | CRUNCHBASE_API_KEY |
+
+### 6. Data Flow Details
+
+#### Phase 0: CV Ingestion
+```
+CV.docx → cv-parser → structured_cv.json
+                ↓
+         Validate schema (cv.json)
+                ↓
+         Extract skills taxonomy → skills_taxonomy.json
+```
+
+#### Phase 1: Job Discovery (Composio)
+```
+job_criteria.json → Build search queries
+                    ↓
+Composio linkedin.search_jobs (paginated, rate-limited)
+                    ↓
+For each job_id: Composio linkedin.get_job_details
+                    ↓
+Deduplicate (job_id + fuzzy title/company 90%)
+                    ↓
+Validate against job_criteria.json (hard filters)
+                    ↓
+Save: recon/jobs_raw.jsonl, recon/jobs_deduped.jsonl
+```
+
+#### Phase 2: JD Analysis
+```
+jobs_deduped.jsonl → job-analyzer (NLP + taxonomy mapping)
+                    ↓
+Extract: hard_skills_req/pref, soft_skills, education, certs, tech_stack
+                    ↓
+Detect: culture signals, red/green flags, seniority alignment
+                    ↓
+Enrich: Glassdoor/Crunchbase (optional)
+                    ↓
+Save: analysis/jobs_analyzed.jsonl
+```
+
+#### Phase 3: Matching
+```
+structured_cv.json + jobs_analyzed.jsonl → matching-engine
+                    ↓
+Component scores (weights from matching_thresholds.json):
+  - Hard skills (40%): required/preferred overlap, years, importance
+  - Experience (25%): years match, role similarity, industry, scope
+  - Education/Certs (10%): degree match, cert overlap
+  - Soft/Culture (10%): signal overlap, values
+  - Semantic (15%): embedding similarity (MiniLM)
+                    ↓
+Normalize 0-100 → Classify (auto_apply ≥70, pending 50-69, rejected <50)
+                    ↓
+Generate explanation (matched, gaps, recommendation)
+                    ↓
+Save: matching/scored_jobs.jsonl, auto_apply_queue.jsonl, pending_review.jsonl
+```
+
+#### Phase 4: Tailoring
+```
+For each job in auto_apply_queue:
+  cv-tailor → 3 versions (technical, impact, hybrid)
+  cover-letter-writer → 1 personalized CL
+  ats-optimizer → Validate each (score ≥85 required)
+                    ↓
+Save: tailored/cv_<job_id>_v<N>.pdf, tailored/cl_<job_id>.pdf
+```
+
+#### Phase 5: Application (Composio)
+```
+For each job in auto_apply_queue (max 10/day, 60s interval):
+  Select best CV version (highest ATS score)
+  Composio linkedin.easy_apply / linkedin.apply_to_job
+  Upload CV + CL
+  Capture confirmation screenshot + application ID
+                    ↓
+application-tracker registers immediately
+                    ↓
+Save: applications/applications_log.jsonl, evidence/screenshots/
+```
+
+#### Phase 6: Tracking & Response
+```
+Daily: Composio linkedin.get_application_status for active apps
+       Update status in applications_log.jsonl (append-only)
+       
+On inbound message: recruiter-responder
+       Classify → Template → Personalize → Composio send_message
+       Log in communications/recruiter_messages.jsonl
+```
+
+#### Phase 7: Reporting
+```
+Weekly: applications count, response rate, interview rate, top keywords
+Monthly: retrospective, A/B results, threshold tuning
+```
+
+### 7. Security & Privacy
+
+- **Secrets**: 1Password CLI / Bitwarden CLI / OS keyring (never in repo)
+- **Cookies/Tokens**: Encrypted at rest, rotated per session
+- **PII**: Candidate data local only; third-party PII minimal, purged 90 days
+- **Audit**: Every action logged with SHA-256 hash chain
+- **Compliance**: LinkedIn TOS, robots.txt, rate limits enforced by hooks
+
+### 8. Deployment & Operations
+
+- **Local-first**: Runs on developer machine (WSL2/Ubuntu)
+- **Browser**: Playwright persistent context (isolated profile)
+- **Scheduling**: cron/systemd timers for daily phases
+- **Monitoring**: Logs in `logs/`, alerts via `opsec.log`
+- **Backup**: `evidence/` + `findings/` + `cv/structured_cv.json` → encrypted archive

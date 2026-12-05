@@ -1,0 +1,154 @@
+import { Bell, Search, Moon, Sun, User, LogOut, Menu, Shield, Wifi, Cpu, Database } from 'lucide-react';
+import { useState } from 'react';
+import { useAuthStore } from '../../stores/authStore';
+
+export function Header() {
+  const { user, logout } = useAuthStore();
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
+  const [darkMode, setDarkMode] = useState(false);
+
+  const notifications = [
+    { id: 1, title: 'New critical alert', message: 'ARP spoofing detected on eth0', severity: 'critical', time: '2m ago', read: false },
+    { id: 2, title: 'DHCP rogue server', message: 'Unauthorized DHCP server at 192.168.1.100', severity: 'high', time: '15m ago', read: false },
+    { id: 3, title: 'WiFi evil twin', message: 'Evil twin AP detected: CorpWiFi (BSSID mismatch)', severity: 'high', time: '1h ago', read: true },
+    { id: 4, title: 'Certificate rotation', message: 'Agent certificates rotated successfully', severity: 'info', time: '3h ago', read: true },
+  ];
+
+  return (
+    <header className="h-16 bg-white dark:bg-dark-card border-b border-slate-200 dark:border-dark-border flex items-center justify-between px-4 md:px-6 lg:pl-8 sticky top-0 z-40">
+      <div className="flex items-center gap-4">
+        <button
+          className="lg:hidden p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+          aria-label="Toggle sidebar"
+        >
+          <Menu className="w-6 h-6" />
+        </button>
+
+        <div className="hidden sm:flex items-center gap-2 bg-slate-100 dark:bg-slate-800 rounded-lg px-4 py-2">
+          <Search className="w-5 h-5 text-slate-400" />
+          <input
+            type="search"
+            placeholder="Search assets, alerts, threats..."
+            className="bg-transparent border-none outline-none text-sm w-64 text-slate-900 dark:text-white placeholder-slate-400"
+            aria-label="Global search"
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        {/* Quick stats */}
+        <div className="hidden md:flex items-center gap-4">
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <Shield className="w-4 h-4 text-green-500" />
+            <span>12/12 Agents Online</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <Wifi className="w-4 h-4 text-blue-500" />
+            <span>3 WiFi Sensors</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <Cpu className="w-4 h-4 text-purple-500" />
+            <span>47 Active Alerts</span>
+          </div>
+        </div>
+
+        {/* Theme toggle */}
+        <button
+          onClick={() => setDarkMode(!darkMode)}
+          className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+          aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+        >
+          {darkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+        </button>
+
+        {/* Notifications */}
+        <div className="relative">
+          <button
+            onClick={() => setShowNotifications(!showNotifications)}
+            className="relative p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Notifications"
+            aria-expanded={showNotifications}
+          >
+            <Bell className="w-5 h-5" />
+            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[10px] flex items-center justify-center">
+              2
+            </span>
+          </button>
+
+          {showNotifications && (
+            <div className="absolute right-0 mt-2 w-80 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-xl shadow-lg py-2 animate-in z-50">
+              <div className="px-4 py-2 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+                <h3 className="font-semibold text-slate-900 dark:text-white">Notifications</h3>
+                <button className="text-sm text-primary-600 hover:text-primary-700">Mark all read</button>
+              </div>
+              <div className="max-h-96 overflow-y-auto">
+                {notifications.map((n) => (
+                  <button
+                    key={n.id}
+                    className={`w-full px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors ${!n.read ? 'bg-slate-50 dark:bg-slate-800/50' : ''}`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className={`w-2 h-2 mt-2 rounded-full flex-shrink-0 ${n.severity === 'critical' ? 'bg-red-500' : n.severity === 'high' ? 'bg-orange-500' : 'bg-blue-500'}`} />
+                      <div className="flex-1 min-w-0">
+                        <p className={`font-medium text-sm ${!n.read ? 'text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-400'}`}>
+                          {n.title}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">{n.message}</p>
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">{n.time}</p>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <div className="px-4 py-2 border-t border-slate-200 dark:border-dark-border">
+                <button className="w-full text-center text-sm text-primary-600 hover:text-primary-700">View all notifications</button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* User menu */}
+        <div className="relative">
+          <button
+            onClick={() => setShowUserMenu(!showUserMenu)}
+            className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="User menu"
+            aria-expanded={showUserMenu}
+          >
+            <div className="w-8 h-8 rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center">
+              <User className="w-5 h-5 text-primary-600 dark:text-primary-400" />
+            </div>
+            <span className="hidden md:block text-sm font-medium text-slate-700 dark:text-slate-300">{user?.name}</span>
+          </button>
+
+          {showUserMenu && (
+            <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-xl shadow-lg py-2 animate-in z-50">
+              <div className="px-4 py-2 border-b border-slate-200 dark:border-dark-border">
+                <p className="font-medium text-slate-900 dark:text-white">{user?.name}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{user?.email}</p>
+                <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">{user?.role}</p>
+              </div>
+              <button className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2">
+                <Shield className="w-4 h-4" />
+                Security Settings
+              </button>
+              <button className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2">
+                <Database className="w-4 h-4" />
+                API Keys
+              </button>
+              <div className="border-t border-slate-200 dark:border-dark-border my-2" />
+              <button
+                onClick={logout}
+                className="w-full px-4 py-2 text-left text-sm text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign Out
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}

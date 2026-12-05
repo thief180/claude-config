@@ -1,0 +1,178 @@
+//! Telemetry integration for parser engine
+
+use anyhow::Result;
+use netsword_telemetry::{TelemetryModule, types::TelemetryConfig};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Parser telemetry wrapper
+pub struct ParserTelemetry {
+    module: Option<Arc<TelemetryModule>>,
+    last_export: Instant,
+    export_interval: Duration,
+}
+
+impl ParserTelemetry {
+    /// Create new parser telemetry (returns None if telemetry not configured)
+    pub async fn new(config: &TelemetryConfig) -> Result<Option<Self>> {
+        if !config.metrics.enabled {
+            return Ok(None);
+        }
+
+        let module = Arc::new(TelemetryModule::new(config.clone()).await?);
+        Ok(Some(Self {
+            module: Some(module),
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(config.metrics.interval_seconds),
+        }))
+    }
+
+    /// Create disabled telemetry (no-op)
+    pub fn disabled() -> Self {
+        Self {
+            module: None,
+            last_export: Instant::now(),
+            export_interval: Duration::from_secs(60),
+        }
+    }
+
+    /// Record parsed packet
+    pub fn record_parsed(&self, protocol: &str, success: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.packets.parsed",
+                1.0,
+                vec![
+                    ("protocol".into(), protocol.to_string()),
+                    ("success".into(), success.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record parsing latency
+    pub fn record_latency(&self, protocol: &str, latency_ns: u64) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.latency.ns",
+                latency_ns as f64,
+                vec![
+                    ("protocol".into(), protocol.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record protocol detection
+    pub fn record_protocol(&self, protocol: &str, layer: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.protocols.detected",
+                1.0,
+                vec![
+                    ("protocol".into(), protocol.to_string()),
+                    ("layer".into(), layer.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record DNS query
+    pub fn record_dns_query(&self, query_type: &str, rcode: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.dns.queries",
+                1.0,
+                vec![
+                    ("query_type".into(), query_type.to_string()),
+                    ("rcode".into(), rcode.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record HTTP transaction
+    pub fn record_http(&self, method: &str, status: u16, is_request: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.http.transactions",
+                1.0,
+                vec![
+                    ("method".into(), method.to_string()),
+                    ("status".into(), status.to_string()),
+                    ("type".into(), if is_request { "request" } else { "response" }.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record TLS handshake
+    pub fn record_tls(&self, version: &str, cipher: &str, resumed: bool) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.tls.handshakes",
+                1.0,
+                vec![
+                    ("version".into(), version.to_string()),
+                    ("cipher".into(), cipher.to_string()),
+                    ("resumed".into(), resumed.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record reassembly
+    pub fn record_reassembly(&self, success: bool, fragments: usize) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.reassembly.total",
+                1.0,
+                vec![
+                    ("success".into(), success.to_string()),
+                ],
+            );
+            module.record_metric(
+                "parser.reassembly.fragments",
+                fragments as f64,
+                vec![],
+            );
+        }
+    }
+
+    /// Record flow creation
+    pub fn record_flow(&self, protocol: u8) {
+        if let Some(module) = &self.module {
+            let proto_name = match protocol {
+                6 => "tcp",
+                17 => "udp",
+                _ => "other",
+            };
+            module.record_metric(
+                "parser.flows.created",
+                1.0,
+                vec![
+                    ("protocol".into(), proto_name.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Record error
+    pub fn record_error(&self, parser: &str, error_type: &str) {
+        if let Some(module) = &self.module {
+            module.record_metric(
+                "parser.errors",
+                1.0,
+                vec![
+                    ("parser".into(), parser.to_string()),
+                    ("error_type".into(), error_type.to_string()),
+                ],
+            );
+        }
+    }
+
+    /// Check if telemetry is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.module.is_some()
+    }
+}

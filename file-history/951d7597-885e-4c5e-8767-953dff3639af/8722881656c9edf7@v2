@@ -1,0 +1,53 @@
+export type TopologyLayer = 'internet' | 'wifi' | 'lan' | 'management';
+
+export interface NodeData {
+  id: string;
+  label: string;
+  type: 'internet' | 'wifi' | 'lan' | 'router' | 'server' | 'endpoint';
+  layer: TopologyLayer;
+  ip?: string;
+  mac?: string;
+  vendor?: string;
+  os?: string;
+  hostname?: string;
+  location?: string;
+  criticality: 'critical' | 'high' | 'medium' | 'low';
+  vulnerabilities: number;
+  lastSeen: string;
+  status: 'online' | 'offline' | 'suspicious' | 'compromised';
+  alerts: number;
+  metadata?: Record<string, any>;
+  size: number;
+  color: string;
+  x?: number;
+  y?: number;
+}
+
+export interface EdgeData {
+  id: string;
+  source: string;
+  target: string;
+  type: 'wan' | 'wifi' | 'lan' | 'vpn' | 'management';
+  protocol?: string;
+  bytesIn?: number;
+  bytesOut?: number;
+  packetsIn?: number;
+  packetsOut?: number;
+  latency?: number;
+  status: 'active' | 'idle' | 'suspicious' | 'blocked';
+  width: number;
+  color: string;
+  label?: string;
+}
+
+export interface TopologyData {
+  nodes: NodeData[];
+  edges: EdgeData[];
+  layers: TopologyLayer[];
+  timestamp: string;
+}
+
+export interface LayoutOptions {
+  name: string;
+  [key: string]: any;
+}

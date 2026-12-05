@@ -1,0 +1,67 @@
+﻿import { createClient, RedisClientType } from '\''redis'\'';
+import pino from '\''pino'\'';
+
+const logger = pino({ level: process.env.LOG_LEVEL || '\''info'\'' });
+let redisClient: RedisClientType | null = null;
+
+export async function getRedisClient(): Promise<RedisClientType> {
+  if (redisClient?.isOpen) return redisClient;
+  redisClient = createClient({ url: process.env.REDIS_URL || '\''redis://localhost:6379'\'', socket: { reconnectStrategy: (retries) => { if (retries > 10) { logger.error('\''Redis max retries reached'\''); return new Error('\''Max retries reached'\''); } return Math.min(retries * 200, 2000); } } });
+  redisClient.on('\''error'\'', (err) => { logger.error({ err }, '\''Redis client error'\''); });
+  redisClient.on('\''connect'\'', () => { logger.info('\''Redis client connected'\''); });
+  redisClient.on('\''reconnecting'\'', () => { logger.info('\''Redis client reconnecting'\''); });
+  await redisClient.connect();
+  return redisClient;
+}
+export async function closeRedisClient(): Promise<void> { if (redisClient?.isOpen) { await redisClient.quit(); redisClient = null; } }
+
+export const cache = {
+  async get<T>(key: string): Promise<T | null> { try { const client = await getRedisClient(); const value = await client.get(key); return value ? JSON.parse(value) : null; } catch (error) { logger.error({ err: error, key }, '\''Cache get failed'\''); return null; } },
+  async set(key: string, value: any, ttlSeconds: number = 3600): Promise<void> { try { const client = await getRedisClient(); await client.setEx(key, ttlSeconds, JSON.stringify(value)); } catch (error) { logger.error({ err: error, key }, '\''Cache set failed'\''); } },
+  async del(key: string): Promise<void> { try { const client = await getRedisClient(); await client.del(key); } catch (error) { logger.error({ err: error, key }, '\''Cache del failed'\''); } },
+  async delPattern(pattern: string): Promise<void> { try { const client = await getRedisClient(); const keys = await client.keys(pattern); if (keys.length > 0) await client.del(keys); } catch (error) { logger.error({ err: error, pattern }, '\''Cache delPattern failed'\''); } },
+  async incr(key: string, ttlSeconds: number = 3600): Promise<number> { try { const client = await getRedisClient(); const count = await client.incr(key); if (count === 1) await client.expire(key, ttlSeconds); return count; } catch (error) { logger.error({ err: error, key }, '\''Cache incr failed'\''); return 0; } },
+  async mget<T>(keys: string[]): Promise<(T | null)[]> { try { const client = await getRedisClient(); const values = await client.mGet(keys); return values.map(v => v ? JSON.parse(v) : null); } catch (error) { logger.error({ err: error, keys }, '\''Cache mget failed'\''); return keys.map(() => null); } },
+  async mset(keyValuePairs: Record<string, any>, ttlSeconds: number = 3600): Promise<void> { try { const client = await getRedisClient(); const pipeline = client.multi(); for (const [key, value] of Object.entries(keyValuePairs)) pipeline.setEx(key, ttlSeconds, JSON.stringify(value)); await pipeline.exec(); } catch (error) { logger.error({ err: error }, '\''Cache mset failed'\''); } },
+};
+
+export const CACHE_KEYS = {
+  product: (id: string) => `product:${id}`,
+  productList: (params: string) => `products:list:${params}`,
+  productSearch: (query: string) => `products:search:${query}`,
+  category: (id: string) => `category:${id}`,
+  categoryTree: () => `categories:tree`,
+  brand: (id: string) => `brand:${id}`,
+  brandList: () => `brands:list`,
+  inventory: (productId: string, variantId?: string) => `inventory:${productId}${variantId ? `:${variantId}` : '\'''\''}`,
+  lowStock: () => `inventory:low-stock`,
+  order: (id: string) => `order:${id}`,
+  orderList: (params: string) => `orders:list:${params}`,
+  orderStats: (params: string) => `orders:stats:${params}`,
+  customer: (id: string) => `customer:${id}`,
+  customerList: (params: string) => `customers:list:${params}`,
+  customerSegments: () => `customers:segments`,
+  supplier: (id: string) => `supplier:${id}`,
+  supplierList: (params: string) => `suppliers:list:${params}`,
+  supplierPerformance: (id: string) => `supplier:${id}:performance`,
+  salesData: (params: string) => `analytics:sales:${params}`,
+  topProducts: (params: string) => `analytics:top-products:${params}`,
+  cohorts: (params: string) => `analytics:cohorts:${params}`,
+  kpis: (params: string) => `analytics:kpis:${params}`,
+  rateLimit: (identifier: string) => `ratelimit:${identifier}`,
+  session: (id: string) => `session:${id}`,
+} as const;
+
+export const cacheInvalidation = {
+  async productUpdated(productId: string): Promise<void> { await Promise.all([cache.del(CACHE_KEYS.product(productId)), cache.delPattern('\''products:list:*'\''), cache.delPattern('\''products:search:*'\''), cache.del(CACHE_KEYS.inventory(productId))]); },
+  async orderUpdated(orderId: string, customerId: string): Promise<void> { await Promise.all([cache.del(CACHE_KEYS.order(orderId)), cache.delPattern('\''orders:list:*'\''), cache.delPattern('\''orders:stats:*'\''), cache.del(CACHE_KEYS.customer(customerId)), cache.delPattern('\''customers:list:*'\''), cache.del(CACHE_KEYS.inventory('\''*'\''))]); },
+  async inventoryUpdated(productId: string, variantId?: string): Promise<void> { await Promise.all([cache.del(CACHE_KEYS.inventory(productId, variantId)), cache.del(CACHE_KEYS.lowStock()), cache.del(CACHE_KEYS.product(productId))]); },
+  async analyticsUpdated(): Promise<void> { await Promise.all([cache.delPattern('\''analytics:sales:*'\''), cache.delPattern('\''analytics:top-products:*'\''), cache.delPattern('\''analytics:cohorts:*'\''), cache.delPattern('\''analytics:kpis:*'\'')]); },
+  async customerUpdated(customerId: string): Promise<void> { await Promise.all([cache.del(CACHE_KEYS.customer(customerId)), cache.delPattern('\''customers:list:*'\''), cache.del(CACHE_KEYS.customerSegments())]); },
+};
+
+export async function getOrSet<T>(key: string, fetcher: () => Promise<T>, ttlSeconds: number = 3600): Promise<T> { const cached = await cache.get<T>(key); if (cached !== null) return cached; const fresh = await fetcher(); await cache.set(key, fresh, ttlSeconds); return fresh; }
+
+export function withCache<T>(keyGenerator: (...args: any[]) => string, ttlSeconds: number = 3600) { return async function (target: any, propertyKey: string, descriptor: TypedPropertyDescriptor<(...args: any[]) => Promise<T>>) { const originalMethod = descriptor.value; descriptor.value = async function (...args: any[]): Promise<T> { const key = keyGenerator(...args); return getOrSet(key, () => originalMethod.apply(this, args), ttlSeconds); }; return descriptor; }; }
+
+export async function checkCacheHealth(): Promise<{ status: string; latency: number }> { const start = Date.now(); try { const client = await getRedisClient(); await client.ping(); return { status: '\''healthy'\'', latency: Date.now() - start }; } catch (error) { return { status: '\''unhealthy'\'', latency: Date.now() - start }; } }

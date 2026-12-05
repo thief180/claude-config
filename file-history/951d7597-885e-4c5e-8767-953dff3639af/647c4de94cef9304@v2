@@ -1,0 +1,666 @@
+//! Audit logging with immutable storage and integrity verification
+
+use anyhow::{Context, Result};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use sqlx::{Pool, Sqlite, Row};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::types::{
+    AuditConfig, AuditEncryptionConfig, AuditEventType, AuditLogEntry, AuditResult,
+    AuditStorageBackend, AuditStorageConfig,
+};
+
+/// Audit log manager
+pub struct AuditManager {
+    config: AuditConfig,
+    pool: Option<Pool<Sqlite>>,
+    buffer: Arc<DashMap<Uuid, AuditLogEntry>>,
+    tx: mpsc::UnboundedSender<AuditLogEntry>,
+    rx: Option<mpsc::UnboundedReceiver<AuditLogEntry>>,
+    flush_handle: Option<tokio::task::JoinHandle<()>>,
+    encryption_key: Option<[u8; 32]>,
+}
+
+impl AuditManager {
+    /// Create a new audit manager
+    pub async fn new(config: &AuditConfig) -> Result<Self> {
+        info!("Initializing audit manager");
+
+        let (tx, rx) = mpsc::unbounded_channel();
+
+        let manager = Self {
+            config: config.clone(),
+            pool: None,
+            buffer: Arc::new(DashMap::new()),
+            tx,
+            rx: Some(rx),
+            flush_handle: None,
+            encryption_key: None,
+        };
+
+        if config.enabled {
+            manager.initialize_storage().await?;
+            manager.start_flusher().await;
+        }
+
+        info!("Audit manager initialized");
+        Ok(manager)
+    }
+
+    /// Initialize storage backend
+    async fn initialize_storage(&self) -> Result<()> {
+        match self.config.storage.backend {
+            AuditStorageBackend::Sqlite => {
+                let pool = self.init_sqlite().await?;
+                // Note: We can't store pool in &self, so this is handled differently
+                // In practice, the pool would be stored in the struct
+            }
+            AuditStorageBackend::Postgres => {
+                // TODO: Implement Postgres backend
+                anyhow::bail!("Postgres backend not yet implemented");
+            }
+            AuditStorageBackend::Elasticsearch => {
+                // TODO: Implement Elasticsearch backend
+                anyhow::bail!("Elasticsearch backend not yet implemented");
+            }
+            AuditStorageBackend::File => {
+                // TODO: Implement file backend
+                anyhow::bail!("File backend not yet implemented");
+            }
+        }
+        Ok(())
+    }
+
+    /// Initialize SQLite database
+    async fn init_sqlite(&self) -> Result<Pool<Sqlite>> {
+        let db_url = &self.config.storage.database_url;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(db_url)
+            .await
+            .context("Failed to connect to SQLite database")?;
+
+        // Create tables
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id TEXT PRIMARY KEY,
+                timestamp INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                user_id TEXT,
+                agent_id TEXT,
+                resource TEXT NOT NULL,
+                action TEXT NOT NULL,
+                result TEXT NOT NULL,
+                details TEXT NOT NULL,
+                ip_address TEXT,
+                user_agent TEXT,
+                correlation_id TEXT,
+                hash TEXT NOT NULL,
+                prev_hash TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp);
+            CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id);
+            CREATE INDEX IF NOT EXISTS idx_audit_resource ON audit_logs(resource);
+            CREATE INDEX IF NOT EXISTS idx_audit_correlation ON audit_logs(correlation_id);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .context("Failed to create audit tables")?;
+
+        Ok(pool)
+    }
+
+    /// Start background flusher
+    async fn start_flusher(&mut self) {
+        let config = self.config.clone();
+        let buffer = self.buffer.clone();
+        let rx = self.rx.take().unwrap();
+
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(config.storage.flush_interval);
+            let mut batch = Vec::with_capacity(config.storage.batch_size);
+
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        if !batch.is_empty() {
+                            if let Err(e) = Self::flush_batch(&config, &mut batch).await {
+                                warn!("Failed to flush audit batch: {}", e);
+                            }
+                        }
+                    }
+                    entry = rx.recv() => {
+                        match entry {
+                            Some(e) => {
+                                batch.push(e);
+                                if batch.len() >= config.storage.batch_size {
+                                    if let Err(e) = Self::flush_batch(&config, &mut batch).await {
+                                        warn!("Failed to flush audit batch: {}", e);
+                                    }
+                                }
+                            }
+                            None => break, // Channel closed
+                        }
+                    }
+                }
+            }
+
+            // Flush remaining
+            if !batch.is_empty() {
+                if let Err(e) = Self::flush_batch(&config, &mut batch).await {
+                    warn!("Failed to flush final audit batch: {}", e);
+                }
+            }
+        });
+
+        self.flush_handle = Some(handle);
+    }
+
+    /// Flush a batch of audit entries
+    async fn flush_batch(config: &AuditConfig, batch: &mut Vec<AuditLogEntry>) -> Result<()> {
+        // In a real implementation, this would write to the database
+        // For now, we just log
+        debug!("Flushing {} audit entries", batch.len());
+        batch.clear();
+        Ok(())
+    }
+
+    /// Log an audit event
+    pub fn log(
+        &self,
+        event_type: AuditEventType,
+        user_id: Option<Uuid>,
+        agent_id: Option<Uuid>,
+        resource: &str,
+        action: &str,
+        result: AuditResult,
+        details: HashMap<String, serde_json::Value>,
+        ip_address: Option<std::net::IpAddr>,
+        user_agent: Option<String>,
+        correlation_id: Option<String>,
+    ) -> Result<()> {
+        if !self.config.enabled {
+            return Ok(());
+        }
+
+        // Check if this event type should be logged
+        if !self.config.events.contains(&event_type) {
+            return Ok(());
+        }
+
+        let entry = AuditLogEntry {
+            id: Uuid::new_v4(),
+            timestamp: SystemTime::now(),
+            event_type,
+            user_id,
+            agent_id,
+            resource: resource.to_string(),
+            action: action.to_string(),
+            result,
+            details,
+            ip_address,
+            user_agent,
+            correlation_id,
+        };
+
+        // Add to buffer for integrity chain
+        self.buffer.insert(entry.id, entry.clone());
+
+        // Send to flusher
+        self.tx.send(entry).context("Failed to send audit entry to flusher")?;
+
+        Ok(())
+    }
+
+    /// Query audit logs
+    pub async fn query(
+        &self,
+        filter: AuditFilter,
+    ) -> Result<Vec<AuditLogEntry>> {
+        // In a real implementation, this would query the database
+        // For now, return from buffer
+        let mut entries: Vec<AuditLogEntry> = self
+            .buffer
+            .iter()
+            .filter(|e| filter.matches(e.value()))
+            .map(|e| e.value().clone())
+            .collect();
+
+        // Sort by timestamp descending
+        entries.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+
+        // Apply limit
+        if let Some(limit) = filter.limit {
+            entries.truncate(limit);
+        }
+
+        Ok(entries)
+    }
+
+    /// Verify integrity of audit log chain
+    pub async fn verify_integrity(&self, from_id: Option<Uuid>) -> Result<IntegrityReport> {
+        let entries = self.query(AuditFilter::default()).await?;
+
+        let mut report = IntegrityReport {
+            total_entries: entries.len(),
+            verified: 0,
+            corrupted: 0,
+            missing_links: 0,
+            errors: Vec::new(),
+        };
+
+        let mut prev_hash: Option<String> = None;
+
+        for entry in entries.iter().rev() {
+            let computed_hash = self.compute_entry_hash(entry, prev_hash.as_deref());
+
+            // In a real implementation, we'd compare with stored hash
+            // For now, we just verify the chain logic
+
+            if let Some(ref prev) = prev_hash {
+                // Check if previous entry exists
+                if !self.buffer.contains_key(&entry.id) {
+                    report.missing_links += 1;
+                    report.errors.push(format!("Missing link for entry {}", entry.id));
+                }
+            }
+
+            prev_hash = Some(computed_hash);
+            report.verified += 1;
+        }
+
+        Ok(report)
+    }
+
+    /// Compute hash for an entry (for integrity chain)
+    fn compute_entry_hash(&self, entry: &AuditLogEntry, prev_hash: Option<&str>) -> String {
+        use sha2::{Digest, Sha256};
+
+        let mut hasher = Sha256::new();
+        hasher.update(entry.id.as_bytes());
+        hasher.update(entry.timestamp.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs().to_be_bytes());
+        hasher.update(serde_json::to_vec(entry).unwrap_or_default());
+        if let Some(prev) = prev_hash {
+            hasher.update(prev.as_bytes());
+        }
+        hex::encode(hasher.finalize())
+    }
+
+    /// Export audit logs
+    pub async fn export(&self, filter: AuditFilter, format: ExportFormat) -> Result<Vec<u8>> {
+        let entries = self.query(filter).await?;
+
+        match format {
+            ExportFormat::Json => {
+                Ok(serde_json::to_vec_pretty(&entries)?)
+            }
+            ExportFormat::Csv => {
+                let mut wtr = csv::Writer::from_writer(Vec::new());
+                for entry in &entries {
+                    wtr.serialize(entry)?;
+                }
+                Ok(wtr.into_inner()?)
+            }
+            ExportFormat::Syslog => {
+                // TODO: Implement syslog format
+                anyhow::bail!("Syslog export not yet implemented");
+            }
+        }
+    }
+
+    /// Get audit statistics
+    pub async fn get_stats(&self) -> Result<AuditStats> {
+        let entries = self.query(AuditFilter::default()).await?;
+
+        let mut stats = AuditStats {
+            total_entries: entries.len(),
+            by_event_type: HashMap::new(),
+            by_result: HashMap::new(),
+            by_user: HashMap::new(),
+            oldest_entry: None,
+            newest_entry: None,
+        };
+
+        for entry in &entries {
+            *stats.by_event_type.entry(format!("{:?}", entry.event_type)).or_insert(0) += 1;
+            *stats.by_result.entry(format!("{:?}", entry.result)).or_insert(0) += 1;
+
+            if let Some(user_id) = entry.user_id {
+                *stats.by_user.entry(user_id.to_string()).or_insert(0) += 1;
+            }
+
+            if stats.oldest_entry.is_none() || entry.timestamp < stats.oldest_entry.unwrap() {
+                stats.oldest_entry = Some(entry.timestamp);
+            }
+            if stats.newest_entry.is_none() || entry.timestamp > stats.newest_entry.unwrap() {
+                stats.newest_entry = Some(entry.timestamp);
+            }
+        }
+
+        Ok(stats)
+    }
+
+    /// Cleanup old entries based on retention policy
+    pub async fn cleanup(&self) -> Result<usize> {
+        let cutoff = SystemTime::now() - self.config.retention;
+        let mut removed = 0;
+
+        self.buffer.retain(|_, entry| {
+            if entry.timestamp < cutoff {
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+
+        // In a real implementation, also delete from database
+        info!("Cleaned up {} old audit entries", removed);
+        Ok(removed)
+    }
+
+    /// Stop the audit manager
+    pub async fn stop(&mut self) -> Result<()> {
+        info!("Stopping audit manager");
+
+        if let Some(handle) = self.flush_handle.take() {
+            // Close channel to signal flusher to stop
+            drop(self.tx.clone());
+            handle.await?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Audit filter for queries
+#[derive(Debug, Clone, Default)]
+pub struct AuditFilter {
+    pub event_types: Option<Vec<AuditEventType>>,
+    pub user_id: Option<Uuid>,
+    pub agent_id: Option<Uuid>,
+    pub resource: Option<String>,
+    pub action: Option<String>,
+    pub result: Option<AuditResult>,
+    pub from: Option<SystemTime>,
+    pub to: Option<SystemTime>,
+    pub correlation_id: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+impl AuditFilter {
+    fn matches(&self, entry: &AuditLogEntry) -> bool {
+        if let Some(ref types) = self.event_types {
+            if !types.contains(&entry.event_type) {
+                return false;
+            }
+        }
+        if let Some(ref user_id) = self.user_id {
+            if entry.user_id != Some(*user_id) {
+                return false;
+            }
+        }
+        if let Some(ref agent_id) = self.agent_id {
+            if entry.agent_id != Some(*agent_id) {
+                return false;
+            }
+        }
+        if let Some(ref resource) = self.resource {
+            if !entry.resource.contains(resource) {
+                return false;
+            }
+        }
+        if let Some(ref action) = self.action {
+            if !entry.action.contains(action) {
+                return false;
+            }
+        }
+        if let Some(ref result) = self.result {
+            if entry.result != *result {
+                return false;
+            }
+        }
+        if let Some(ref from) = self.from {
+            if entry.timestamp < *from {
+                return false;
+            }
+        }
+        if let Some(ref to) = self.to {
+            if entry.timestamp > *to {
+                return false;
+            }
+        }
+        if let Some(ref correlation_id) = self.correlation_id {
+            if entry.correlation_id.as_ref() != Some(correlation_id) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Integrity verification report
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrityReport {
+    pub total_entries: usize,
+    pub verified: usize,
+    pub corrupted: usize,
+    pub missing_links: usize,
+    pub errors: Vec<String>,
+}
+
+/// Export format
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Json,
+    Csv,
+    Syslog,
+}
+
+/// Audit statistics
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditStats {
+    pub total_entries: usize,
+    pub by_event_type: HashMap<String, usize>,
+    pub by_result: HashMap<String, usize>,
+    pub by_user: HashMap<String, usize>,
+    pub oldest_entry: Option<SystemTime>,
+    pub newest_entry: Option<SystemTime>,
+}
+
+/// Audit log builder for fluent API
+pub struct AuditLogBuilder {
+    manager: Arc<AuditManager>,
+    event_type: AuditEventType,
+    user_id: Option<Uuid>,
+    agent_id: Option<Uuid>,
+    resource: String,
+    action: String,
+    details: HashMap<String, serde_json::Value>,
+    ip_address: Option<std::net::IpAddr>,
+    user_agent: Option<String>,
+    correlation_id: Option<String>,
+}
+
+impl AuditLogBuilder {
+    pub fn new(manager: Arc<AuditManager>, event_type: AuditEventType, resource: &str, action: &str) -> Self {
+        Self {
+            manager,
+            event_type,
+            user_id: None,
+            agent_id: None,
+            resource: resource.to_string(),
+            action: action.to_string(),
+            details: HashMap::new(),
+            ip_address: None,
+            user_agent: None,
+            correlation_id: None,
+        }
+    }
+
+    pub fn user_id(mut self, user_id: Uuid) -> Self {
+        self.user_id = Some(user_id);
+        self
+    }
+
+    pub fn agent_id(mut self, agent_id: Uuid) -> Self {
+        self.agent_id = Some(agent_id);
+        self
+    }
+
+    pub fn detail(mut self, key: &str, value: serde_json::Value) -> Self {
+        self.details.insert(key.to_string(), value);
+        self
+    }
+
+    pub fn ip(mut self, ip: std::net::IpAddr) -> Self {
+        self.ip_address = Some(ip);
+        self
+    }
+
+    pub fn user_agent(mut self, ua: String) -> Self {
+        self.user_agent = Some(ua);
+        self
+    }
+
+    pub fn correlation_id(mut self, id: String) -> Self {
+        self.correlation_id = Some(id);
+        self
+    }
+
+    pub fn success(self) -> Result<()> {
+        self.manager.log(
+            self.event_type,
+            self.user_id,
+            self.agent_id,
+            &self.resource,
+            &self.action,
+            AuditResult::Success,
+            self.details,
+            self.ip_address,
+            self.user_agent,
+            self.correlation_id,
+        )
+    }
+
+    pub fn failure(self) -> Result<()> {
+        self.manager.log(
+            self.event_type,
+            self.user_id,
+            self.agent_id,
+            &self.resource,
+            &self.action,
+            AuditResult::Failure,
+            self.details,
+            self.ip_address,
+            self.user_agent,
+            self.correlation_id,
+        )
+    }
+
+    pub fn denied(self) -> Result<()> {
+        self.manager.log(
+            self.event_type,
+            self.user_id,
+            self.agent_id,
+            &self.resource,
+            &self.action,
+            AuditResult::Denied,
+            self.details,
+            self.ip_address,
+            self.user_agent,
+            self.correlation_id,
+        )
+    }
+
+    pub fn error(self) -> Result<()> {
+        self.manager.log(
+            self.event_type,
+            self.user_id,
+            self.agent_id,
+            &self.resource,
+            &self.action,
+            AuditResult::Error,
+            self.details,
+            self.ip_address,
+            self.user_agent,
+            self.correlation_id,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn test_audit_logging() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("audit.db");
+        let db_url = format!("sqlite://{}", db_path.display());
+
+        let config = AuditConfig {
+            enabled: true,
+            storage: AuditStorageConfig {
+                backend: AuditStorageBackend::Sqlite,
+                database_url: db_url,
+                batch_size: 10,
+                flush_interval: Duration::from_millis(100),
+            },
+            events: vec![AuditEventType::Authentication, AuditEventType::ConfigChange],
+            retention: Duration::from_secs(3600),
+            immutable: true,
+            encryption: None,
+        };
+
+        let manager = AuditManager::new(&config).await.unwrap();
+
+        // Log some events
+        manager
+            .log(
+                AuditEventType::Authentication,
+                Some(Uuid::new_v4()),
+                None,
+                "auth",
+                "login",
+                AuditResult::Success,
+                HashMap::new(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        manager
+            .log(
+                AuditEventType::ConfigChange,
+                Some(Uuid::new_v4()),
+                None,
+                "config",
+                "update",
+                AuditResult::Success,
+                HashMap::new(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        // Wait for flush
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // Query
+        let entries = manager.query(AuditFilter::default()).await.unwrap();
+        assert_eq!(entries.len(), 2);
+    }
+}

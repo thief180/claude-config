@@ -1,0 +1,59 @@
+//! Control plane: mTLS/SPIFFE identity, RBAC, MFA, audit logging, config management, disaster recovery
+
+pub mod identity;
+pub mod rbac;
+pub mod mfa;
+pub mod audit;
+pub mod config;
+pub mod recovery;
+pub mod simulation;
+pub mod server;
+pub mod types;
+
+use anyhow::Result;
+use std::sync::Arc;
+use tracing::info;
+
+use crate::server::ControlPlaneServer;
+use crate::types::ControlPlaneConfig;
+
+/// Main control plane module entry point
+pub struct ControlPlaneModule {
+    server: Arc<ControlPlaneServer>,
+}
+
+impl ControlPlaneModule {
+    /// Create a new control plane module
+    pub async fn new(config: ControlPlaneConfig) -> Result<Self> {
+        info!("Initializing control plane module");
+        let server = Arc::new(ControlPlaneServer::new(config).await?);
+        Ok(Self { server })
+    }
+
+    /// Start the control plane server
+    pub async fn start(&self) -> Result<()> {
+        self.server.start().await
+    }
+
+    /// Stop the control plane server
+    pub async fn stop(&self) -> Result<()> {
+        self.server.stop().await
+    }
+
+    /// Get server reference for direct access
+    pub fn server(&self) -> &ControlPlaneServer {
+        &self.server
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_control_plane_creation() {
+        let config = ControlPlaneConfig::default();
+        let module = ControlPlaneModule::new(config).await;
+        assert!(module.is_ok());
+    }
+}

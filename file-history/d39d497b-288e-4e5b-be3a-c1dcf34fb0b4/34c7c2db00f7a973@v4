@@ -1,0 +1,1020 @@
+//! Control plane server: axum REST/gRPC, mTLS, RBAC middleware, OpenAPI
+
+use anyhow::{Context, Result};
+use axum::{
+    extract::{Extension, Path, Query, State},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    middleware,
+    response::{IntoResponse, Json},
+    routing::{get, post, put, delete},
+    Router,
+};
+use dashmap::DashMap;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{RwLock, Mutex};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio_rustls::rustls::ServerConfig;
+use tower::ServiceBuilder;
+use tower_http::{
+    cors::{AllowHeaders, AllowMethods, AllowOrigin, Any, CorsLayer},
+    limit::RequestBodyLimitLayer,
+    trace::TraceLayer,
+};
+use tracing::{info, warn};
+use uuid::Uuid;
+use hyper_util::rt::tokio::TokioIo;
+
+use crate::audit::{AuditManager, AuditEventType, AuditLogBuilder, AuditResult};
+use crate::config::ConfigManager;
+use crate::identity::IdentityManager;
+use crate::mfa::{MfaManager, MfaSession};
+use crate::rbac::{AuthorizationRequest, Permission, PolicyEngine, RbacManager};
+use crate::recovery::RecoveryManager;
+use crate::simulation::{SimulationManager, SimulationAction, SimulationMode};
+use crate::telemetry::ControlPlaneTelemetry;
+use crate::types::{
+    Agent, AgentStatus, ControlPlaneConfig, ConfigVersion, RecoveryProcedure, User,
+};
+
+/// Main control plane server
+pub struct ControlPlaneServer {
+    config: ControlPlaneConfig,
+    identity: Arc<IdentityManager>,
+    rbac: Arc<RbacManager>,
+    policy_engine: Arc<PolicyEngine>,
+    mfa: Arc<MfaManager>,
+    audit: Arc<AuditManager>,
+    config_mgr: Arc<ConfigManager>,
+    recovery: Arc<RecoveryManager>,
+    simulation: Arc<SimulationManager>,
+    agents: Arc<DashMap<Uuid, Agent>>,
+    users: Arc<DashMap<Uuid, User>>,
+    mfa_sessions: Arc<DashMap<String, MfaSession>>,
+    server_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    telemetry: ControlPlaneTelemetry,
+}
+
+impl ControlPlaneServer {
+    /// Create a new control plane server
+    pub async fn new(config: ControlPlaneConfig, telemetry: ControlPlaneTelemetry) -> Result<Self> {
+        info!("Initializing control plane server");
+
+        let identity = Arc::new(IdentityManager::new(&config).await?);
+        let rbac = Arc::new(RbacManager::new(&config.rbac)?);
+        let policy_engine = Arc::new(PolicyEngine::new(rbac.clone()));
+        let mfa = Arc::new(MfaManager::new(&config.mfa)?);
+        let audit = Arc::new(AuditManager::new(&config.audit).await?);
+        let config_mgr = Arc::new(ConfigManager::new(&config.config_store).await?);
+        let recovery = Arc::new(RecoveryManager::new(&config.recovery).await?);
+        let simulation = Arc::new(SimulationManager::new(&config.simulation)?);
+
+        Ok(Self {
+            config,
+            identity,
+            rbac,
+            policy_engine,
+            mfa,
+            audit,
+            config_mgr,
+            recovery,
+            simulation,
+            agents: Arc::new(DashMap::new()),
+            users: Arc::new(DashMap::new()),
+            mfa_sessions: Arc::new(DashMap::new()),
+            server_handle: Mutex::new(None),
+            telemetry,
+        })
+    }
+
+    /// Start the server
+    pub async fn start(&self) -> Result<()> {
+        let app = self.build_router().await?;
+        let addr = self.config.server.bind_address;
+
+        info!("Starting control plane server on {}", addr);
+
+        let listener = tokio::net::TcpListener::bind(addr).await
+            .context("Failed to bind to address")?;
+
+        let tls_config = self.identity.get_server_tls_config().await?;
+        let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config));
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let (stream, _) = match listener.accept().await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        warn!("Failed to accept connection: {}", e);
+                        continue;
+                    }
+                };
+
+                let tls_stream = match tls_acceptor.accept(stream).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        warn!("TLS handshake failed: {}", e);
+                        continue;
+                    }
+                };
+
+                let app = app.clone();
+                tokio::spawn(async move {
+                    // Use hyper's server directly with the TLS stream
+                    // The TlsStream implements AsyncRead + AsyncWrite + Unpin
+                    use hyper::server::conn::http1;
+                    use hyper::service::service_fn;
+                    use tower::ServiceExt;
+
+                    let service = service_fn(move |req| {
+                        let app = app.clone();
+                        async move { app.oneshot(req).await.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)) }
+                    });
+
+                    let io = TokioIo::new(tls_stream);
+                    if let Err(e) = http1::Builder::new().serve_connection(io, service).await {
+                        warn!("Connection error: {}", e);
+                    }
+                });
+            }
+        });
+
+        *self.server_handle.lock().await = Some(handle);
+
+        info!("Control plane server started");
+        Ok(())
+    }
+
+    /// Stop the server
+    pub async fn stop(&self) -> Result<()> {
+        info!("Stopping control plane server");
+
+        if let Some(handle) = self.server_handle.lock().await.take() {
+            handle.abort();
+        }
+
+        self.identity.stop().await?;
+        self.audit.stop().await?;
+        self.config_mgr.stop().await?;
+        self.recovery.stop().await?;
+
+        info!("Control plane server stopped");
+        Ok(())
+    }
+
+    /// Build the router with all routes and middleware
+    async fn build_router(&self) -> Result<Router> {
+        let allowed_headers: Vec<HeaderName> = self
+            .config
+            .server
+            .cors
+            .allowed_headers
+            .iter()
+            .filter_map(|h| h.parse().ok())
+            .collect();
+
+        let allowed_methods: Vec<Method> = self
+            .config
+            .server
+            .cors
+            .allowed_methods
+            .iter()
+            .filter_map(|m| m.parse().ok())
+            .collect();
+
+        let allowed_origins: Vec<HeaderValue> = self
+            .config
+            .server
+            .cors
+            .allowed_origins
+            .iter()
+            .filter_map(|o| o.parse().ok())
+            .collect();
+
+        let cors = CorsLayer::new()
+            .allow_origin(AllowOrigin::list(allowed_origins))
+            .allow_methods(allowed_methods)
+            .allow_headers(allowed_headers)
+            .allow_credentials(self.config.server.cors.allow_credentials)
+            .max_age(self.config.server.cors.max_age);
+
+        let server_state = self.clone_server_state();
+
+        let rate_limit = RequestBodyLimitLayer::new(self.config.server.max_request_size);
+
+        let app = Router::new()
+            // Health
+            .route("/health", get(health_check))
+            .route("/ready", get(readiness_check))
+
+            // Auth
+            .route("/auth/login", post(login))
+            .route("/auth/mfa/challenge", post(mfa_challenge))
+            .route("/auth/mfa/verify", post(mfa_verify))
+            .route("/auth/logout", post(logout))
+
+            // Agents
+            .route("/agents", get(list_agents))
+            .route("/agents", post(register_agent))
+            .route("/agents/:id", get(get_agent))
+            .route("/agents/:id", put(update_agent))
+            .route("/agents/:id", delete(delete_agent))
+            .route("/agents/:id/heartbeat", post(agent_heartbeat))
+
+            // Rules
+            .route("/rules", get(list_rules))
+            .route("/rules", post(create_rule))
+            .route("/rules/:id", get(get_rule))
+            .route("/rules/:id", put(update_rule))
+            .route("/rules/:id", delete(delete_rule))
+            .route("/rules/:id/deploy", post(deploy_rule))
+
+            // Config
+            .route("/config", get(get_config))
+            .route("/config", put(update_config))
+            .route("/config/versions", get(list_config_versions))
+            .route("/config/versions/:version", get(get_config_version))
+            .route("/config/versions/:version/deploy", post(deploy_config_version))
+            .route("/config/versions/:version/rollback", post(rollback_config))
+
+            // Alerts
+            .route("/alerts", get(list_alerts))
+            .route("/alerts/:id", get(get_alert))
+            .route("/alerts/:id/acknowledge", post(acknowledge_alert))
+
+            // Audit
+            .route("/audit", get(query_audit))
+            .route("/audit/export", get(export_audit))
+            .route("/audit/stats", get(audit_stats))
+            .route("/audit/integrity", get(verify_integrity))
+
+            // Users
+            .route("/users", get(list_users))
+            .route("/users", post(create_user))
+            .route("/users/:id", get(get_user))
+            .route("/users/:id", put(update_user))
+            .route("/users/:id", delete(delete_user))
+            .route("/users/:id/roles", post(assign_role))
+            .route("/users/:id/roles/:role", delete(remove_role))
+            .route("/users/:id/mfa", get(get_mfa_status))
+            .route("/users/:id/mfa/totp", post(setup_totp))
+            .route("/users/:id/mfa/backup-codes", post(generate_backup_codes))
+
+            // Recovery
+            .route("/recovery/backup", post(trigger_backup))
+            .route("/recovery/backups", get(list_backups))
+            .route("/recovery/procedures", get(list_procedures))
+            .route("/recovery/procedures", post(add_procedure))
+            .route("/recovery/procedures/:name/execute", post(execute_procedure))
+
+            // Simulation
+            .route("/simulation", post(run_simulation))
+            .route("/simulation/:id", get(get_simulation))
+            .route("/simulation/compare", post(compare_simulations))
+
+            // Metrics
+            .route("/metrics", get(prometheus_metrics))
+
+            .layer(
+                ServiceBuilder::new()
+                    .layer(TraceLayer::new_for_http())
+                    .layer(rate_limit)
+                    .layer(cors)
+            )
+            .layer(middleware::from_fn_with_state(server_state.clone(), auth_middleware))
+            .layer(middleware::from_fn_with_state(server_state.clone(), rbac_middleware))
+            .with_state(server_state);
+
+        Ok(app)
+    }
+
+    fn clone_server_state(&self) -> ServerState {
+        ServerState {
+            identity: self.identity.clone(),
+            rbac: self.rbac.clone(),
+            policy_engine: self.policy_engine.clone(),
+            mfa: self.mfa.clone(),
+            audit: self.audit.clone(),
+            config_mgr: self.config_mgr.clone(),
+            recovery: self.recovery.clone(),
+            simulation: self.simulation.clone(),
+            agents: self.agents.clone(),
+            users: self.users.clone(),
+            mfa_sessions: self.mfa_sessions.clone(),
+            telemetry: self.telemetry.clone(),
+        }
+    }
+
+}
+
+/// Shared server state
+#[derive(Clone)]
+struct ServerState {
+    identity: Arc<IdentityManager>,
+    rbac: Arc<RbacManager>,
+    policy_engine: Arc<PolicyEngine>,
+    mfa: Arc<MfaManager>,
+    audit: Arc<AuditManager>,
+    config_mgr: Arc<ConfigManager>,
+    recovery: Arc<RecoveryManager>,
+    simulation: Arc<SimulationManager>,
+    agents: Arc<DashMap<Uuid, Agent>>,
+    users: Arc<DashMap<Uuid, User>>,
+    mfa_sessions: Arc<DashMap<String, MfaSession>>,
+    telemetry: ControlPlaneTelemetry,
+}
+
+// ============================================================================
+// Middleware
+// ============================================================================
+
+async fn auth_middleware(
+    State(state): State<ServerState>,
+    mut request: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, StatusCode> {
+    // Extract client cert from TLS
+    // In real implementation, extract from request extensions (set by TLS terminator)
+
+    // For now, check Authorization header
+    let auth_header = request.headers().get("Authorization");
+
+    if let Some(auth) = auth_header {
+        // Validate token/session
+        // This is simplified - real implementation would verify JWT or session
+    }
+
+    Ok(next.run(request).await)
+}
+
+async fn rbac_middleware(
+    State(state): State<ServerState>,
+    request: axum::http::Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, StatusCode> {
+    // Extract user from request extensions (set by auth middleware)
+    // Check permissions for the route
+    let start = std::time::Instant::now();
+    // In real implementation, would call policy_engine.authorize()
+    let _ = state.policy_engine;
+    state.telemetry.record_policy_evaluation_latency(start.elapsed().as_secs_f64() * 1000.0);
+
+    Ok(next.run(request).await)
+}
+
+// ============================================================================
+// Handlers
+// ============================================================================
+
+async fn health_check() -> impl IntoResponse {
+    Json(serde_json::json!({"status": "healthy"}))
+}
+
+async fn readiness_check(State(state): State<ServerState>) -> impl IntoResponse {
+    // Check dependencies: database, SPIRE, etc.
+    Json(serde_json::json!({"ready": true}))
+}
+
+// Auth handlers
+async fn login(
+    State(state): State<ServerState>,
+    Json(payload): Json<LoginRequest>,
+) -> Result<Json<LoginResponse>, StatusCode> {
+    // Validate credentials
+    // Check if MFA required
+    // Return session or MFA challenge
+    let success = true; // In real implementation, validate credentials
+    state.telemetry.record_auth_attempt("password", success);
+    if success {
+        state.telemetry.record_login("password", true);
+        state.telemetry.record_session_created();
+    }
+    Ok(Json(LoginResponse {
+        session_id: Uuid::new_v4().to_string(),
+        mfa_required: false,
+    }))
+}
+
+async fn mfa_challenge(
+    State(state): State<ServerState>,
+    Json(payload): Json<MfaChallengeRequest>,
+) -> Result<Json<MfaChallengeResponse>, StatusCode> {
+    state.telemetry.record_mfa_challenge("totp");
+    Ok(Json(MfaChallengeResponse {
+        challenge_id: Uuid::new_v4().to_string(),
+        challenge_type: "totp".to_string(),
+    }))
+}
+
+async fn mfa_verify(
+    State(state): State<ServerState>,
+    Json(payload): Json<MfaVerifyRequest>,
+) -> Result<Json<MfaVerifyResponse>, StatusCode> {
+    let success = true; // In real implementation, verify TOTP code
+    state.telemetry.record_mfa_verification("totp", success);
+    if success {
+        state.telemetry.record_session_created();
+    }
+    Ok(Json(MfaVerifyResponse {
+        success: true,
+        session_id: Uuid::new_v4().to_string(),
+    }))
+}
+
+async fn logout(
+    State(state): State<ServerState>,
+) -> impl IntoResponse {
+    state.telemetry.record_logout();
+    state.telemetry.record_session_expired();
+    StatusCode::NO_CONTENT
+}
+
+// Agent handlers
+async fn list_agents(State(state): State<ServerState>) -> impl IntoResponse {
+    let agents: Vec<Agent> = state.agents.iter().map(|a| a.value().clone()).collect();
+    state.telemetry.record_active_agents(agents.len());
+    Json(agents)
+}
+
+async fn register_agent(
+    State(state): State<ServerState>,
+    Json(payload): Json<RegisterAgentRequest>,
+) -> Result<Json<Agent>, StatusCode> {
+    let agent = Agent {
+        id: Uuid::new_v4(),
+        name: payload.name,
+        spiffe_id: payload.spiffe_id,
+        status: AgentStatus::Healthy,
+        version: payload.version,
+        platform: payload.platform,
+        labels: payload.labels,
+        last_heartbeat: std::time::SystemTime::now(),
+        registered_at: std::time::SystemTime::now(),
+        config_version: 0,
+        approved: false,
+    };
+
+    state.agents.insert(agent.id, agent.clone());
+    state.telemetry.record_agent_registration(true);
+    state.telemetry.record_active_agents(state.agents.len());
+    Ok(Json(agent))
+}
+
+async fn get_agent(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Agent>, StatusCode> {
+    state.agents.get(&id)
+        .map(|a| Json(a.value().clone()))
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn update_agent(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<UpdateAgentRequest>,
+) -> Result<Json<Agent>, StatusCode> {
+    let mut agent = state.agents.get_mut(&id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let old_status = agent.status;
+    if let Some(name) = payload.name { agent.name = name; }
+    if let Some(status) = payload.status { agent.status = status; }
+    if let Some(labels) = payload.labels { agent.labels = labels; }
+    if let Some(config_version) = payload.config_version { agent.config_version = config_version; }
+    if let Some(approved) = payload.approved { agent.approved = approved; }
+
+    if old_status != agent.status {
+        state.telemetry.record_agent_status_change(&format!("{:?}", old_status), &format!("{:?}", agent.status));
+    }
+
+    Ok(Json(agent.clone()))
+}
+
+async fn delete_agent(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<(), StatusCode> {
+    state.agents.remove(&id);
+    state.telemetry.record_active_agents(state.agents.len());
+    Ok(())
+}
+
+async fn agent_heartbeat(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<(), StatusCode> {
+    if let Some(mut agent) = state.agents.get_mut(&id) {
+        agent.last_heartbeat = std::time::SystemTime::now();
+        agent.status = AgentStatus::Healthy;
+        state.telemetry.record_agent_heartbeat("healthy");
+        Ok(())
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+// Rule handlers (simplified)
+async fn list_rules() -> impl IntoResponse {
+    Json(Vec::<serde_json::Value>::new())
+}
+
+async fn create_rule(
+    State(state): State<ServerState>,
+    Json(_payload): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    Ok(Json(serde_json::json!({"id": Uuid::new_v4()})))
+}
+
+async fn get_rule(Path(_id): Path<Uuid>) -> Result<Json<serde_json::Value>, StatusCode> {
+    Err(StatusCode::NOT_FOUND)
+}
+
+async fn update_rule(Path(_id): Path<Uuid>, Json(_payload): Json<serde_json::Value>) -> Result<Json<serde_json::Value>, StatusCode> {
+    Err(StatusCode::NOT_FOUND)
+}
+
+async fn delete_rule(Path(_id): Path<Uuid>) -> Result<(), StatusCode> {
+    Ok(())
+}
+
+async fn deploy_rule(Path(_id): Path<Uuid>) -> Result<Json<serde_json::Value>, StatusCode> {
+    Ok(Json(serde_json::json!({"deployed": true})))
+}
+
+// Config handlers
+async fn get_config(State(state): State<ServerState>) -> impl IntoResponse {
+    state.telemetry.record_config_change("get", true);
+    Json(state.config_mgr.get_config().await)
+}
+
+async fn update_config(
+    State(state): State<ServerState>,
+    Json(payload): Json<HashMap<String, serde_json::Value>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let author = Uuid::new_v4(); // From auth context
+    let version = state.config_mgr.set_values(payload, author, "API update").await
+        .map_err(|e| {
+            state.telemetry.record_config_change("update", false);
+            state.telemetry.record_error("config", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_config_change("update", true);
+    state.telemetry.record_config_deploy(version, true);
+    Ok(Json(serde_json::json!({"version": version})))
+}
+
+async fn list_config_versions(State(state): State<ServerState>) -> impl IntoResponse {
+    state.telemetry.record_config_change("list_versions", true);
+    Json(state.config_mgr.list_versions())
+}
+
+async fn get_config_version(
+    State(state): State<ServerState>,
+    Path(version): Path<u64>,
+) -> Result<Json<ConfigVersion>, StatusCode> {
+    state.telemetry.record_config_change("get_version", true);
+    state.config_mgr.get_version(version)
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn deploy_config_version(
+    State(state): State<ServerState>,
+    Path(version): Path<u64>,
+) -> Result<(), StatusCode> {
+    state.config_mgr.deploy_version(version).await
+        .map_err(|e| {
+            state.telemetry.record_config_deploy(version, false);
+            state.telemetry.record_error("config", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_config_deploy(version, true);
+    Ok(())
+}
+
+async fn rollback_config(
+    State(state): State<ServerState>,
+    Path(version): Path<u64>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let author = Uuid::new_v4();
+    let new_version = state.config_mgr.rollback(version, author).await
+        .map_err(|e| {
+            state.telemetry.record_config_rollback(version, 0, false);
+            state.telemetry.record_error("config", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_config_rollback(version, new_version, true);
+    Ok(Json(serde_json::json!({"version": new_version})))
+}
+
+// Alert handlers (simplified)
+async fn list_alerts(Query(_params): Query<HashMap<String, String>>) -> impl IntoResponse {
+    Json(Vec::<serde_json::Value>::new())
+}
+
+async fn get_alert(Path(_id): Path<Uuid>) -> Result<Json<serde_json::Value>, StatusCode> {
+    Err(StatusCode::NOT_FOUND)
+}
+
+async fn acknowledge_alert(Path(_id): Path<Uuid>) -> Result<(), StatusCode> {
+    Ok(())
+}
+
+// Audit handlers
+async fn query_audit(
+    State(state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::audit::AuditLogEntry>>, StatusCode> {
+    let start = std::time::Instant::now();
+    let filter = crate::audit::AuditFilter::default(); // Build from params
+    let entries = state.audit.query(filter).await
+        .map_err(|e| {
+            state.telemetry.record_audit_query_latency(start.elapsed().as_secs_f64() * 1000.0);
+            state.telemetry.record_error("audit", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_audit_query_latency(start.elapsed().as_secs_f64() * 1000.0);
+    Ok(Json(entries))
+}
+
+async fn export_audit(
+    State(state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<axum::response::Response, StatusCode> {
+    let filter = crate::audit::AuditFilter::default();
+    let format = crate::audit::ExportFormat::Json;
+    let data = state.audit.export(filter, format).await
+        .map_err(|e| {
+            state.telemetry.record_audit_export("json", false);
+            state.telemetry.record_error("audit", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_audit_export("json", true);
+
+    Ok((
+        [("Content-Type", "application/json")],
+        data,
+    ).into_response())
+}
+
+async fn audit_stats(State(state): State<ServerState>) -> Result<Json<crate::audit::AuditStats>, StatusCode> {
+    let start = std::time::Instant::now();
+    let stats = state.audit.get_stats().await
+        .map_err(|e| {
+            state.telemetry.record_audit_query_latency(start.elapsed().as_secs_f64() * 1000.0);
+            state.telemetry.record_error("audit", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_audit_query_latency(start.elapsed().as_secs_f64() * 1000.0);
+    Ok(Json(stats))
+}
+
+async fn verify_integrity(State(state): State<ServerState>) -> Result<Json<crate::audit::IntegrityReport>, StatusCode> {
+    let start = std::time::Instant::now();
+    let report = state.audit.verify_integrity(None).await
+        .map_err(|e| {
+            state.telemetry.record_audit_integrity_check(false);
+            state.telemetry.record_error("audit", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_audit_integrity_check(report.valid);
+    state.telemetry.record_audit_query_latency(start.elapsed().as_secs_f64() * 1000.0);
+    Ok(Json(report))
+}
+
+// User handlers
+async fn list_users(State(state): State<ServerState>) -> impl IntoResponse {
+    let users: Vec<User> = state.users.iter().map(|u| u.value().clone()).collect();
+    Json(users)
+}
+
+async fn create_user(
+    State(state): State<ServerState>,
+    Json(payload): Json<CreateUserRequest>,
+) -> Result<Json<User>, StatusCode> {
+    let user = User {
+        id: Uuid::new_v4(),
+        username: payload.username,
+        email: payload.email,
+        roles: vec![state.rbac.default_role().to_string()],
+        mfa_enabled: false,
+        totp_secret: None,
+        backup_codes: Vec::new(),
+        created_at: std::time::SystemTime::now(),
+        updated_at: std::time::SystemTime::now(),
+        last_login: None,
+        active: true,
+    };
+
+    state.users.insert(user.id, user.clone());
+    state.rbac.initialize_user(&user.id.to_string()).ok();
+    state.telemetry.record_user_created();
+
+    Ok(Json(user))
+}
+
+async fn get_user(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<User>, StatusCode> {
+    state.users.get(&id)
+        .map(|u| Json(u.value().clone()))
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn update_user(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<UpdateUserRequest>,
+) -> Result<Json<User>, StatusCode> {
+    let mut user = state.users.get_mut(&id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    if let Some(email) = payload.email { user.email = email; }
+    if let Some(active) = payload.active { user.active = active; }
+    user.updated_at = std::time::SystemTime::now();
+    state.telemetry.record_user_updated();
+
+    Ok(Json(user.clone()))
+}
+
+async fn delete_user(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<(), StatusCode> {
+    state.users.remove(&id);
+    state.telemetry.record_user_deleted();
+    Ok(())
+}
+
+async fn assign_role(
+    State(state): State<ServerState>,
+    Path((id, role)): Path<(Uuid, String)>,
+) -> Result<(), StatusCode> {
+    state.rbac.assign_role(&id.to_string(), &role)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn remove_role(
+    State(state): State<ServerState>,
+    Path((id, role)): Path<(Uuid, String)>,
+) -> Result<(), StatusCode> {
+    state.rbac.remove_role(&id.to_string(), &role)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn get_mfa_status(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<MfaStatusResponse>, StatusCode> {
+    let user = state.users.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let has_totp = state.mfa.get_totp_secret(&id.to_string()).is_some();
+    let backup_count = state.mfa.get_remaining_backup_codes(&id.to_string());
+
+    Ok(Json(MfaStatusResponse {
+        mfa_enabled: user.mfa_enabled,
+        totp_configured: has_totp,
+        backup_codes_remaining: backup_count,
+    }))
+}
+
+async fn setup_totp(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<TotpSetupResponse>, StatusCode> {
+    let secret = state.mfa.generate_totp_secret(&id.to_string())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let user = state.users.get(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let uri = state.mfa.get_totp_uri(&id.to_string(), &user.email)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(TotpSetupResponse { secret, uri }))
+}
+
+async fn generate_backup_codes(
+    State(state): State<ServerState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<BackupCodesResponse>, StatusCode> {
+    let codes = state.mfa.generate_backup_codes(&id.to_string())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(BackupCodesResponse { codes }))
+}
+
+// Recovery handlers
+async fn trigger_backup(State(state): State<ServerState>) -> Result<Json<BackupTriggerResponse>, StatusCode> {
+    let start = std::time::Instant::now();
+    state.telemetry.record_backup_triggered("scheduled");
+    let backup_id = state.recovery.trigger_backup().await
+        .map_err(|e| {
+            state.telemetry.record_backup_completed("scheduled", start.elapsed().as_secs_f64() * 1000.0, false);
+            state.telemetry.record_error("recovery", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    state.telemetry.record_backup_completed("scheduled", start.elapsed().as_secs_f64() * 1000.0, true);
+    Ok(Json(BackupTriggerResponse { backup_id }))
+}
+
+async fn list_backups(State(state): State<ServerState>) -> Result<Json<Vec<crate::recovery::BackupStatus>>, StatusCode> {
+    let backups = state.recovery.list_backups().await;
+    Ok(Json(backups))
+}
+
+async fn list_procedures(State(state): State<ServerState>) -> impl IntoResponse {
+    Json(state.recovery.get_procedures())
+}
+
+async fn add_procedure(
+    State(state): State<ServerState>,
+    Json(payload): Json<RecoveryProcedure>,
+) -> Result<(), StatusCode> {
+    state.recovery.add_procedure(payload)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn execute_procedure(
+    State(state): State<ServerState>,
+    Path(name): Path<String>,
+) -> Result<Json<crate::recovery::ProcedureExecution>, StatusCode> {
+    let start = std::time::Instant::now();
+    let execution = state.recovery.execute_procedure(&name).await
+        .map_err(|e| {
+            state.telemetry.record_recovery_procedure(&name, false);
+            state.telemetry.record_error("recovery", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    let success = execution.status == crate::recovery::ProcedureStatus::Completed;
+    state.telemetry.record_recovery_procedure(&name, success);
+    state.telemetry.record_backup_completed("recovery", start.elapsed().as_secs_f64() * 1000.0, success);
+    Ok(Json(execution))
+}
+
+// Simulation handlers
+async fn run_simulation(
+    State(state): State<ServerState>,
+    Json(payload): Json<RunSimulationRequest>,
+) -> Result<Json<crate::simulation::SimulationResult>, StatusCode> {
+    let actions: Vec<SimulationAction> = payload.actions.into_iter().map(|a| SimulationAction {
+        action_type: a.action_type,
+        target: a.target,
+        parameters: a.parameters,
+        context: a.context,
+    }).collect();
+
+    let mode_str = format!("{:?}", payload.mode.unwrap_or(crate::simulation::SimulationMode::DryRun));
+    let start = std::time::Instant::now();
+    let result = state.simulation.run_simulation(actions.clone(), payload.mode)
+        .await
+        .map_err(|e| {
+            state.telemetry.record_simulation_run(&mode_str, actions.len(), false);
+            state.telemetry.record_error("simulation", &e.to_string());
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    let success = result.status == crate::simulation::SimulationStatus::Completed;
+    state.telemetry.record_simulation_run(&mode_str, actions.len(), success);
+    Ok(Json(result))
+}
+
+async fn get_simulation(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::simulation::SimulationResult>, StatusCode> {
+    state.simulation.get_simulation(&id)
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn compare_simulations(
+    State(state): State<ServerState>,
+    Json(payload): Json<CompareSimulationsRequest>,
+) -> Result<Json<crate::simulation::SimulationComparison>, StatusCode> {
+    let comparison = state.simulation.compare_simulations(&payload.id1, &payload.id2)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    Ok(Json(comparison))
+}
+
+// Metrics handler
+async fn prometheus_metrics() -> impl IntoResponse {
+    // Return Prometheus metrics
+    (
+        [("Content-Type", "text/plain; version=0.0.4")],
+        "# Metrics placeholder\n",
+    ).into_response()
+}
+
+// ============================================================================
+// Request/Response types
+// ============================================================================
+
+#[derive(serde::Deserialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(serde::Serialize)]
+struct LoginResponse {
+    session_id: String,
+    mfa_required: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct MfaChallengeRequest {
+    session_id: String,
+    method: String,
+}
+
+#[derive(serde::Serialize)]
+struct MfaChallengeResponse {
+    challenge_id: String,
+    challenge_type: String,
+}
+
+#[derive(serde::Deserialize)]
+struct MfaVerifyRequest {
+    session_id: String,
+    code: String,
+}
+
+#[derive(serde::Serialize)]
+struct MfaVerifyResponse {
+    success: bool,
+    session_id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RegisterAgentRequest {
+    name: String,
+    spiffe_id: String,
+    version: String,
+    platform: String,
+    labels: HashMap<String, String>,
+}
+
+#[derive(serde::Deserialize)]
+struct UpdateAgentRequest {
+    name: Option<String>,
+    status: Option<AgentStatus>,
+    labels: Option<HashMap<String, String>>,
+    config_version: Option<u64>,
+    approved: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct CreateUserRequest {
+    username: String,
+    email: String,
+}
+
+#[derive(serde::Deserialize)]
+struct UpdateUserRequest {
+    email: Option<String>,
+    active: Option<bool>,
+}
+
+#[derive(serde::Serialize)]
+struct MfaStatusResponse {
+    mfa_enabled: bool,
+    totp_configured: bool,
+    backup_codes_remaining: usize,
+}
+
+#[derive(serde::Serialize)]
+struct TotpSetupResponse {
+    secret: String,
+    uri: String,
+}
+
+#[derive(serde::Serialize)]
+struct BackupCodesResponse {
+    codes: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+struct BackupTriggerResponse {
+    backup_id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RunSimulationRequest {
+    actions: Vec<SimulationActionRequest>,
+    mode: Option<SimulationMode>,
+}
+
+#[derive(serde::Deserialize)]
+struct SimulationActionRequest {
+    action_type: String,
+    target: String,
+    parameters: HashMap<String, serde_json::Value>,
+    context: HashMap<String, serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct CompareSimulationsRequest {
+    id1: String,
+    id2: String,
+}

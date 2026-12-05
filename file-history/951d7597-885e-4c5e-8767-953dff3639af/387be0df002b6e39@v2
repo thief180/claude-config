@@ -1,0 +1,361 @@
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import {
+  AlertTriangle, Filter, X, ChevronDown, ChevronUp, Search, Download, RefreshCw,
+  Clock, Shield, AlertCircle, CheckCircle, XCircle, Info, Eye, EyeOff,
+  ChevronLeft, ChevronRight, Calendar, Tag, User, MapPin, Zap, Brain,
+  ExternalLink, Copy, Settings, Columns, List, Grid, ArrowUpDown,
+} from 'lucide-react';
+import { useAlertsStore } from './alertsStore';
+import { Alert, AlertFilters, AlertSeverity, AlertStatus, AlertTimelineEvent, AlertHeatmapData, AlertExplainability } from './types';
+import { AlertFiltersPanel } from './components/AlertFiltersPanel';
+import { AlertTable } from './components/AlertTable';
+import { AlertTimeline } from './components/AlertTimeline';
+import { AlertHeatmap } from './components/AlertHeatmap';
+import { AlertExplainabilityPanel } from './components/AlertExplainabilityPanel';
+import { AlertDetailPanel } from './components/AlertDetailPanel';
+import { AlertStatistics } from './components/AlertStatistics';
+
+const severityColors: Record<AlertSeverity, string> = {
+  critical: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400',
+  high: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400',
+  medium: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400',
+  low: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+  info: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
+};
+
+const severityIcons: Record<AlertSeverity, React.ReactNode> = {
+  critical: <AlertCircle className="w-4 h-4" />,
+  high: <AlertTriangle className="w-4 h-4" />,
+  medium: <AlertTriangle className="w-4 h-4" />,
+  low: <Info className="w-4 h-4" />,
+  info: <Info className="w-4 h-4" />,
+};
+
+const statusColors: Record<AlertStatus, string> = {
+  new: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
+  acknowledged: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400',
+  investigating: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+  resolved: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+  false_positive: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-400',
+  suppressed: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-400',
+};
+
+export function Alerts() {
+  const {
+    filteredAlerts,
+    selectedAlert,
+    timeline,
+    heatmapData,
+    explainability,
+    statistics,
+    filters,
+    isLoading,
+    error,
+    sortField,
+    sortDirection,
+    currentPage,
+    pageSize,
+    totalPages,
+    setAlerts,
+    setSelectedAlert,
+    setFilters,
+    resetFilters,
+    applyFilters,
+    setSort,
+    setPage,
+    setPageSize,
+    fetchAlerts,
+    acknowledgeAlert,
+    updateAlertStatus,
+    assignAlert,
+    suppressAlert,
+    exportAlerts,
+    fetchStatistics,
+    fetchHeatmap,
+  } = useAlertsStore();
+
+  const [activeTab, setActiveTab] = useState<'list' | 'timeline' | 'heatmap' | 'stats'>('list');
+  const [showFilters, setShowFilters] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [timeRange, setTimeRange] = useState<{ start: Date | null; end: Date | null }>({ start: null, end: null });
+  const tableContainerRef = useRef<HTMLDivElement>(null);
+
+  // Initialize data
+  useEffect(() => {
+    fetchAlerts();
+    fetchStatistics();
+    fetchHeatmap();
+  }, [fetchAlerts, fetchStatistics, fetchHeatmap]);
+
+  // Apply filters when they change
+  useEffect(() => {
+    applyFilters();
+  }, [filters, applyFilters]);
+
+  // Handle keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+      if (e.key === 'Escape') {
+        if (selectedAlert) setSelectedAlert(null);
+        if (showFilters) setShowFilters(false);
+        if (showExport) setShowExport(false);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
+        e.preventDefault();
+        setShowFilters(true);
+      }
+      if (e.key === 'ArrowRight' && selectedAlert) {
+        const idx = filteredAlerts.findIndex(a => a.id === selectedAlert.id);
+        if (idx < filteredAlerts.length - 1) setSelectedAlert(filteredAlerts[idx + 1]);
+      }
+      if (e.key === 'ArrowLeft' && selectedAlert) {
+        const idx = filteredAlerts.findIndex(a => a.id === selectedAlert.id);
+        if (idx > 0) setSelectedAlert(filteredAlerts[idx - 1]);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedAlert, filteredAlerts, setSelectedAlert, showFilters, showExport]);
+
+  const handleExport = async (format: 'csv' | 'json' | 'stix' | 'pdf') => {
+    try {
+      const blob = await exportAlerts({ format, fields: [], filters, includeEvidence: true, includeTimeline: true });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `alerts-${new Date().toISOString().split('T')[0]}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setShowExport(false);
+    } catch (err) {
+      console.error('Export failed:', err);
+    }
+  };
+
+  const getVisibleAlerts = useCallback(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredAlerts.slice(start, start + pageSize);
+  }, [filteredAlerts, currentPage, pageSize]);
+
+  const visibleAlerts = getVisibleAlerts();
+
+  return (
+    <div className="h-full flex flex-col" role="application" aria-label="Alerts dashboard">
+      {/* Header */}
+      <header className="p-4 bg-white dark:bg-dark-card border-b border-slate-200 dark:border-dark-border">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <AlertTriangle className="w-6 h-6 text-primary-600 dark:text-primary-400" aria-hidden="true" />
+              Alerts
+            </h1>
+            {error && (
+              <span className="px-3 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400 flex items-center gap-1">
+                <AlertCircle className="w-3 h-3" aria-hidden="true" />
+                {error}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* View toggle */}
+            <div className="flex bg-slate-100 dark:bg-slate-800 rounded-lg p-1" role="tablist" aria-label="View mode">
+              {[
+                { id: 'list', label: 'List', icon: List },
+                { id: 'timeline', label: 'Timeline', icon: Clock },
+                { id: 'heatmap', label: 'MITRE Heatmap', icon: Grid },
+                { id: 'stats', label: 'Statistics', icon: Zap },
+              ].map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  role="tab"
+                  aria-selected={activeTab === id}
+                  aria-controls={`${id}-panel`}
+                  onClick={() => setActiveTab(id as typeof activeTab)}
+                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                    activeTab === id
+                      ? 'bg-white dark:bg-dark-card text-primary-600 dark:text-primary-400 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Filters toggle */}
+            <button
+              onClick={() => setShowFilters(!showFilters)}
+              className={`btn-secondary flex items-center gap-2 ${showFilters ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300' : ''}`}
+              aria-expanded={showFilters}
+              aria-controls="filters-panel"
+            >
+              <Filter className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Filters</span>
+              {(filters.severity.length || filters.status.length || filters.mitreTechniques.length || filters.searchQuery) && (
+                <span className="px-1.5 py-0.5 text-xs font-medium rounded-full bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">
+                  {filters.severity.length + filters.status.length + filters.mitreTechniques.length + (filters.searchQuery ? 1 : 0)}
+                </span>
+              )}
+            </button>
+
+            {/* Export */}
+            <div className="relative">
+              <button
+                onClick={() => setShowExport(!showExport)}
+                className="btn-secondary flex items-center gap-2"
+                aria-expanded={showExport}
+                aria-haspopup="true"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span className="hidden sm:inline">Export</span>
+                <ChevronDown className="w-4 h-4" aria-hidden="true" />
+              </button>
+              {showExport && (
+                <div className="absolute right-0 mt-2 w-40 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg shadow-lg py-1 z-50 animate-in" role="menu">
+                  {['csv', 'json', 'stix', 'pdf'].map(fmt => (
+                    <button
+                      key={fmt}
+                      onClick={() => handleExport(fmt)}
+                      role="menuitem"
+                      className="w-full px-4 py-2 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                    >
+                      <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                      {fmt.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Refresh */}
+            <button
+              onClick={() => fetchAlerts()}
+              disabled={isLoading}
+              className="btn-secondary"
+              aria-label="Refresh alerts"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Filters Panel */}
+      {showFilters && (
+        <AlertFiltersPanel
+          filters={filters}
+          onChange={setFilters}
+          onReset={resetFilters}
+          onClose={() => setShowFilters(false)}
+          statistics={statistics}
+        />
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col overflow-hidden">
+        {/* Statistics Bar */}
+        <AlertStatistics statistics={statistics} />
+
+        {/* Tab Panels */}
+        <div className="flex-1 overflow-hidden" role="tabpanel" id={`${activeTab}-panel`} aria-label={`${activeTab} view`}>
+          {activeTab === 'list' && (
+            <AlertTable
+              alerts={visibleAlerts}
+              selectedAlert={selectedAlert}
+              onSelect={setSelectedAlert}
+              sortField={sortField}
+              sortDirection={sortDirection}
+              onSort={setSort}
+              isLoading={isLoading}
+              ref={tableContainerRef}
+            />
+          )}
+
+          {activeTab === 'timeline' && (
+            <AlertTimeline
+              alerts={filteredAlerts}
+              selectedAlert={selectedAlert}
+              timeline={timeline}
+              onSelectAlert={setSelectedAlert}
+            />
+          )}
+
+          {activeTab === 'heatmap' && (
+            <AlertHeatmap
+              heatmapData={heatmapData}
+              onCellClick={(tactic, technique) => {
+                setFilters({ mitreTechniques: [technique] });
+                setActiveTab('list');
+              }}
+            />
+          )}
+
+          {activeTab === 'stats' && (
+            <div className="p-4 overflow-y-auto" role="region" aria-label="Alert statistics">
+              <AlertStatistics statistics={statistics} detailed />
+            </div>
+          )}
+        </div>
+
+        {/* Pagination */}
+        {activeTab === 'list' && totalPages > 1 && (
+          <nav className="p-4 bg-white dark:bg-dark-card border-t border-slate-200 dark:border-dark-border flex items-center justify-between" aria-label="Pagination">
+            <div className="text-sm text-slate-600 dark:text-slate-400">
+              Page {currentPage} of {totalPages} · {filteredAlerts.length} alerts
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="input py-1 px-2 text-sm w-auto"
+                aria-label="Page size"
+              >
+                {[25, 50, 100, 200].map(size => (
+                  <option key={size} value={size}>{size} per page</option>
+                ))}
+              </select>
+              <button
+                onClick={() => setPage(currentPage - 1)}
+                disabled={currentPage === 1}
+                className="btn-secondary p-2"
+                aria-label="Previous page"
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                onClick={() => setPage(currentPage + 1)}
+                disabled={currentPage === totalPages}
+                className="btn-secondary p-2"
+                aria-label="Next page"
+              >
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </nav>
+        )}
+      </div>
+
+      {/* Side Panels */}
+      {selectedAlert && (
+        <>
+          <AlertDetailPanel
+            alert={selectedAlert}
+            onClose={() => setSelectedAlert(null)}
+            onAcknowledge={() => acknowledgeAlert(selectedAlert.id, 'current-user')}
+            onStatusChange={(status) => updateAlertStatus(selectedAlert.id, status, 'current-user')}
+            onAssign={(assignee) => assignAlert(selectedAlert.id, assignee)}
+            onSuppress={(reason) => suppressAlert(selectedAlert.id, reason)}
+          />
+          <AlertExplainabilityPanel
+            explainability={explainability}
+            alert={selectedAlert}
+          />
+        </>
+      )}
+    </div>
+  );
+}

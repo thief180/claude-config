@@ -1,0 +1,20 @@
+C:\>cd C:\projects\proyectoprueba\claude-web-ui
+
+C:\projects\proyectoprueba\claude-web-ui>docker compose build --no-cache && docker compose up -d
+[+] Building 0.0s (0/0)
+failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.
+
+
+C:\projects\proyectoprueba\claude-web-ui>docker compose build --no-cache && docker compose up -d
+[+] Building 0.0s (0/0)
+failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.
+
+
+C:\projects\proyectoprueba\claude-web-ui>docker exec -i claude-web-ui-app-1 python3 < matar.py
+The system cannot find the file specified.
+
+C:\projects\proyectoprueba\claude-web-ui>docker exec -i claude-web-ui-app-1 python3 < kill.py
+failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.
+
+C:\projects\proyectoprueba\claude-web-ui>docker exec -i -u node claude-web-ui-app-1 sh -c "tr -d '\r' | sh" < create.sh
+failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.

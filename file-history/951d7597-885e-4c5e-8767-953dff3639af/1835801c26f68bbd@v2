@@ -1,0 +1,488 @@
+{
+  "project": "netsword",
+  "description": "Suite de protección de red: monitor de tráfico, IDS/IPS, WiFi security, hardening local, threat intel — con enfoque en protección demostrable, operación segura y privacidad por diseño",
+  "pipeline": [
+    "strategy-threat-model",
+    "strategy-product-scope",
+    "strategy-architect",
+    "strategy-planning",
+    "strategy-spec",
+    "validation-threat-intel",
+    "validation-vuln-research",
+    "validation-competitive",
+    "build-core-engine",
+    "build-control-plane",
+    "build-wifi-module",
+    "build-local-hardening",
+    "build-dashboard",
+    "build-agents",
+    "validation-efficacy",
+    "launch-certifications",
+    "launch-docs",
+    "launch-outreach",
+    "growth-threat-feed"
+  ],
+  "stepSkills": {
+    "strategy-threat-model": "c-level:project-planning",
+    "strategy-product-scope": "c-level:project-specification",
+    "strategy-architect": "c-level:project-planning",
+    "strategy-planning": "c-level:project-planning",
+    "strategy-spec": "c-level:project-specification",
+    "validation-threat-intel": "c-level:deep-research",
+    "validation-vuln-research": "c-level:market-research",
+    "validation-competitive": "c-level:competitive-intel",
+    "build-core-engine": "c-level:project-execution",
+    "build-control-plane": "c-level:project-execution",
+    "build-wifi-module": "c-level:project-execution",
+    "build-local-hardening": "c-level:project-execution",
+    "build-dashboard": "c-level:impeccable",
+    "build-agents": "c-level:dispatching-parallel-agents",
+    "validation-efficacy": "c-level:project-execution",
+    "launch-certifications": "c-level:project-execution",
+    "launch-docs": "c-level:copywriter",
+    "launch-outreach": "c-level:lead-gen",
+    "growth-threat-feed": "c-level:analytics-engineer"
+  },
+  "models": {
+    "primary": {
+      "name": "fable",
+      "alias": "MODEL",
+      "description": "Modelo principal para tareas complejas: arquitectura, planificación, especificación, decisiones críticas, código core",
+      "effort": "high"
+    },
+    "subagents": {
+      "light": {
+        "name": "haiku",
+        "description": "Tareas ligeras y repetitivas: linting, formateo, extracción simple, validaciones rápidas, resúmenes",
+        "effort": "low"
+      },
+      "medium": {
+        "name": "sonnet",
+        "description": "Tareas medias: investigación web, análisis de logs, generación de tests, documentación, refactoring localizado",
+        "effort": "medium"
+      },
+      "heavy": {
+        "name": "opus",
+        "description": "Tareas complejas pero delegables: debugging profundo, análisis de seguridad, optimización de performance, review de arquitectura",
+        "effort": "medium"
+      }
+    },
+    "routing": {
+      "c-level:project-planning": "primary",
+      "c-level:project-specification": "primary",
+      "c-level:project-execution": {
+        "default": "subagents.medium",
+        "core-engine": "primary",
+        "control-plane": "primary",
+        "wifi-module": "subagents.heavy",
+        "local-hardening": "subagents.heavy",
+        "dashboard": "subagents.medium",
+        "agents": "subagents.heavy",
+        "validation-efficacy": "subagents.heavy",
+        "certifications": "primary",
+        "docs": "subagents.light",
+        "outreach": "subagents.medium",
+        "threat-feed": "subagents.medium"
+      },
+      "c-level:deep-research": "subagents.heavy",
+      "c-level:market-research": "subagents.medium",
+      "c-level:competitive-intel": "subagents.medium",
+      "c-level:lead-gen": "subagents.medium",
+      "c-level:dispatching-parallel-agents": "subagents.medium",
+      "c-level:impeccable": "primary",
+      "c-level:copywriter": "subagents.light",
+      "c-level:analytics-engineer": "subagents.medium",
+      "c-level:compliance-validator": "subagents.medium",
+      "c-level:brand": "subagents.light"
+    },
+    "fallback": {
+      "on_rate_limit": "downgrade_and_wait",
+      "downgrade_path": ["primary", "subagents.heavy", "subagents.medium", "subagents.light"],
+      "max_retries_per_model": 2,
+      "backoff_ms": 5000,
+      "rate_limit_429_wait_hours": 2
+    },
+    "concurrency": {
+      "primary_max": 1,
+      "subagents_light_max": 1,
+      "subagents_medium_max": 1,
+      "subagents_heavy_max": 1,
+      "sequential_execution": true,
+      "no_parallel_subagents": true,
+      "no_repetitive_commands": true
+    },
+    "effort_policy": {
+      "high_rate_limit_tasks": "low",
+      "default": "medium"
+    }
+  },
+  "execution": {
+    "pre_start": "/graphify && /ponytail",
+    "sequential": true,
+    "rate_limit_handling": {
+      "on_429": "wait_2_hours_then_retry",
+      "max_wait_retries": 3
+    },
+    "token_optimization": {
+      "enabled": true,
+      "rtk": {
+        "enabled": true,
+        "mode": "aggressive",
+        "cache_strategy": "lru",
+        "max_cache_size_mb": 100,
+        "deduplicate_context": true,
+        "compress_history": true,
+        "strip_redundant_whitespace": true,
+        "use_references_over_inlining": true
+      },
+      "ponytail": {
+        "level": "full",
+        "auto_apply": true,
+        "strip_ai_tells": true,
+        "concise_outputs": true,
+        "minimize_explanations": true,
+        "single_pass_edits": true
+      }
+    }
+  },
+  "work_items": [
+    {
+      "id": "strategy-threat-model",
+      "title": "Threat modeling completo (STRIDE/PASTA) y arquitectura de confianza cero",
+      "status": "completed",
+      "step": 0,
+      "acceptance": [
+        "Diagrama de flujo de datos (DFD) con zonas de confianza por perfil de despliegue",
+        "Matriz STRIDE por componente del sistema (engine, agent, controller, dashboard)",
+        "Arquitectura zero-trust documentada (ADR) siguiendo NIST SP 800-207",
+        "Definición de superficies de ataque: Internet, WiFi, LAN, Bluetooth, supply chain",
+        "Modelo de adversarios por perfil: script kiddie, criminal organizado, APT, insider",
+        "Supuestos de confianza y límites explícitos (qué NO protege: phishing, SaaS, OT/IoT, físico)"
+      ],
+      "completedAt": "2026-11-25T00:00:00Z",
+      "deliverables": [
+        "THREAT_MODEL.md",
+        "ADR/003-zero-trust-architecture.md"
+      ]
+    },
+    {
+      "id": "strategy-product-scope",
+      "title": "Definición de alcance MVP: perfil de cliente, activos, adversarios, límites, privacidad",
+      "status": "completed",
+      "step": 1,
+      "dependsOn": ["strategy-threat-model"],
+      "acceptance": [
+        "Perfil de cliente MVP definido (ej: pyme 50-500 endpoints, redes administradas, equipo IT pequeño)",
+        "Activos a proteger inventariados: red, endpoints, identidad, datos en tránsito",
+        "Adversarios en scope vs out-of-scope documentados con justificación",
+        "Requisitos de privacidad por diseño: minimización, retención, consentimiento, DSR, residencia",
+        "Matriz de visibilidad: qué ve cada sensor, qué NO ve (puntos ciegos por cifrado, roaming, redes no administradas)",
+        "Criterios de salida MVP: 1 sensor tipo, 5 detecciones prioritarias validadas, deploy/actualización segura"
+      ],
+      "completedAt": "2026-11-25T00:00:00Z",
+      "deliverables": [
+        "PRODUCT_SCOPE.md"
+      ]
+    },
+    {
+      "id": "strategy-architect",
+      "title": "Arquitectura técnica: stack, protocolos, deployment model, control plane security",
+      "status": "completed",
+      "step": 2,
+      "dependsOn": ["strategy-product-scope"],
+      "acceptance": [
+        "Stack justificado por módulo: Rust (engine), Go (agent/controller), WASM (plugins), eBPF/XDP (kernel)",
+        "Arquitectura: agent (edge/endpoint) + controller (management) + threat intel pipeline",
+        "Modelo de despliegue: edge (router/OpenWrt), endpoint (Linux/Win/macOS), cloud-hybrid",
+        "Story de datos: captura → parsing → detection → response → telemetry con límites de retención",
+        "Control plane security: identidad fuerte agentes (mTLS/SPIFFE), RBAC, MFA admin, rotación credenciales, aislamiento multi-tenant",
+        "Anti-tampering agentes: integridad binaria, secure boot/updates, watchdog, alerta manipulación",
+        "Modo degradado seguro: funcionamiento sin controller, cache local reglas, fail-open/closed configurable"
+      ],
+      "completedAt": "2026-11-25T00:00:00Z",
+      "deliverables": [
+        "ADR/001-stack-selection.md",
+        "ADR/002-deployment-model.md",
+        "ADR/004-control-plane-security.md"
+      ]
+    },
+    {
+      "id": "strategy-planning",
+      "title": "Plan por fases con validación paralela temprana: MVP → v1 → v2",
+      "status": "completed",
+      "step": 3,
+      "dependsOn": ["strategy-architect"],
+      "acceptance": [
+        "Fases con hitos medibles, exit criteria y dueños asignados",
+        "Validación paralela temprana: lab autorizado + PCAPs versionados desde fase 1",
+        "Matriz de compatibilidad por módulo: OS, kernel, NIC, WiFi driver, eBPF features",
+        "Riesgos técnicos con mitigaciones: eBPF compat, WiFi driver frag, FP rate, TLS visibility, supply chain",
+        "Plan de testing: unit, integration, red-team, fuzzing (corpus, duración, cobertura, sanitizers), chaos",
+        "SLA vuln response: parcheo crítico <72h, staged rollouts, rollback automático, SBOM/SLSA"
+      ],
+      "completedAt": "2026-11-25T00:00:00Z",
+      "deliverables": [
+        "PLANNING.md"
+      ]
+    },
+    {
+      "id": "strategy-spec",
+      "title": "SPEC.md funcional y no-funcional con condiciones de medición explícitas",
+      "status": "completed",
+      "step": 4,
+      "dependsOn": ["strategy-planning"],
+      "acceptance": [
+        "User stories de seguridad con criterios medibles (ej: 'detectar ARP spoofing en <100ms en LAN administrada')",
+        "NFRs con condiciones: hardware, tráfico, reglas, topología, metodología (ej: >10Gbps en NIC X con Y reglas)",
+        "FPR medido por entorno y tipo de alerta, con denominador, periodo y conjunto de validación definidos",
+        "Métricas adicionales: pérdida paquetes, CPU, latencia p50/p95/p99, time-to-detect, time-to-respond",
+        "API contracts: REST/gRPC controller, plugin SDK, versionado semántico, compatibilidad hacia atrás",
+        "Threat intel schema: STIX/TAXII 2.1, MISP, OpenIOC con procedencia, confianza, expiración, revocación"
+      ],
+      "completedAt": "2026-11-26T00:00:00Z",
+      "deliverables": [
+        "SPEC.md"
+      ]
+    },
+    {
+      "id": "validation-threat-intel",
+      "title": "Investigación threat landscape: TTPs (MITRE ATT&CK vX.Y), CVE trends, exploit kits activos",
+      "status": "active",
+      "step": 5,
+      "dependsOn": ["strategy-spec"],
+      "acceptance": [
+        "Mapa MITRE ATT&CK vX.Y → coverage planeado por módulo (técnica → sensor → telemetría → detección → respuesta → prueba)",
+        "Top 50 CVEs últimos 12 meses relevantes a red/WiFi/local con CWE y exploitability",
+        "Fuentes threat intel validadas: AlienVault OTX, Abuse.ch, MISP communities, vendor advisories",
+        "Decisión build vs buy para threat intel feeds con análisis costo/beneficio y riesgo proveedor",
+        "Versión ATT&CK fijada y proceso de actualización periódica documentado"
+      ]
+    },
+    {
+      "id": "validation-vuln-research",
+      "title": "Validación de vectores de ataque reales con lab reproductible",
+      "status": "pending",
+      "step": 6,
+      "dependsOn": ["validation-threat-intel"],
+      "acceptance": [
+        "Lab de reproducción documentado: PCAPs versionados, scripts, configuraciones, topologías",
+        "Efectividad de mitigaciones conocidas vs gaps por vector (tabla con evidencia)",
+        "Priorización detecciones por prevalencia + impacto + factibilidad implementación",
+        "PoC de al menos 5 vectores críticos end-to-end con métricas de detección",
+        "Análisis de riesgo por mitigación: PMKID (exposición material sensible), TCP reset (falsificación), eBPF kill (permisos)"
+      ]
+    },
+    {
+      "id": "validation-competitive",
+      "title": "Análisis competitivo con matriz feature/gap y diferenciadores verificables",
+      "status": "pending",
+      "step": 7,
+      "dependsOn": ["validation-vuln-research"],
+      "acceptance": [
+        "Matriz feature/gap vs 10+ competidores (Zeek, Suricata, Wazuh, CrowdStrike, SentinelOne, Darktrace, Kismet, WIDS comerciales)",
+        "Diferenciadores técnicos con evidencia: eBPF kernel-level, unified Internet+WiFi+Local, WASM plugins, privacy-by-design",
+        "Posicionamiento: open-core vs SaaS vs appliance con justificación por segmento",
+        "Pricing model validation con 5+ prospects y análisis legal por jurisdicción",
+        "Análisis de licensing: AGPLv3 engine, BSL enterprise — implicaciones comerciales y de adopción"
+      ]
+    },
+    {
+      "id": "build-core-engine",
+      "title": "Core engine: captura (AF_XDP/eBPF), parsing (Zeek-style), detección (Sigma/YARA/custom DSL), respuesta",
+      "status": "pending",
+      "step": 8,
+      "dependsOn": ["validation-competitive"],
+      "acceptance": [
+        "Engine Rust/Go: >10Gbps line rate en commodity NIC (AF_XDP) — medido con hardware/tráfico/metodología definidos",
+        "Protocol parsers: Ethernet, IP, TCP, UDP, DNS, HTTP, TLS (SNI/JA3), DHCP, ARP, NDP, mDNS",
+        "Rule engine: Sigma + custom DSL, hot-reload, unit tests por regla, linting, versionado",
+        "Response actions: observacional por defecto; disruptivas (drop, reset, quarantine) requieren política explícita + aprobación",
+        "Telemetry: OpenTelemetry (metrics, traces, logs), structured JSON, minimización campos sensibles",
+        "Fuzzing: cargo-fuzz/go-fuzz en parsers — corpus, duración, cobertura, sanitizers, gestión hallazgos, block releases en critical/high",
+        "Visibilidad TLS documentada: qué se ve (SNI, JA3, cert metadata), qué NO (contenido), limitaciones por sensor"
+      ]
+    },
+    {
+      "id": "build-control-plane",
+      "title": "Control plane seguro: identidad, RBAC, MFA, auditoría, configuración, recuperación",
+      "status": "pending",
+      "step": 9,
+      "dependsOn": ["build-core-engine"],
+      "acceptance": [
+        "Identidad fuerte agentes/servicios: mTLS, SPIFFE/SPIRE, cert rotation automática",
+        "RBAC granular: roles (admin, analyst, viewer), permisos por recurso/acción, MFA obligatorio admin",
+        "Logging auditoría inmutable: todas las acciones admin, cambios config, respuesta disruptiva, acceso datos",
+        "Configuración mínima por defecto: deny-by-default, explicit allow, versionado config, drift detection",
+        "Recuperación: backup/restore config, disaster recovery probado, RTO/RPO definidos",
+        "Modo simulación (dry-run): todas las acciones disruptivas probadas sin efecto real, reporte impacto estimado"
+      ]
+    },
+    {
+      "id": "build-wifi-module",
+      "title": "Módulo WiFi: monitor mode, rogue AP, deauth/flood, PMKID, WPA3 SAE, client fingerprinting",
+      "status": "pending",
+      "step": 10,
+      "dependsOn": ["build-control-plane"],
+      "acceptance": [
+        "Matriz compatibilidad validada: mt76, ath9k/ath10k/ath11k, iwlwifi, rtl88xx — por kernel version y regulatory domain",
+        "Channel hopping: dwell time optimizado, regulatory compliance (ETSI/FCC/IC), DFS/TPC support",
+        "Detecciones con evidencia: evil twin (BSSID/SSID mismatch + signal analysis), KRACK replay, PMKID (sin capturar handshake completo), beacon/auth flood",
+        "Client profiling: MAC randomization detection (OUI analysis, sequence numbers), probe request analysis",
+        "Integración engine: WiFi frames → parsers → rules → alerts unificados con MITRE tags",
+        "Privacidad: NO captura handshakes completos por defecto, hashing MAC opcional, retención corta probe requests"
+      ]
+    },
+    {
+      "id": "build-local-hardening",
+      "title": "Hardening local: ARP/NDP inspection, DHCP snooping, mDNS, SMB/NetBIOS, lateral movement, canaries",
+      "status": "pending",
+      "step": 11,
+      "dependsOn": ["build-wifi-module"],
+      "acceptance": [
+        "eBPF programs por OS: XDP (ARP/NDP), TC (DHCP), kprobe/uprobe (syscalls sospechosos) — matrix Linux/Win/macOS",
+        "Canary tokens: archivos, credenciales, puertos, honey-services (SSH, RDP, SMB) — deployment automático",
+        "Lateral movement detection: Pass-the-Hash, DCOM, WMI, SMB admin shares, Kerberos delegation abuse",
+        "Auto-remediation: acciones observacionales por defecto; disruptivas (port shutdown, VLAN quarantine, process kill) con política explícita + aprobación",
+        "Windows/Linux/macOS parity: feature matrix por OS, gaps documentados, roadmap",
+        "Endpoint agent security: anti-tampering, self-health, signed updates, minimal privileges"
+      ]
+    },
+    {
+      "id": "build-dashboard",
+      "title": "Dashboard: topología real-time, alert timeline, threat hunt, MITRE heatmap, compliance reports",
+      "status": "pending",
+      "step": 12,
+      "dependsOn": ["build-local-hardening"],
+      "acceptance": [
+        "Stack: React 18, TypeScript, TanStack Query, WebSocket real-time, accesibilidad WCAG 2.1 AA",
+        "Topología interactiva: grafo fuerza-dirigida (Cytoscape/D3), capas Internet/WiFi/LAN, asset inventory overlay",
+        "Alert timeline: filtros MITRE, severity, source, clickable heatmap, explainability (por qué alertó)",
+        "Threat hunt: query builder KQL-style, saved hunts, export STIX, scheduled hunts con alertas",
+        "Compliance reports: SOC2 evidence, GDPR DPIA, PCI-DSS network segmentation, audit trail export",
+        "Privacidad UI: redacción datos sensibles por rol, consentimiento telemetría, export/borrado datos usuario"
+      ]
+    },
+    {
+      "id": "build-agents",
+      "title": "Agentes especializados: enricher, FP tuner (explicable), baseliner, playbook runner (SOAR-lite)",
+      "status": "pending",
+      "step": 13,
+      "dependsOn": ["build-dashboard"],
+      "acceptance": [
+        "Agent framework: WASM plugins, sandboxed, hot-reload, resource limits (CPU/mem/time), signature verification",
+        "Enricher: MaxMind GeoIP, ASN, AbuseIPDB, VirusTotal, AlienVault OTX — cache local, TTL, rate limiting, privacidad",
+        "FP tuner: reglas explicables primero (threshold config, allowlist, suppressión por contexto); ML (isolation forest) solo advisory, feedback loop auditado, re-entrenamiento con datos separados",
+        "Baseliner: EWMA por métrica/host, alerta desviación >3σ configurable, seasonality awareness, baseline versionado",
+        "Playbook runner: YAML/STIX playbooks, acciones: block, isolate, notify, enrich, ticket (Jira/Linear/GitHub) — approval gates para disruptivas",
+        "Explainability: cada decisión automatizada trazable a regla/umbral/evidencia, audit log completo"
+      ]
+    },
+    {
+      "id": "validation-efficacy",
+      "title": "Validación continua de eficacia: red team, FP rate, regression, chaos, explainability",
+      "status": "pending",
+      "step": 14,
+      "dependsOn": ["build-agents"],
+      "acceptance": [
+        "Red team interno continuo: escenarios MITRE priorizados, calendario, hallazgos → reglas → regression",
+        "FP rate por entorno y tipo de alerta: medido semanalmente, target <0.1% por tipo, alerta si supera umbral",
+        "Regression testing: PCAPs versionados (normal + adversario), CI gate en cada PR, performance benchmarks",
+        "Chaos engineering: agent crash, controller down, network partition, feed corruption — recovery verificado",
+        "Explainability audit: muestra aleatoria decisiones automatizadas → explicación humana → métrica calidad",
+        "Eficacia report: detection rate por técnica MITRE, time-to-detect, time-to-respond, coverage trend"
+      ]
+    },
+    {
+      "id": "launch-certifications",
+      "title": "Certificaciones y auditorías: pentest, code audit, FIPS, Common Criteria, SOC2 — con matriz controles",
+      "status": "pending",
+      "step": 15,
+      "dependsOn": ["validation-efficacy"],
+      "acceptance": [
+        "Pentest externo: scope definido, 0 critical/high, <5 medium remediados, retest incluido",
+        "Code audit: memory safety (Rust), logic flaws, supply chain, crypto implementation — firmas Trail of Bits o equivalente",
+        "FIPS 140-3: solo si requerido por cliente gov — módulo crypto validado (aws-lc-rs/boringssl), boundary documentada",
+        "Common Criteria EAL2+: ST escrito, evaluación iniciada, assurance continuity plan",
+        "SOC2 Type II: matriz controles CC6.1-CC6.8, CC7.1-CC7.5 mapeada a evidencia desde day 1, auditor anual",
+        "Supply chain: SBOM CycloneDX firmado, SLSA level 2, reproducible builds, cosign/sigstore verification"
+      ]
+    },
+    {
+      "id": "launch-docs",
+      "title": "Documentación completa: architecture, deployment, API, rule writing, threat model, hardening, privacy",
+      "status": "pending",
+      "step": 16,
+      "dependsOn": ["launch-certifications"],
+      "acceptance": [
+        "Docs-as-code: Markdown + MkDocs Material, versionado con código, CI validation",
+        "Quickstarts: Docker (5 min), Kubernetes (Helm), OpenWrt (opkg), binary — con verified checksums",
+        "API: OpenAPI 3.1 + gRPC protobuf, ejemplos curl/Go/Python, SDKs, versioning policy",
+        "Rule writing: tutorial Sigma + custom DSL, testing framework, CI validation, contrib guide",
+        "Threat model público (sanitizado), hardening checklist por OS, privacy guide (minimización, retención, DSR)",
+        "Runbooks: incident response, agent deployment, certificate rotation, disaster recovery"
+      ]
+    },
+    {
+      "id": "launch-outreach",
+      "title": "Launch outreach: bug bounty, MSPs/VARs, enterprise PoC, conferences, content marketing",
+      "status": "pending",
+      "step": 17,
+      "dependsOn": ["launch-docs"],
+      "acceptance": [
+        "Bug bounty: HackerOne/Intigriti, scope claro, rewards ($500-$10k), triage SLA <72h, safe harbor",
+        "MSP/VAR program: revenue share, training/certificación, NFR licenses, co-marketing, deal registration",
+        "Enterprise PoC: 30-day guided, success criteria medibles, reference architecture, dedicated SE",
+        "Conferences: 2 CFPs aceptados/año (Black Hat, DEF CON, BSides), talk rehearse, technical content",
+        "Content: 12 technical blogs/año (detection engineering, eBPF, WiFi security, privacy), SEO + distribution"
+      ]
+    },
+    {
+      "id": "growth-threat-feed",
+      "title": "Threat intel platform: colectores, enrichment, STIX/TAXII, MISP, attribution (hipótesis), monetization",
+      "status": "pending",
+      "step": 18,
+      "dependsOn": ["launch-outreach"],
+      "acceptance": [
+        "Colectores: 5+ honeypots (Cowrie, Dionaea, ConPot), spam traps, CT log monitor — segregados, hardening",
+        "Pipeline: Kafka/Fluent Bit → enrichment (VT, OTX, PassiveTotal) → dedup → STIX 2.1 → TAXII 2.1 — provenance tracking",
+        "MISP instance: comunidades privadas + públicas, sync automático, objetos custom, sharing groups",
+        "Attribution: clustering infra (SSL certs, WHOIS, passive DNS) → hipótesis con confidence scoring + evidencia, NO conclusión",
+        "Feed monetization: free (1000 IOCs/día), pro (real-time, enrichment, API), enterprise (private feed, SLA, support)",
+        "Anti-poisoning: validación fuentes, scoring confianza, expiración automática, revocación, auditoría procedencia"
+      ]
+    }
+  ],
+  "settings": {
+    "indefinite": false,
+    "maxRetries": 3,
+    "tokenBudgetPerCycle": 15000,
+    "contextBudgetPercent": 50,
+    "alertOnFailure": true,
+    "githubIssueOnFailure": false,
+    "nonInteractive": true,
+    "autoApprove": false,
+    "defaultAnswers": {
+      "confirm": "yes",
+      "choice": "first",
+      "input": "default",
+      "continue": "yes"
+    },
+    "skillFlags": {
+      "c-level:project-planning": "--non-interactive --minimal --sequential",
+      "c-level:project-specification": "--auto --concise --sequential",
+      "c-level:project-execution": "--yes --concise --sequential --effort low",
+      "c-level:impeccable": "--non-interactive --minimal --sequential",
+      "c-level:brand": "--auto --sequential",
+      "c-level:deep-research": "--quick --sequential --effort low",
+      "c-level:market-research": "--quick --sequential --effort low",
+      "c-level:competitive-intel": "--quick --sequential --effort low",
+      "c-level:lead-gen": "--quick --sequential --effort low",
+      "c-level:dispatching-parallel-agents": "--non-interactive --sequential",
+      "c-level:compliance-validator": "--non-interactive --sequential",
+      "c-level:analytics-engineer": "--non-interactive --concise --sequential",
+      "c-level:copywriter": "--non-interactive --concise --sequential",
+      "ponytail": "--full --auto --strip-ai-tells --concise --single-pass",
+      "rtk": "--aggressive --lru --dedupe --compress --strip-whitespace --refs-over-inline"
+    }
+  }
+}

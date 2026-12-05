@@ -1,0 +1,326 @@
+#!/usr/bin/env python
+"""
+Composio Setup Script for Perfume Marketing Automation.
+
+This script helps configure Composio integration for Instagram and Facebook.
+Run after installing dependencies and setting COMPOSIO_API_KEY.
+
+IMPORTANT: You need your Composio API KEY (not connection key):
+- Get it from: https://app.composio.dev/settings/api-keys
+- Format: typically starts with 'ak_' (not 'ck_' which is a connection key)
+
+Usage:
+    python scripts/setup_composio.py --api-key ak_... --entity-id default
+    python scripts/setup_composio.py --check-connections
+    python scripts/setup_composio.py --test-instagram-post
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from instagram.composio_client import (
+    ComposioInstagramAuth,
+    ComposioInstagramClient,
+    create_composio_auth,
+    create_composio_client,
+)
+
+
+def print_api_key_help():
+    """Print help for getting the correct API key"""
+    print("\n[KEY] Getting your Composio API Key:")
+    print("   1. Go to: https://app.composio.dev/settings/api-keys")
+    print("   2. Create a new API key (format: ak_xxx...)")
+    print("   3. Copy the key and use it with --api-key or set COMPOSIO_API_KEY env var")
+    print("   ")
+    print("   Note: Keys starting with 'ck_' are CONNECTION keys, not API keys.")
+    print("   You need the PROJECT API KEY from Settings > API Keys.")
+
+
+def check_connections(api_key: str, entity_id: str = "default") -> bool:
+    """Check Composio connection status for Instagram and Facebook"""
+    print(f"\n[CHECK] Checking Composio connections for entity: {entity_id}")
+    print("=" * 60)
+
+    auth = create_composio_auth(api_key=api_key, entity_id=entity_id)
+    statuses = auth.list_connections()
+
+    all_connected = True
+    for status in statuses:
+        icon = "[OK]" if status.connected else "[FAIL]"
+        print(f"{icon} {status.app_name.upper()}: {status.status}")
+        if status.connected:
+            print(f"   Account: @{status.account_name} ({status.account_id})")
+            if status.scopes:
+                print(f"   Scopes: {', '.join(status.scopes)}")
+        else:
+            print(f"   Error: {status.error or 'Not connected'}")
+            all_connected = False
+
+    return all_connected
+
+
+def test_instagram_post(api_key: str, entity_id: str = "default") -> bool:
+    """Test Instagram publishing via Composio"""
+    print("\n[IG] Testing Instagram post via Composio")
+    print("=" * 60)
+
+    client = create_composio_client(api_key=api_key, entity_id=entity_id)
+
+    # Check connection first
+    auth = create_composio_auth(api_key=api_key, entity_id=entity_id)
+    ig_status = auth.get_connection_status("instagram")
+
+    if not ig_status.connected:
+        print("[FAIL] Instagram not connected. Run OAuth first:")
+        auth_url = auth.initiate_oauth("instagram")
+        print(f"   Open: {auth_url}")
+        return False
+
+    print(f"[OK] Connected as @{ig_status.account_name}")
+
+    # Test with a sample image URL (using a placeholder)
+    # In production, use your actual CDN/media URL
+    test_media_url = "https://images.unsplash.com/photo-1541643600914-78b084683601?w=1080"
+    test_caption = """Testing Composio integration for perfume marketing
+
+This is an automated test post from our perfume marketing automation system.
+
+#perfume #fragrance #perfumelovers #test #automation #composio #ad"""
+
+    print(f"\n[PUBLISH] Publishing test post...")
+    print(f"   Media: {test_media_url}")
+    print(f"   Caption: {test_caption[:80]}...")
+
+    try:
+        result = client.publish_media(
+            media_url=test_media_url,
+            caption=test_caption,
+        )
+
+        if result.success:
+            print(f"\n[OK] Post published successfully!")
+            print(f"   Post ID: {result.post_id}")
+            print(f"   Permalink: {result.permalink}")
+            return True
+        else:
+            print(f"\n[FAIL] Post failed: {result.error}")
+            return False
+    except Exception as e:
+        print(f"\n[FAIL] Exception: {e}")
+        return False
+
+
+def test_facebook_campaign(api_key: str, entity_id: str = "default") -> bool:
+    """Test Facebook campaign creation via Composio"""
+    print("\n[FB] Testing Facebook campaign creation via Composio")
+    print("=" * 60)
+
+    client = create_composio_client(api_key=api_key, entity_id=entity_id)
+
+    # Check connection
+    auth = create_composio_auth(api_key=api_key, entity_id=entity_id)
+    fb_status = auth.get_connection_status("facebook")
+
+    if not fb_status.connected:
+        print("[FAIL] Facebook not connected. Run OAuth first:")
+        auth_url = auth.initiate_oauth("facebook")
+        print(f"   Open: {auth_url}")
+        return False
+
+    print(f"[OK] Connected as {fb_status.account_name}")
+    print(f"   Pages: {auth.get_facebook_page_ids()}")
+
+    # Test campaign creation (PAUSED by default)
+    try:
+        print("\n[CREATE] Creating test campaign (PAUSED)...")
+        result = client.create_campaign(
+            name="Test Campaign - Perfume Marketing",
+            objective="CONVERSIONS",
+            budget=10.00,
+            daily_budget=True,
+            status="PAUSED",
+        )
+
+        if result.get("success") or result.get("id"):
+            print(f"[OK] Campaign created: {result.get('id')}")
+            # Clean up - delete test campaign
+            # client.update_campaign_status(result.get('id'), "DELETED")
+            return True
+        else:
+            print(f"[FAIL] Campaign creation failed: {result}")
+            return False
+    except Exception as e:
+        print(f"\n[FAIL] Exception: {e}")
+        return False
+
+
+def get_account_info(api_key: str, entity_id: str = "default"):
+    """Get connected account information"""
+    print("\n[INFO] Account Information")
+    print("=" * 60)
+
+    client = create_composio_client(api_key=api_key, entity_id=entity_id)
+    info = client.get_account_info()
+
+    print("\nInstagram:")
+    ig = info["instagram"]
+    if ig["connected"]:
+        print(f"  [OK] @{ig['account_name']} (ID: {ig['account_id']})")
+        print(f"  Business Account: {ig['business_account_id']}")
+    else:
+        print(f"  [FAIL] Not connected")
+
+    print("\nFacebook:")
+    fb = info["facebook"]
+    if fb["connected"]:
+        print(f"  [OK] {fb['account_name']} (ID: {fb['account_id']})")
+        print(f"  Pages: {fb['page_ids']}")
+    else:
+        print(f"  [FAIL] Not connected")
+
+
+def init_oauth(api_key: str, entity_id: str, app: str):
+    """Initiate OAuth flow for an app"""
+    auth = create_composio_auth(api_key=api_key, entity_id=entity_id)
+    redirect_url = os.getenv("COMPOSIO_REDIRECT_URI", "http://localhost:8000/callback")
+
+    print(f"\n[OAUTH] Initiating OAuth for {app.upper()}")
+    print("=" * 60)
+    print(f"Redirect URI: {redirect_url}")
+    print("\nOpening browser for authorization...")
+
+    auth_url = auth.initiate_oauth(app, redirect_url=redirect_url)
+    print(f"\n[URL] Authorization URL:")
+    print(f"   {auth_url}")
+    print(f"\n[WAIT] Waiting for authorization (timeout: 5 min)...")
+
+    if auth.wait_for_connection(app, timeout=300):
+        print(f"\n[OK] {app.upper()} connected successfully!")
+        status = auth.get_connection_status(app)
+        print(f"   Account: @{status.account_name} ({status.account_id})")
+    else:
+        print(f"\n[FAIL] Timeout waiting for {app} authorization")
+        print("   Check Composio dashboard for connection status")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Composio Setup for Perfume Marketing Automation",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Initial setup with API key (get from https://app.composio.dev/settings/api-keys)
+  python scripts/setup_composio.py --api-key ak_your_api_key_here --entity-id default
+
+  # Check connection status
+  python scripts/setup_composio.py --check-connections
+
+  # Test Instagram posting
+  python scripts/setup_composio.py --test-instagram-post
+
+  # Test Facebook campaign creation
+  python scripts/setup_composio.py --test-facebook-campaign
+
+  # Initiate OAuth for Instagram
+  python scripts/setup_composio.py --oauth instagram
+
+  # Get account info
+  python scripts/setup_composio.py --account-info
+        """
+    )
+
+    parser.add_argument(
+        "--api-key",
+        default=os.getenv("COMPOSIO_API_KEY"),
+        help="Composio API key (or set COMPOSIO_API_KEY env var)"
+    )
+    parser.add_argument(
+        "--entity-id",
+        default="default",
+        help="Composio entity ID (default: 'default')"
+    )
+    parser.add_argument(
+        "--check-connections",
+        action="store_true",
+        help="Check Instagram and Facebook connection status"
+    )
+    parser.add_argument(
+        "--test-instagram-post",
+        action="store_true",
+        help="Test Instagram publishing"
+    )
+    parser.add_argument(
+        "--test-facebook-campaign",
+        action="store_true",
+        help="Test Facebook campaign creation"
+    )
+    parser.add_argument(
+        "--oauth",
+        choices=["instagram", "facebook", "threads"],
+        help="Initiate OAuth flow for app"
+    )
+    parser.add_argument(
+        "--account-info",
+        action="store_true",
+        help="Get connected account information"
+    )
+    parser.add_argument(
+        "--redirect-uri",
+        default=os.getenv("COMPOSIO_REDIRECT_URI", "http://localhost:8000/callback"),
+        help="OAuth redirect URI"
+    )
+
+    args = parser.parse_args()
+
+    # Validate API key
+    if not args.api_key:
+        print("[FAIL] Error: COMPOSIO_API_KEY not provided")
+        print_api_key_help()
+        sys.exit(1)
+
+    # Check if key looks like a connection key (ck_) instead of API key (ak_)
+    if args.api_key.startswith("ck_"):
+        print("[WARN] Warning: The provided key starts with 'ck_' which is a connection key.")
+        print("       You need the PROJECT API KEY (starts with 'ak_') from Settings > API Keys.")
+        print_api_key_help()
+
+    # Set redirect URI
+    if args.redirect_uri:
+        os.environ["COMPOSIO_REDIRECT_URI"] = args.redirect_uri
+
+    # Execute requested action
+    if args.oauth:
+        init_oauth(args.api_key, args.entity_id, args.oauth)
+    elif args.check_connections:
+        check_connections(args.api_key, args.entity_id)
+    elif args.test_instagram_post:
+        test_instagram_post(args.api_key, args.entity_id)
+    elif args.test_facebook_campaign:
+        test_facebook_campaign(args.api_key, args.entity_id)
+    elif args.account_info:
+        get_account_info(args.api_key, args.entity_id)
+    else:
+        # Default: run all checks
+        print("[SETUP] Composio Setup - Full Check")
+        print("=" * 60)
+
+        get_account_info(args.api_key, args.entity_id)
+        check_connections(args.api_key, args.entity_id)
+
+        print("\n[NEXT] Next Steps:")
+        print("   1. If not connected: python scripts/setup_composio.py --oauth instagram")
+        print("   2. If not connected: python scripts/setup_composio.py --oauth facebook")
+        print("   3. Test posting: python scripts/setup_composio.py --test-instagram-post")
+        print("   4. Test ads: python scripts/setup_composio.py --test-facebook-campaign")
+
+
+if __name__ == "__main__":
+    main()

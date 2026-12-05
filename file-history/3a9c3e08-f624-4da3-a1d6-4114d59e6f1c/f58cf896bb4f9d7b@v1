@@ -1,0 +1,287 @@
+'use client';
+
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@kbeauty/ui-components/components/tabs';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { TrendingUp, TrendingDown, Minus, Package, DollarSign, Clock, AlertTriangle, Star } from 'lucide-react';
+import { cn } from '@kbeauty/ui-components/utils/cn';
+import { formatCurrency, formatPercent } from '@kbeauty/utils';
+
+interface SupplierPerformanceProps {
+  supplierId: string;
+  supplierName: string;
+  performance?: {
+    fillRate: number;
+    avgLeadTime: number;
+    defectRate: number;
+    onTimeDeliveryRate: number;
+    totalOrders: number;
+    completedOrders: number;
+    cancelledOrders: number;
+    totalRevenue: number;
+    avgOrderValue: number;
+    monthlyTrends: {
+      month: string;
+      orders: number;
+      revenue: number;
+      fillRate: number;
+      leadTime: number;
+    }[];
+    productPerformance: {
+      productId: string;
+      productName: string;
+      sku: string;
+      orders: number;
+      revenue: number;
+      fillRate: number;
+    }[];
+  };
+  isLoading?: boolean;
+  onClose: () => void;
+}
+
+export function SupplierPerformance({
+  supplierId,
+  supplierName,
+  performance,
+  isLoading = false,
+  onClose,
+}: SupplierPerformanceProps) {
+  if (isLoading || !performance) {
+    return (
+      <div className="flex flex-col h-full">
+        <div className="flex items-center justify-between border-b p-4">
+          <h1 className="text-2xl font-bold">Performance: {supplierName}</h1>
+          <Button variant="ghost" size="icon" onClick={onClose}>
+            <X className="h-5 w-5" />
+          </Button>
+        </div>
+        <div className="flex-1 flex items-center justify-center">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+        </div>
+      </div>
+    );
+  }
+
+  const { fillRate, avgLeadTime, defectRate, onTimeDeliveryRate, totalOrders, completedOrders, cancelledOrders, totalRevenue, avgOrderValue, monthlyTrends, productPerformance } = performance;
+
+  const getTrendIcon = (current: number, previous: number) => {
+    if (current > previous) return <TrendingUp className="h-4 w-4 text-green-600" />;
+    if (current < previous) return <TrendingDown className="h-4 w-4 text-red-600" />;
+    return <Minus className="h-4 w-4 text-muted-foreground" />;
+  };
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center justify-between border-b p-4">
+        <div>
+          <h1 className="text-2xl font-bold">Performance: {supplierName}</h1>
+          <p className="text-muted-foreground">Supplier performance metrics and trends</p>
+        </div>
+        <Button variant="ghost" size="icon" onClick={onClose}>
+          <X className="h-5 w-5" />
+        </Button>
+      </div>
+
+      <Tabs defaultValue="overview" className="flex-1 overflow-hidden">
+        <TabsList className="grid w-full grid-cols-3 border-b p-4">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="trends">Monthly Trends</TabsTrigger>
+          <TabsTrigger value="products">Product Performance</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="flex-1 overflow-y-auto p-4 space-y-6">
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-4">
+                  <div className="p-2 bg-blue-100 rounded-lg">
+                    <DollarSign className="h-5 w-5 text-blue-600" />
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">Total Revenue</p>
+                    <p className="text-xl font-bold">{formatCurrency(totalRevenue)}</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-4">
+                  <div className="p-2 bg-green-100 rounded-lg">
+                    <Package className="h-5 w-5 text-green-600" />
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">Total Orders</p>
+                    <p className="text-xl font-bold">{totalOrders}</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-4">
+                  <div className="p-2 bg-purple-100 rounded-lg">
+                    <DollarSign className="h-5 w-5 text-purple-600" />
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">Avg Order Value</p>
+                    <p className="text-xl font-bold">{formatCurrency(avgOrderValue)}</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-4">
+                <div className="flex items-center gap-4">
+                  <div className="p-2 bg-orange-100 rounded-lg">
+                    <Star className="h-5 w-5 text-orange-600" />
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">Completed Orders</p>
+                    <p className="text-xl font-bold">{completedOrders}</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <Card>
+              <CardContent className="p-6 text-center">
+                <div className="text-4xl font-bold text-blue-600 mb-2">{formatPercent(fillRate / 100)}</div>
+                <p className="text-sm text-muted-foreground">Fill Rate</p>
+                <p className="text-xs text-green-600 mt-1">Target: > 95%</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-6 text-center">
+                <div className="text-4xl font-bold text-green-600 mb-2">{avgLeadTime.toFixed(1)} days</div>
+                <p className="text-sm text-muted-foreground">Avg Lead Time</p>
+                <p className="text-xs text-green-600 mt-1">Target: < 7 days</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-6 text-center">
+                <div className="text-4xl font-bold text-red-600 mb-2">{formatPercent(defectRate / 100)}</div>
+                <p className="text-sm text-muted-foreground">Defect Rate</p>
+                <p className="text-xs text-red-600 mt-1">Target: < 2%</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-6 text-center">
+                <div className="text-4xl font-bold text-purple-600 mb-2">{formatPercent(onTimeDeliveryRate / 100)}</div>
+                <p className="text-sm text-muted-foreground">On-Time Delivery</p>
+                <p className="text-xs text-green-600 mt-1">Target: > 98%</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Order Status Breakdown</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="grid gap-4 md:grid-cols-3">
+                <div className="p-4 bg-green-50 rounded-lg">
+                  <p className="text-2xl font-bold text-green-600">{completedOrders}</p>
+                  <p className="text-sm text-muted-foreground">Completed</p>
+                </div>
+                <div className="p-4 bg-yellow-50 rounded-lg">
+                  <p className="text-2xl font-bold text-yellow-600">{totalOrders - completedOrders - cancelledOrders}</p>
+                  <p className="text-sm text-muted-foreground">In Progress</p>
+                </div>
+                <div className="p-4 bg-red-50 rounded-lg">
+                  <p className="text-2xl font-bold text-red-600">{cancelledOrders}</p>
+                  <p className="text-sm text-muted-foreground">Cancelled</p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="trends" className="flex-1 overflow-y-auto p-4 space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle>Monthly Performance Trends</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b text-left text-sm text-muted-foreground">
+                      <th className="pb-2">Month</th>
+                      <th className="pb-2 text-right">Orders</th>
+                      <th className="pb-2 text-right">Revenue</th>
+                      <th className="pb-2 text-right">Fill Rate</th>
+                      <th className="pb-2 text-right">Lead Time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {monthlyTrends.map((trend, index) => {
+                      const prev = monthlyTrends[index + 1];
+                      return (
+                        <tr key={trend.month} className="border-b">
+                          <td className="py-3 font-medium">{trend.month}</td>
+                          <td className="py-3 text-right">{trend.orders}</td>
+                          <td className="py-3 text-right">{formatCurrency(trend.revenue)}</td>
+                          <td className="py-3 text-right">
+                            <span className="flex items-center justify-end gap-1">
+                              {formatPercent(trend.fillRate / 100)}
+                              {prev && getTrendIcon(trend.fillRate, prev.fillRate)}
+                            </span>
+                          </td>
+                          <td className="py-3 text-right">
+                            <span className="flex items-center justify-end gap-1">
+                              {trend.leadTime.toFixed(1)} days
+                              {prev && getTrendIcon(prev.leadTime, trend.leadTime)}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="products" className="flex-1 overflow-y-auto p-4 space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle>Product Performance</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b text-left text-sm text-muted-foreground">
+                      <th className="pb-2">Product</th>
+                      <th className="pb-2">SKU</th>
+                      <th className="pb-2 text-right">Orders</th>
+                      <th className="pb-2 text-right">Revenue</th>
+                      <th className="pb-2 text-right">Fill Rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {productPerformance.map((product) => (
+                      <tr key={product.productId} className="border-b">
+                        <td className="py-3 font-medium">{product.productName}</td>
+                        <td className="py-3 text-sm text-muted-foreground font-mono">{product.sku}</td>
+                        <td className="py-3 text-right">{product.orders}</td>
+                        <td className="py-3 text-right">{formatCurrency(product.revenue)}</td>
+                        <td className="py-3 text-right">{formatPercent(product.fillRate / 100)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

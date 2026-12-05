@@ -1,0 +1,44 @@
+PS C:\Windows\system32> & "C:\Program Files (x86)\NextDNS\NextDNS.exe" config
+PS C:\Windows\system32> netstat -an | findstr ":53 "
+  TCP    0.0.0.0:5357           0.0.0.0:0              LISTENING
+  TCP    [::]:5357              [::]:0                 LISTENING
+  UDP    0.0.0.0:5353           *:*
+  UDP    0.0.0.0:5353           *:*
+  UDP    0.0.0.0:5353           *:*
+  UDP    0.0.0.0:5353           *:*
+  UDP    0.0.0.0:5353           *:*
+  UDP    0.0.0.0:5353           *:*
+  UDP    0.0.0.0:5353           *:*
+  UDP    [::]:5353              *:*
+  UDP    [::]:5353              *:*
+  UDP    [::]:5353              *:*
+  UDP    [::]:5353              *:*
+PS C:\Windows\system32> Resolve-DnsName pagead2.googlesyndication.com
+
+Name                                           Type   TTL   Section    IPAddress
+----                                           ----   ---   -------    ---------
+pagead2.googlesyndication.com                  AAAA   114   Answer     2800:3f0:4003:c02::9d
+pagead2.googlesyndication.com                  AAAA   114   Answer     2800:3f0:4003:c02::9b
+pagead2.googlesyndication.com                  AAAA   114   Answer     2800:3f0:4003:c02::9c
+pagead2.googlesyndication.com                  AAAA   114   Answer     2800:3f0:4003:c02::9a
+pagead2.googlesyndication.com                  A      285   Answer     64.233.186.157
+pagead2.googlesyndication.com                  A      285   Answer     64.233.186.155
+pagead2.googlesyndication.com                  A      285   Answer     64.233.186.154
+pagead2.googlesyndication.com                  A      285   Answer     64.233.186.156
+
+
+PS C:\Windows\system32> Resolve-DnsName googleads.g.doubleclick.net
+
+Name                                           Type   TTL   Section    IPAddress
+----                                           ----   ---   -------    ---------
+googleads.g.doubleclick.net                    AAAA   18    Answer     2800:3f0:4003:c08::9a
+googleads.g.doubleclick.net                    AAAA   18    Answer     2800:3f0:4003:c08::9c
+googleads.g.doubleclick.net                    AAAA   18    Answer     2800:3f0:4003:c08::9d
+googleads.g.doubleclick.net                    AAAA   18    Answer     2800:3f0:4003:c08::9b
+googleads.g.doubleclick.net                    A      119   Answer     64.233.190.155
+googleads.g.doubleclick.net                    A      119   Answer     64.233.190.154
+googleads.g.doubleclick.net                    A      119   Answer     64.233.190.156
+googleads.g.doubleclick.net                    A      119   Answer     64.233.190.157
+
+
+PS C:\Windows\system32>

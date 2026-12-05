@@ -1,0 +1,60 @@
+<Sysmon schemaversion="4.80">
+  <!-- Event ID 1: Process Creation -->
+  <EventFiltering>
+    <RuleGroup name="Default">
+      <ProcessCreate onmatch="include">
+        <Image condition="is">C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe</Image>
+        <Image condition="is">C:\Windows\System32\cmd.exe</Image>
+        <Image condition="is">C:\Windows\SysWOW64\cmd.exe</Image>
+        <Image condition="is">C:\Windows\System32\wscript.exe</Image>
+        <Image condition="is">C:\Windows\System32\cscript.exe</Image>
+        <Image condition="is">C:\Windows\System32\mshta.exe</Image>
+        <Image condition="is">C:\Windows\System32\rundll32.exe</Image>
+        <Image condition="is">C:\Windows\System32\regsvr32.exe</Image>
+        <Image condition="is">C:\Windows\System32\certutil.exe</Image>
+        <Image condition="is">C:\Windows\System32\bitsadmin.exe</Image>
+      </ProcessCreate>
+
+      <!-- Event ID 3: Network Connection -->
+      <NetworkConnect onmatch="include">
+        <Image condition="is">C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe</Image>
+        <Image condition="is">C:\Windows\System32\cmd.exe</Image>
+        <Image condition="is">C:\Windows\SysWOW64\cmd.exe</Image>
+      </NetworkConnect>
+
+      <!-- Event ID 7: Image Load -->
+      <ImageLoad onmatch="include">
+        <Image condition="is">C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe</Image>
+      </ImageLoad>
+
+      <!-- Event ID 8: CreateRemoteThread -->
+      <CreateRemoteThread onmatch="include"/>
+
+      <!-- Event ID 10: Process Access -->
+      <ProcessAccess onmatch="include"/>
+
+      <!-- Event ID 11: File Create -->
+      <FileCreate onmatch="include">
+        <TargetFilename condition="begin with">C:\Users\</TargetFilename>
+        <TargetFilename condition="end with">.exe</TargetFilename>
+        <TargetFilename condition="end with">.dll</TargetFilename>
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.bat</TargetFilename>
+        <TargetFilename condition="end with">.cmd</TargetFilename>
+        <TargetFilename condition="end with">.vbs</TargetFilename>
+        <TargetFilename condition="end with">.js</TargetFilename>
+      </FileCreate>
+
+      <!-- Event ID 13: Registry -->
+      <RegistryEvent onmatch="include">
+        <TargetObject condition="begin with">HKLM\Software\Microsoft\Windows\CurrentVersion\Run</TargetObject>
+        <TargetObject condition="begin with">HKCU\Software\Microsoft\Windows\CurrentVersion\Run</TargetObject>
+        <TargetObject condition="begin with">HKLM\Software\Microsoft\Windows\CurrentVersion\RunOnce</TargetObject>
+        <TargetObject condition="begin with">HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce</TargetObject>
+      </RegistryEvent>
+
+      <!-- Event ID 22: DNS Query -->
+      <DnsQuery onmatch="include"/>
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>

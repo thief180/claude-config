@@ -1,0 +1,212 @@
+import { Globe, Wifi, Cpu, Server, Monitor, Diamond, Shield, Triangle, Hexagon, Circle, Square, Minus } from 'lucide-react';
+import { useState } from 'react';
+
+// Color-blind safe palette (deuteranopia/protanopia/tritanopia safe)
+const COLOR_BLIND_SAFE_NODE_COLORS: Record<string, string> = {
+  internet: '#d62728',    // Red
+  wifi: '#1f77b4',        // Blue
+  lan: '#2ca02c',         // Green
+  router: '#ff7f0e',      // Orange
+  server: '#9467bd',      // Purple
+  endpoint: '#17becf',    // Cyan
+};
+
+const COLOR_BLIND_SAFE_EDGE_COLORS: Record<string, string> = {
+  wan: '#d62728',         // Red
+  wifi: '#1f77b4',        // Blue
+  lan: '#2ca02c',         // Green
+  vpn: '#9467bd',         // Purple
+  management: '#7f7f7f',  // Gray
+};
+
+const COLOR_BLIND_SAFE_STATUS_COLORS: Record<string, string> = {
+  online: '#2ca02c',      // Green
+  offline: '#7f7f7f',     // Gray
+  suspicious: '#ff7f0e',  // Orange
+  compromised: '#d62728', // Red
+};
+
+const COLOR_BLIND_SAFE_CRITICALITY_COLORS: Record<string, string> = {
+  critical: '#d62728',    // Red
+  high: '#ff7f0e',        // Orange
+  medium: '#bcbd22',      // Yellow-green
+  low: '#2ca02c',         // Green
+};
+
+const nodeTypes = [
+  { type: 'internet', label: 'Internet', icon: Globe, color: COLOR_BLIND_SAFE_NODE_COLORS.internet, shape: 'round-rectangle' },
+  { type: 'wifi', label: 'WiFi AP', icon: Wifi, color: COLOR_BLIND_SAFE_NODE_COLORS.wifi, shape: 'hexagon' },
+  { type: 'lan', label: 'LAN Device', icon: Cpu, color: COLOR_BLIND_SAFE_NODE_COLORS.lan, shape: 'ellipse' },
+  { type: 'router', label: 'Router/Switch', icon: Diamond, color: COLOR_BLIND_SAFE_NODE_COLORS.router, shape: 'diamond' },
+  { type: 'server', label: 'Server', icon: Server, color: COLOR_BLIND_SAFE_NODE_COLORS.server, shape: 'rectangle' },
+  { type: 'endpoint', label: 'Endpoint', icon: Monitor, color: COLOR_BLIND_SAFE_NODE_COLORS.endpoint, shape: 'triangle' },
+];
+
+const edgeTypes = [
+  { type: 'wan', label: 'WAN/Internet', color: COLOR_BLIND_SAFE_EDGE_COLORS.wan, style: 'solid' },
+  { type: 'wifi', label: 'WiFi', color: COLOR_BLIND_SAFE_EDGE_COLORS.wifi, style: 'dashed' },
+  { type: 'lan', label: 'LAN', color: COLOR_BLIND_SAFE_EDGE_COLORS.lan, style: 'solid' },
+  { type: 'vpn', label: 'VPN/Tunnel', color: COLOR_BLIND_SAFE_EDGE_COLORS.vpn, style: 'dotted' },
+  { type: 'management', label: 'Management', color: COLOR_BLIND_SAFE_EDGE_COLORS.management, style: 'solid' },
+];
+
+const statusTypes = [
+  { status: 'online', label: 'Online', color: COLOR_BLIND_SAFE_STATUS_COLORS.online },
+  { status: 'offline', label: 'Offline', color: COLOR_BLIND_SAFE_STATUS_COLORS.offline },
+  { status: 'suspicious', label: 'Suspicious', color: COLOR_BLIND_SAFE_STATUS_COLORS.suspicious },
+  { status: 'compromised', label: 'Compromised', color: COLOR_BLIND_SAFE_STATUS_COLORS.compromised },
+];
+
+const criticalityTypes = [
+  { level: 'critical', label: 'Critical', color: COLOR_BLIND_SAFE_CRITICALITY_COLORS.critical },
+  { level: 'high', label: 'High', color: COLOR_BLIND_SAFE_CRITICALITY_COLORS.high },
+  { level: 'medium', label: 'Medium', color: COLOR_BLIND_SAFE_CRITICALITY_COLORS.medium },
+  { level: 'low', label: 'Low', color: COLOR_BLIND_SAFE_CRITICALITY_COLORS.low },
+];
+
+export function TopologyLegend() {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div className="absolute bottom-4 right-4 z-30" role="region" aria-label="Topology legend">
+      <div className={`bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-xl shadow-lg overflow-hidden transition-all duration-300 ${expanded ? 'w-72' : 'w-10'}`}>
+        <button
+          onClick={() => setExpanded(!expanded)}
+          className="w-full p-3 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-dark-card"
+          aria-expanded={expanded}
+          aria-label={expanded ? 'Collapse legend' : 'Expand legend'}
+        >
+          <Shield className="w-5 h-5 text-primary-600 dark:text-primary-400" aria-hidden="true" />
+          {expanded && <span className="font-medium text-slate-900 dark:text-white">Legend</span>}
+          <ChevronIcon expanded={expanded} aria-hidden="true" />
+        </button>
+
+        {expanded && (
+          <div className="p-4 space-y-4 border-t border-slate-200 dark:border-dark-border">
+            {/* Node Types */}
+            <div>
+              <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">Node Types</h4>
+              <div className="space-y-2" role="list" aria-label="Node types">
+                {nodeTypes.map(({ type, label, icon: Icon, color, shape }) => (
+                  <div key={type} className="flex items-center gap-3" role="listitem">
+                    <div className="relative w-8 h-8 flex items-center justify-center" aria-hidden="true">
+                      <NodeShape shape={shape} color={color} size={16} />
+                      <Icon className="w-4 h-4 text-white" />
+                    </div>
+                    <span className="text-sm text-slate-700 dark:text-slate-300">{label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Edge Types */}
+            <div>
+              <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">Connections</h4>
+              <div className="space-y-2" role="list" aria-label="Connection types">
+                {edgeTypes.map(({ type, label, color, style }) => (
+                  <div key={type} className="flex items-center gap-3" role="listitem">
+                    <div className="w-10 h-4 relative" aria-hidden="true">
+                      <EdgeStyle color={color} style={style} />
+                    </div>
+                    <span className="text-sm text-slate-700 dark:text-slate-300">{label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Status */}
+            <div>
+              <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">Status</h4>
+              <div className="flex flex-wrap gap-2" role="list" aria-label="Node statuses">
+                {statusTypes.map(({ status, label, color }) => (
+                  <span
+                    key={status}
+                    className="flex items-center gap-1.5 px-2 py-1 rounded text-xs"
+                    style={{ backgroundColor: `${color}20`, color }}
+                    role="listitem"
+                  >
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
+                    {label}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Criticality */}
+            <div>
+              <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">Criticality</h4>
+              <div className="flex flex-wrap gap-2" role="list" aria-label="Criticality levels">
+                {criticalityTypes.map(({ level, label, color }) => (
+                  <span
+                    key={level}
+                    className="flex items-center gap-1.5 px-2 py-1 rounded text-xs"
+                    style={{ backgroundColor: `${color}20`, color }}
+                    role="listitem"
+                  >
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
+                    {label}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NodeShape({ shape, color, size }: { shape: string; color: string; size: number }) {
+  const styles: Record<string, React.CSSProperties> = {
+    ellipse: { borderRadius: '50%' },
+    rectangle: { borderRadius: '4px' },
+    roundrectangle: { borderRadius: '8px' },
+    roundrectangle: { borderRadius: '8px' },
+    diamond: { transform: 'rotate(45deg)', borderRadius: '2px' },
+    triangle: {
+      width: 0,
+      height: 0,
+      borderLeft: `${size / 2}px solid transparent`,
+      borderRight: `${size / 2}px solid transparent`,
+      borderBottom: `${size}px solid ${color}`,
+      backgroundColor: 'transparent',
+    },
+    hexagon: {
+      clipPath: 'polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)',
+      borderRadius: 0,
+    },
+  };
+
+  return (
+    <div
+      style={{
+        width: shape === 'triangle' ? 0 : size,
+        height: shape === 'triangle' ? 0 : size,
+        backgroundColor: shape === 'triangle' ? 'transparent' : color,
+        ...styles[shape],
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+      aria-hidden="true"
+    />
+  );
+}
+
+function EdgeStyle({ color, style }: { color: string; style: string }) {
+  const styles: Record<string, React.CSSProperties> = {
+    solid: { borderTop: `2px solid ${color}` },
+    dashed: { borderTop: `2px dashed ${color}` },
+    dotted: { borderTop: `2px dotted ${color}` },
+  };
+
+  return <div style={{ ...styles[style], width: '100%' }} aria-hidden="true" />;
+}
+
+function ChevronIcon({ expanded }: { expanded: boolean }) {
+  return (
+    <svg className={`w-4 h-4 text-slate-400 transition-transform ${expanded ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+    </svg>
+  );
+}

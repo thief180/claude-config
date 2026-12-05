@@ -1,0 +1,393 @@
+﻿//! Regression Testing with Historical Baselines
+//!
+//! This module provides regression validation capabilities:
+//! - Detection rule regression testing
+//! - Performance regression detection
+//! - Configuration drift detection
+//! - Historical baseline comparison
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::{ValidationTest, TestResult, TestStatus, ValidationConfig, ValidationRunner, ValidationType, TestArtifact, ArtifactType};
+
+/// Regression test types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RegressionType {
+    DetectionRule,    // Rule logic changes
+    Performance,      // Latency, throughput, resource usage
+    Configuration,    // Config drift
+    ModelAccuracy,    // ML model accuracy
+    ApiCompatibility, // API contract changes
+}
+
+/// Regression test configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegressionTestConfig {
+    pub test: ValidationTest,
+    pub regression_type: RegressionType,
+    pub baseline_version: String,
+    pub current_version: String,
+    pub comparison_dataset: DatasetRef,
+    pub metrics: Vec<RegressionMetric>,
+    pub thresholds: RegressionThresholds,
+}
+
+/// Dataset reference for testing
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatasetRef {
+    pub dataset_id: String,
+    pub name: String,
+    pub version: String,
+    pub path: String, // S3, local, database
+    pub format: DatasetFormat,
+    pub size_bytes: u64,
+    pub record_count: u64,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DatasetFormat { Pcap, JsonLines, Csv, Parquet, Custom(String) }
+
+/// Regression metric definition
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegressionMetric {
+    pub metric_id: String,
+    pub name: String,
+    pub metric_type: MetricType,
+    pub baseline_value: f64,
+    pub current_value: Option<f64>,
+    pub higher_is_better: bool,
+    pub weight: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetricType {
+    DetectionRate, FalsePositiveRate, Precision, Recall, F1Score, Accuracy,
+    LatencyP50, LatencyP95, LatencyP99, Throughput, CpuUsage, MemoryUsage,
+    DiskUsage, NetworkUsage, Custom(String),
+}
+
+/// Regression thresholds
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegressionThresholds {
+    pub critical_degradation: f64, // e.g., 0.10 = 10% degradation
+    pub warning_degradation: f64,  // e.g., 0.05 = 5% degradation
+    pub min_sample_size: usize,
+    pub statistical_significance: f64, // p-value threshold
+}
+
+/// Regression comparison result
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegressionResult {
+    pub result_id: Uuid,
+    pub test_id: Uuid,
+    pub regression_type: RegressionType,
+    pub baseline_version: String,
+    pub current_version: String,
+    pub dataset: DatasetRef,
+    pub metric_results: Vec<MetricComparison>,
+    pub overall_status: RegressionStatus,
+    pub overall_score: f64,
+    pub executed_at: DateTime<Utc>,
+    pub duration: Duration,
+    pub artifacts: Vec<TestArtifact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricComparison {
+    pub metric: RegressionMetric,
+    pub baseline_value: f64,
+    pub current_value: f64,
+    pub absolute_change: f64,
+    pub relative_change: f64, // (current - baseline) / baseline
+    pub status: MetricStatus,
+    pub p_value: Option<f64>,
+    pub confidence_interval: Option<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetricStatus { Improved, Stable, DegradedWarning, DegradedCritical, Error }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegressionStatus { Passed, Warning, Failed, Error }
+
+/// Regression runner
+pub struct RegressionRunner {
+    baselines: DashMap<String, BaselineSnapshot>,
+    datasets: DashMap<String, DatasetRef>,
+    comparators: DashMap<RegressionType, Box<dyn RegressionComparator>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineSnapshot {
+    pub snapshot_id: Uuid,
+    pub version: String,
+    pub component: String,
+    pub metrics: HashMap<String, f64>,
+    pub dataset: DatasetRef,
+    pub created_at: DateTime<Utc>,
+    pub metadata: HashMap<String, serde_json::Value>,
+}
+
+/// Regression comparator trait
+#[async_trait]
+pub trait RegressionComparator: Send + Sync {
+    fn regression_type(&self) -> RegressionType;
+    async fn compare(&self, baseline: &BaselineSnapshot, current: &BaselineSnapshot, config: &RegressionTestConfig) -> Result<RegressionResult>;
+    async fn prepare_current_snapshot(&self, config: &RegressionTestConfig) -> Result<BaselineSnapshot>;
+}
+
+impl RegressionRunner {
+    pub fn new() -> Self {
+        let mut comparators: DashMap<RegressionType, Box<dyn RegressionComparator>> = DashMap::new();
+        comparators.insert(RegressionType::DetectionRule, Box::new(DetectionRuleComparator));
+        comparators.insert(RegressionType::Performance, Box::new(PerformanceComparator));
+        comparators.insert(RegressionType::Configuration, Box::new(ConfigurationComparator));
+
+        Self { baselines: DashMap::new(), datasets: DashMap::new(), comparators }
+    }
+
+    pub fn register_baseline(&self, baseline: BaselineSnapshot) {
+        let key = format!("{}:{}", baseline.component, baseline.version);
+        self.baselines.insert(key, baseline);
+    }
+
+    pub fn get_baseline(&self, component: &str, version: &str) -> Option<BaselineSnapshot> {
+        let key = format!("{}:{}", component, version);
+        self.baselines.get(&key).map(|b| b.clone())
+    }
+
+    pub fn register_dataset(&self, dataset: DatasetRef) {
+        self.datasets.insert(dataset.dataset_id.clone(), dataset);
+    }
+
+    pub async fn run_regression_test(&self, config: &RegressionTestConfig) -> Result<RegressionResult> {
+        let baseline = self.get_baseline("detection_engine", &config.baseline_version)
+            .ok_or_else(|| anyhow::anyhow!("Baseline not found for version {}", config.baseline_version))?;
+
+        let comparator = self.comparators.get(&config.regression_type)
+            .ok_or_else(|| anyhow::anyhow!("No comparator for type {:?}", config.regression_type))?;
+
+        let current = comparator.prepare_current_snapshot(config).await?;
+        let result = comparator.compare(&baseline, &current, config).await?;
+
+        // Store current as new baseline if passed
+        if result.overall_status == RegressionStatus::Passed {
+            self.register_baseline(current);
+        }
+
+        Ok(result)
+    }
+}
+
+/// Detection rule comparator
+pub struct DetectionRuleComparator;
+#[async_trait]
+impl RegressionComparator for DetectionRuleComparator {
+    fn regression_type(&self) -> RegressionType { RegressionType::DetectionRule }
+
+    async fn compare(&self, baseline: &BaselineSnapshot, current: &BaselineSnapshot, config: &RegressionTestConfig) -> Result<RegressionResult> {
+        let mut metric_results = Vec::new();
+        let mut overall_score = 0.0;
+        let mut total_weight = 0.0;
+
+        for metric in &config.metrics {
+            let baseline_val = baseline.metrics.get(&metric.metric_id).copied().unwrap_or(0.0);
+            let current_val = current.metrics.get(&metric.metric_id).copied().unwrap_or(0.0);
+
+            let absolute_change = current_val - baseline_val;
+            let relative_change = if baseline_val != 0.0 { absolute_change / baseline_val } else { 0.0 };
+
+            let status = if relative_change < -config.thresholds.critical_degradation {
+                MetricStatus::DegradedCritical
+            } else if relative_change < -config.thresholds.warning_degradation {
+                MetricStatus::DegradedWarning
+            } else if relative_change > 0.0 {
+                MetricStatus::Improved
+            } else {
+                MetricStatus::Stable
+            };
+
+            let comparison = MetricComparison {
+                metric: metric.clone(), baseline_value: baseline_val, current_value: current_val,
+                absolute_change, relative_change, status, p_value: None, confidence_interval: None,
+            };
+
+            overall_score += match status {
+                MetricStatus::Improved => 1.0 * metric.weight,
+                MetricStatus::Stable => 1.0 * metric.weight,
+                MetricStatus::DegradedWarning => 0.5 * metric.weight,
+                MetricStatus::DegradedCritical => 0.0 * metric.weight,
+                MetricStatus::Error => 0.0 * metric.weight,
+            };
+            total_weight += metric.weight;
+
+            metric_results.push(comparison);
+        }
+
+        let overall_status = if metric_results.iter().any(|m| m.status == MetricStatus::DegradedCritical) {
+            RegressionStatus::Failed
+        } else if metric_results.iter().any(|m| m.status == MetricStatus::DegradedWarning) {
+            RegressionStatus::Warning
+        } else {
+            RegressionStatus::Passed
+        };
+
+        Ok(RegressionResult {
+            result_id: Uuid::new_v4(), test_id: config.test.test_id, regression_type: RegressionType::DetectionRule,
+            baseline_version: config.baseline_version.clone(), current_version: config.current_version.clone(),
+            dataset: config.comparison_dataset.clone(), metric_results, overall_status,
+            overall_score: if total_weight > 0.0 { overall_score / total_weight } else { 1.0 },
+            executed_at: Utc::now(), duration: Duration::from_secs(0), artifacts: Vec::new(),
+        })
+    }
+
+    async fn prepare_current_snapshot(&self, config: &RegressionTestConfig) -> Result<BaselineSnapshot> {
+        // Would run detection engine against comparison dataset
+        let mut metrics = HashMap::new();
+        for metric in &config.metrics {
+            // Simulated current values
+            metrics.insert(metric.metric_id.clone(), metric.current_value.unwrap_or(metric.baseline_value));
+        }
+
+        Ok(BaselineSnapshot {
+            snapshot_id: Uuid::new_v4(), version: config.current_version.clone(), component: "detection_engine".to_string(),
+            metrics, dataset: config.comparison_dataset.clone(), created_at: Utc::now(), metadata: HashMap::new(),
+        })
+    }
+}
+
+/// Performance comparator
+pub struct PerformanceComparator;
+#[async_trait]
+impl RegressionComparator for PerformanceComparator {
+    fn regression_type(&self) -> RegressionType { RegressionType::Performance }
+
+    async fn compare(&self, baseline: &BaselineSnapshot, current: &BaselineSnapshot, config: &RegressionTestConfig) -> Result<RegressionResult> {
+        // Similar to detection rule comparator but for performance metrics
+        let mut metric_results = Vec::new();
+
+        for metric in &config.metrics {
+            let baseline_val = baseline.metrics.get(&metric.metric_id).copied().unwrap_or(0.0);
+            let current_val = current.metrics.get(&metric.metric_id).copied().unwrap_or(0.0);
+
+            // For latency/usage, lower is better (unless higher_is_better is true)
+            let relative_change = if baseline_val != 0.0 {
+                if metric.higher_is_better { (current_val - baseline_val) / baseline_val } else { (baseline_val - current_val) / baseline_val }
+            } else { 0.0 };
+
+            let status = if relative_change < -config.thresholds.critical_degradation {
+                MetricStatus::DegradedCritical
+            } else if relative_change < -config.thresholds.warning_degradation {
+                MetricStatus::DegradedWarning
+            } else if relative_change > 0.0 {
+                MetricStatus::Improved
+            } else {
+                MetricStatus::Stable
+            };
+
+            metric_results.push(MetricComparison {
+                metric: metric.clone(), baseline_value: baseline_val, current_value: current_val,
+                absolute_change: current_val - baseline_val, relative_change, status, p_value: None, confidence_interval: None,
+            });
+        }
+
+        let overall_status = if metric_results.iter().any(|m| m.status == MetricStatus::DegradedCritical) {
+            RegressionStatus::Failed
+        } else if metric_results.iter().any(|m| m.status == MetricStatus::DegradedWarning) {
+            RegressionStatus::Warning
+        } else {
+            RegressionStatus::Passed
+        };
+
+        Ok(RegressionResult {
+            result_id: Uuid::new_v4(), test_id: config.test.test_id, regression_type: RegressionType::Performance,
+            baseline_version: config.baseline_version.clone(), current_version: config.current_version.clone(),
+            dataset: config.comparison_dataset.clone(), metric_results, overall_status,
+            overall_score: 1.0, executed_at: Utc::now(), duration: Duration::from_secs(0), artifacts: Vec::new(),
+        })
+    }
+
+    async fn prepare_current_snapshot(&self, config: &RegressionTestConfig) -> Result<BaselineSnapshot> {
+        let mut metrics = HashMap::new();
+        for metric in &config.metrics {
+            metrics.insert(metric.metric_id.clone(), metric.current_value.unwrap_or(metric.baseline_value));
+        }
+        Ok(BaselineSnapshot { snapshot_id: Uuid::new_v4(), version: config.current_version.clone(), component: "performance".to_string(), metrics, dataset: config.comparison_dataset.clone(), created_at: Utc::now(), metadata: HashMap::new() })
+    }
+}
+
+/// Configuration comparator
+pub struct ConfigurationComparator;
+#[async_trait]
+impl RegressionComparator for ConfigurationComparator {
+    fn regression_type(&self) -> RegressionType { RegressionType::Configuration }
+
+    async fn compare(&self, baseline: &BaselineSnapshot, current: &BaselineSnapshot, _config: &RegressionTestConfig) -> Result<RegressionResult> {
+        let mut metric_results = Vec::new();
+        let all_keys: std::collections::HashSet<_> = baseline.metrics.keys().chain(current.metrics.keys()).collect();
+
+        for key in all_keys {
+            let baseline_val = baseline.metrics.get(key).copied().unwrap_or(0.0);
+            let current_val = current.metrics.get(key).copied().unwrap_or(0.0);
+
+            let changed = (baseline_val - current_val).abs() > f64::EPSILON;
+
+            metric_results.push(MetricComparison {
+                metric: RegressionMetric { metric_id: key.clone(), name: key.clone(), metric_type: MetricType::Custom(key.clone()), baseline_value: baseline_val, current_value: Some(current_val), higher_is_better: false, weight: 1.0 },
+                baseline_value: baseline_val, current_value: current_val, absolute_change: current_val - baseline_val, relative_change: if baseline_val != 0.0 { (current_val - baseline_val) / baseline_val } else { 0.0 },
+                status: if changed { MetricStatus::DegradedWarning } else { MetricStatus::Stable }, p_value: None, confidence_interval: None,
+            });
+        }
+
+        let overall_status = if metric_results.iter().any(|m| m.status == MetricStatus::DegradedCritical) { RegressionStatus::Failed } else if metric_results.iter().any(|m| m.status == MetricStatus::DegradedWarning) { RegressionStatus::Warning } else { RegressionStatus::Passed };
+
+        Ok(RegressionResult { result_id: Uuid::new_v4(), test_id: Uuid::new_v4(), regression_type: RegressionType::Configuration, baseline_version: baseline.version.clone(), current_version: current.version.clone(), dataset: DatasetRef { dataset_id: "config".to_string(), name: "Configuration".to_string(), version: "1".to_string(), path: "".to_string(), format: DatasetFormat::JsonLines, size_bytes: 0, record_count: 0, metadata: HashMap::new() }, metric_results, overall_status, overall_score: 1.0, executed_at: Utc::now(), duration: Duration::from_secs(0), artifacts: Vec::new() })
+    }
+
+    async fn prepare_current_snapshot(&self, _config: &RegressionTestConfig) -> Result<BaselineSnapshot> {
+        Ok(BaselineSnapshot { snapshot_id: Uuid::new_v4(), version: "current".to_string(), component: "configuration".to_string(), metrics: HashMap::new(), dataset: DatasetRef { dataset_id: "config".to_string(), name: "Configuration".to_string(), version: "1".to_string(), path: "".to_string(), format: DatasetFormat::JsonLines, size_bytes: 0, record_count: 0, metadata: HashMap::new() }, created_at: Utc::now(), metadata: HashMap::new() })
+    }
+}
+
+#[async_trait]
+impl ValidationRunner for RegressionRunner {
+    fn validation_type(&self) -> ValidationType { ValidationType::Regression }
+
+    async fn run_test(&self, test: &ValidationTest, config: &ValidationConfig) -> Result<TestResult> {
+        let reg_config: RegressionTestConfig = serde_json::from_value(serde_json::to_value(test)?)?;
+        let result = self.run_regression_test(&reg_config).await?;
+
+        let status = match result.overall_status {
+            RegressionStatus::Passed => TestStatus::Passed,
+            RegressionStatus::Warning => TestStatus::Passed, // Warning doesn't fail
+            RegressionStatus::Failed => TestStatus::Failed,
+            RegressionStatus::Error => TestStatus::Error,
+        };
+
+        Ok(TestResult {
+            test_id: test.test_id, execution_id: result.result_id, status,
+            started_at: result.executed_at, completed_at: Some(Utc::now()), duration: Some(result.duration),
+            score: Some(result.overall_score), details: serde_json::to_value(&result)?,
+            errors: if status == TestStatus::Failed { vec!["Regression detected".to_string()] } else { Vec::new() },
+            warnings: if result.overall_status == RegressionStatus::Warning { vec!["Performance regression warning".to_string()] } else { Vec::new() },
+            artifacts: result.artifacts,
+        })
+    }
+
+    async fn validate_setup(&self) -> Result<()> { Ok(()) }
+    async fn cleanup(&self) -> Result<()> { Ok(()) }
+}
+
+#[cfg(test)] mod tests { use super::*; #[tokio::test] async fn test_regression_runner_creation() { let runner = RegressionRunner::new(); assert_eq!(runner.comparators.len(), 3); } }

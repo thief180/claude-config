@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""
+Auto-Login Manager for LinkedIn Job Auto-Applier.
+
+Handles credential storage via OS keyring (Windows Credential Manager),
+automatic login when cookies expire, and 2FA handling.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from pathlib import Path
+from typing import Optional
+
+import keyring
+from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError
+from pydantic import BaseModel, Field
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
+logger = logging.getLogger("auto_login")
+
+# Service name for Windows Credential Manager
+SERVICE_NAME = "linkedin-auto-applier"
+KEY_EMAIL = "linkedin_email"
+KEY_PASSWORD = "linkedin_password"
+
+
+class LoginConfig(BaseModel):
+    """Configuration for login flow."""
+    login_url: str = Field(default="https://www.linkedin.com/login")
+    feed_url: str = Field(default="https://www.linkedin.com/feed/")
+    email_selector: str = Field(default="#username")
+    password_selector: str = Field(default="#password")
+    submit_selector: str = Field(default="button[type='submit']")
+    challenge_timeout_sec: int = Field(default=300)  # 5 min for 2FA
+    login_timeout_sec: int = Field(default=30)
+
+
+class Credentials(BaseModel):
+    """Stored credentials."""
+    email: str
+    password: str
+
+
+def store_credentials(email: str, password: str) -> None:
+    """Store LinkedIn credentials in OS keyring."""
+    keyring.set_password(SERVICE_NAME, KEY_EMAIL, email)
+    keyring.set_password(SERVICE_NAME, KEY_PASSWORD, password)
+    logger.info("Credentials stored in OS keyring")
+
+
+def get_credentials() -> Optional[Credentials]:
+    """Retrieve LinkedIn credentials from OS keyring."""
+    email = keyring.get_password(SERVICE_NAME, KEY_EMAIL)
+    password = keyring.get_password(SERVICE_NAME, KEY_PASSWORD)
+    if email and password:
+        return Credentials(email=email, password=password)
+    return None
+
+
+def clear_credentials() -> None:
+    """Remove credentials from OS keyring."""
+    try:
+        keyring.delete_password(SERVICE_NAME, KEY_EMAIL)
+        keyring.delete_password(SERVICE_NAME, KEY_PASSWORD)
+        logger.info("Credentials cleared from OS keyring")
+    except keyring.errors.PasswordDeleteError:
+        pass
+
+
+async def is_logged_in(page: Page, feed_url: str = "https://www.linkedin.com/feed/") -> bool:
+    """Check if currently logged into LinkedIn."""
+    try:
+        # Navigate to feed and check for logged-in indicators
+        await page.goto(feed_url, wait_until="domcontentloaded", timeout=15000)
+        await page.wait_for_load_state("networkidle", timeout=10000)
+
+        # Check for profile avatar (logged in) vs login form (logged out)
+        avatar = page.locator("img.global-nav__me-photo, .global-nav__me-photo, [data-test-global-nav-me-photo]")
+        login_form = page.locator("#username, #password")
+
+        if await avatar.count() > 0:
+            return True
+        if await login_form.count() > 0:
+            return False
+
+        # Fallback: check URL
+        return "feed" in page.url or "mynetwork" in page.url
+    except Exception as e:
+        logger.warning(f"Session check failed: {e}")
+        return False
+
+
+async def perform_login(page: Page, credentials: Credentials, config: LoginConfig) -> bool:
+    """Perform LinkedIn login with credentials."""
+    try:
+        logger.info("Navigating to login page...")
+        await page.goto(config.login_url, wait_until="domcontentloaded", timeout=config.login_timeout_sec * 1000)
+
+        # Fill email
+        logger.info("Filling email...")
+        await page.fill(config.email_selector, credentials.email)
+
+        # Fill password
+        logger.info("Filling password...")
+        await page.fill(config.password_selector, credentials.password)
+
+        # Submit
+        logger.info("Submitting login form...")
+        await page.click(config.submit_selector)
+
+        # Wait for navigation (could be 2FA challenge)
+        logger.info("Waiting for login to complete (handles 2FA)...")
+        await page.wait_for_load_state("networkidle", timeout=config.challenge_timeout_sec * 1000)
+
+        # Check if we're logged in
+        if await is_logged_in(page, config.feed_url):
+            logger.info("Login successful")
+            return True
+
+        # Check for 2FA challenge
+        if "challenge" in page.url or "checkpoint" in page.url:
+            logger.warning("2FA challenge detected - waiting for manual completion...")
+            logger.info(f"Complete 2FA in browser. Waiting up to {config.challenge_timeout_sec}s...")
+            try:
+                await page.wait_for_url("**/feed/**", timeout=config.challenge_timeout_sec * 1000)
+                logger.info("2FA completed successfully")
+                return True
+            except PlaywrightTimeoutError:
+                logger.error("2FA timeout - manual completion required")
+                return False
+
+        logger.error("Login failed - unknown state")
+        return False
+
+    except Exception as e:
+        logger.error(f"Login error: {e}")
+        return False
+
+
+async def ensure_logged_in(page: Page, config: Optional[LoginConfig] = None) -> bool:
+    """Ensure we have a valid LinkedIn session, auto-login if needed."""
+    if config is None:
+        config = LoginConfig()
+
+    # First check if already logged in
+    if await is_logged_in(page, config.feed_url):
+        logger.info("Already logged in")
+        return True
+
+    # Try to get credentials
+    credentials = get_credentials()
+    if not credentials:
+        logger.error("No credentials stored. Run: python -c \"import keyring; keyring.set_password('linkedin-auto-applier', 'linkedin_email', 'your@email.com'); keyring.set_password('linkedin-auto-applier', 'linkedin_password', 'your_password')\"")
+        return False
+
+    # Perform login
+    logger.info("Session invalid - attempting auto-login...")
+    return await perform_login(page, credentials, config)
+
+
+async def save_session_cookies(page: Page, cookies_file: Path) -> None:
+    """Save all browser cookies to file."""
+    try:
+        cookies = await page.context.cookies()
+        linkedin_cookies = [c for c in cookies if "linkedin.com" in c.get("domain", "")]
+        cookies_file.parent.mkdir(parents=True, exist_ok=True)
+        cookies_file.write_text(str(linkedin_cookies))
+        logger.info(f"Saved {len(linkedin_cookies)} LinkedIn cookies")
+    except Exception as e:
+        logger.warning(f"Failed to save cookies: {e}")
+
+
+def main() -> None:
+    """CLI for credential management."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="LinkedIn credential management")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # Store credentials
+    store_parser = subparsers.add_parser("store", help="Store credentials in keyring")
+    store_parser.add_argument("--email", required=True, help="LinkedIn email")
+    store_parser.add_argument("--password", required=True, help="LinkedIn password")
+
+    # Get credentials (for testing)
+    subparsers.add_parser("get", help="Retrieve credentials from keyring")
+
+    # Clear credentials
+    subparsers.add_parser("clear", help="Clear credentials from keyring")
+
+    args = parser.parse_args()
+
+    if args.command == "store":
+        store_credentials(args.email, args.password)
+        print("Credentials stored successfully")
+    elif args.command == "get":
+        creds = get_credentials()
+        if creds:
+            print(f"Email: {creds.email}")
+            print("Password: [stored]")
+        else:
+            print("No credentials found")
+    elif args.command == "clear":
+        clear_credentials()
+        print("Credentials cleared")
+
+
+if __name__ == "__main__":
+    main()

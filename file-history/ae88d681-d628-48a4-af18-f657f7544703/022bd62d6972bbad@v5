@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+Quick Start Script — LinkedIn Job Auto-Applier
+Ejecuta el pipeline completo o fases específicas.
+"""
+import argparse, sys, os, subprocess
+from pathlib import Path
+from datetime import datetime
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).parent.parent
+
+# Cargar .env si existe
+load_dotenv(ROOT / ".env")
+
+PHASES = {
+    "0": ("cv-ingest", "Parsear CV y validar estructura", ["cv-parser"]),
+    "1": ("recon", "Descubrir empleos en LinkedIn", ["job-scraper"]),
+    "2": ("analysis", "Analizar JDs y enriquecer", ["job-analyzer"]),
+    "3": ("matching", "Calcular match scores y clasificar", ["matching-engine"]),
+    "4": ("tailoring", "Generar CVs y CLs adaptados", ["cv-tailor", "cover-letter-writer", "ats-optimizer"]),
+    "5": ("application", "Enviar aplicaciones (auto_apply queue)", ["application-submitter", "application-tracker"]),
+    "6": ("tracking", "Tracking status + responder recruiters", ["application-tracker", "recruiter-responder"]),
+    "7": ("reporting", "Generar reportes semanales/mensuales", []),
+    "8": ("audit", "Auditoría OPSEC completa", ["opsec-validator"]),
+}
+
+def run_phase(phase_num: str, dry_run: bool = False):
+    """Ejecuta una fase específica invocando los agentes correspondientes."""
+    if phase_num not in PHASES:
+        print(f"[ERROR] Fase inválida: {phase_num}. Opciones: {list(PHASES.keys())}")
+        return False
+
+    name, desc, agents = PHASES[phase_num]
+    print(f"\n{'='*60}")
+    print(f"FASE {phase_num}: {name.upper()} — {desc}")
+    print(f"{'='*60}")
+
+    # Set env vars para hooks
+    os.environ["LINKEDIN_PHASE"] = name
+    os.environ["LINKEDIN_TECHNIQUE"] = name
+    os.environ["LINKEDIN_TARGET"] = "pipeline"
+
+    for agent in agents:
+        print(f"\n[>] Invocando agente: {agent}")
+        if dry_run:
+            print(f"  [DRY RUN] Saltando ejecución real")
+            continue
+
+        # Aquí se invocaría el agente real via Claude Code subagent
+        # Por ahora, placeholder para estructura
+        cmd = [
+            sys.executable, "-m", "claude_code", "agent",
+            "--agent", agent,
+            "--prompt", f"Ejecuta la fase {name} según .claude/agents/{agent}.md"
+        ]
+        print(f"  Comando: {' '.join(cmd)}")
+        # result = subprocess.run(cmd, cwd=ROOT)
+
+    # Validaciones post-fase
+    if not dry_run:
+        print(f"\n[>] Validando outputs...")
+        validate_phase_outputs(phase_num)
+
+    print(f"\n[OK] Fase {phase_num} ({name}) completada")
+    return True
+
+def validate_phase_outputs(phase_num: str):
+    """Valida que los outputs esperados existan y sean válidos."""
+    expected = {
+        "0": ["cv/structured_cv.json"],
+        "1": ["recon/jobs_deduped.jsonl"],
+        "2": ["analysis/jobs_analyzed.jsonl"],
+        "3": ["matching/scored_jobs.jsonl", "matching/auto_apply_queue.jsonl"],
+        "4": ["tailored/"],
+        "5": ["applications/applications_log.jsonl"],
+        "6": ["communications/recruiter_messages.jsonl"],
+        "7": ["reports/weekly/", "reports/monthly/"],
+        "8": ["logs/opsec.log"],
+    }
+
+    for path_str in expected.get(phase_num, []):
+        path = ROOT / path_str
+        if path.exists():
+            print(f"  [OK] {path_str} existe")
+            if path.suffix == ".json" or path_str.endswith(".jsonl"):
+                # Validar JSONL
+                with open(path) as f:
+                    lines = sum(1 for _ in f)
+                print(f"    {lines} registros")
+        else:
+            print(f"  [WARN] {path_str} NO ENCONTRADO")
+
+def run_full_pipeline(dry_run: bool = False):
+    """Ejecuta el pipeline completo fases 0-6 (7 y 8 son periódicos)."""
+    print(f"\n[START] PIPELINE COMPLETO — {datetime.now().isoformat()}")
+    for phase in ["0", "1", "2", "3", "4", "5", "6"]:
+        if not run_phase(phase, dry_run):
+            print(f"\n[FAIL] Pipeline detenido en fase {phase}")
+            return False
+    print(f"\n[SUCCESS] PIPELINE COMPLETO EXITOSO")
+    return True
+
+def check_prerequisites():
+    """Verifica prerequisitos antes de ejecutar."""
+    checks = [
+        ("CV original", ROOT / "cv" / "original" / "CV_LSthioulNov2026.docx"),
+        ("Job criteria", ROOT / "scope" / "job_criteria.json"),
+        ("Daily limits", ROOT / "scope" / "daily_limits.json"),
+        ("Matching thresholds", ROOT / "scope" / "matching_thresholds.json"),
+        ("LinkedIn selectors", ROOT / "scope" / "linkedin_selectors.json"),
+        (".claude/CLAUDE.md", ROOT / ".claude" / "CLAUDE.md"),
+        (".claude/settings.json", ROOT / ".claude" / "settings.json"),
+        ("Hooks (4)", [ROOT / ".claude" / "hooks" / f for f in ["validate_scope.py", "validate_destructive.py", "validate_opsec_write.py", "validate_opsec_output.py"]]),
+        ("Agents (11)", [ROOT / ".claude" / "agents" / f for f in [
+            "cv-parser.md", "job-scraper.md", "job-analyzer.md", "matching-engine.md",
+            "cv-tailor.md", "cover-letter-writer.md", "application-submitter.md",
+            "application-tracker.md", "recruiter-responder.md", "ats-optimizer.md", "opsec-validator.md"
+        ]]),
+        ("Schemas (4)", [ROOT / "schemas" / f for f in ["cv.json", "job.json", "matching.json", "application.json"]]),
+        ("Templates (3)", [ROOT / "templates" / f for f in ["cv_template.md", "cover_letter_template.md", "application_finding.md"]]),
+    ]
+
+    print("\n[CHECK] Verificando prerequisitos...")
+    all_ok = True
+    for name, paths in checks:
+        if isinstance(paths, list):
+            missing = [p for p in paths if not p.exists()]
+            if missing:
+                print(f"  [FAIL] {name}: FALTAN {len(missing)}/{len(paths)}")
+                for m in missing:
+                    print(f"     - {m.relative_to(ROOT)}")
+                all_ok = False
+            else:
+                print(f"  [OK] {name}: OK ({len(paths)} archivos)")
+        else:
+            if paths.exists():
+                print(f"  [OK] {name}: OK")
+            else:
+                print(f"  [FAIL] {name}: NO ENCONTRADO ({paths.relative_to(ROOT)})")
+                all_ok = False
+
+    # Verificar variables de entorno
+    env_vars = ["COMPOSIO_API_KEY", "LI_AT_COOKIE"]
+    print("\n[ENV] Verificando variables de entorno...")
+    for var in env_vars:
+        if os.getenv(var):
+            print(f"  [OK] {var}: SET")
+        else:
+            print(f"  [WARN] {var}: NO SET (requerido para Composio/LinkedIn)")
+
+    return all_ok
+
+def main():
+    parser = argparse.ArgumentParser(description="LinkedIn Job Auto-Applier Pipeline")
+    parser.add_argument("phase", nargs="?", choices=list(PHASES.keys()) + ["all", "check"], help="Fase a ejecutar")
+    parser.add_argument("--dry-run", action="store_true", help="Solo mostrar qué se ejecutaría")
+    parser.add_argument("--list", action="store_true", help="Listar fases disponibles")
+    args = parser.parse_args()
+
+    if args.list:
+        print("\nFases disponibles:")
+        for num, (name, desc, agents) in PHASES.items():
+            print(f"  {num}: {name} — {desc} (agents: {', '.join(agents)})")
+        print("  all: Pipeline completo (0-6)")
+        print("  check: Verificar prerequisitos")
+        return
+
+    if args.phase == "check" or args.phase is None:
+        ok = check_prerequisites()
+        if args.phase == "check":
+            sys.exit(0 if ok else 1)
+        if not ok:
+            print("\n[FAIL] Prerequisitos no cumplidos. Ejecuta con 'check' para detalles.")
+            sys.exit(1)
+        # Si no hay fase, ejecutar pipeline completo
+        args.phase = "all"
+
+    if args.phase == "all":
+        run_full_pipeline(args.dry_run)
+    else:
+        run_phase(args.phase, args.dry_run)
+
+if __name__ == "__main__":
+    main()

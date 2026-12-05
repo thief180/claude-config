@@ -1,0 +1,298 @@
+# LoL Coach - Operational Runbook
+
+## Emergency Contacts
+
+| Role | Name | Contact | Availability | Escalation |
+|------|------|---------|--------------|------------|
+| Head Coach | [Coach Name] | Discord: coach#1234 | 24/7 | Primary |
+| Technical Lead | [Tech Name] | Discord: tech#5678 | 24/7 | Tools/Infra |
+| Player | [Summoner] | Discord: player#9012 | Scheduled | Session issues |
+| Mental Performance | [Specialist] | Discord: mental#3456 | On-call | Tilt/pressure |
+
+## Session Protocol
+
+### Pre-Session Checklist (5 min before)
+- [ ] **Scope Validation**: `python .claude/hooks/validate_scope.py --verify`
+- [ ] **Patch Check**: `python .claude/hooks/validate_patch.py --current`
+- [ ] **LCU Connection**: Verify `LCU_PORT` and `LCU_TOKEN` env vars
+- [ ] **Replay Ready**: Player has `.rofl` files in `recordings/`
+- [ ] **Tools Running**: Porofessor overlay, OP.GG cached
+- [ ] **Mental Check-in**: Player reports tilt level (1-10), sleep, stress
+- [ ] **Environment**: `export LOL_COACH_PHASE=<phase>`
+
+### In-Session Protocol
+```
+1. Assessment (15 min)
+   → VOD Review Coach: 3-game replay audit
+   → Mental Coach: Tilt triggers, confidence check
+   → Early Game Coach: Live 1v1 CS/trade evaluation
+
+2. Fundamentals (30 min)
+   → Early Game Coach: Week-specific drills
+   → Real-time LCU feedback on mechanics
+
+3. Advanced (30 min)
+   → Macro Coach: Role-specific scenarios
+   → Itemization Coach: Build review vs enemy comp
+
+4. Peak Performance (15 min)
+   → Draft Coach: Pick/ban simulation
+   → Mental Coach: Pressure drill / visualization
+   → Action Plan: 3 focus items for next session
+```
+
+### Post-Session Protocol (5 min)
+- [ ] **Findings Summary**: Review all findings from session
+- [ ] **Drill Assignment**: 3 specific drills with success criteria
+- [ ] **Next Session Preview**: Phase, focus, preparation needed
+- [ ] **Commit**: `git add -A && git commit -m "feat(<phase>): <summary>"`
+- [ ] **Progress Update**: `python tools/update_progress.py --session <id>`
+
+## Emergency Procedures
+
+### Code Red: Tilt Detected (Auto-triggered)
+**Trigger**: `tilt-detect.py` fires (KDA drop > 2, chat sentiment negative, pause > 2)
+```
+1. IMMEDIATE: Session auto-pauses
+2. Mental Coach: 4-7-8 breathing (4 in, 7 hold, 8 out) × 4 cycles
+3. Reframe: "What's controllable right now? Wave state. Vision. CS."
+4. Decision: Resume (if tilt < 5) OR End session (if tilt ≥ 5)
+5. Log: Tilt event + intervention + outcome in findings.db
+6. Follow-up: Next session starts with mental check-in
+```
+
+### Code Orange: Disconnect / Client Crash
+**Trigger**: LCU API returns `GameFlowPhase: None` or connection lost
+```
+1. Preserve: Note exact game time, game state
+2. Replay: Player re-records from last checkpoint
+3. No Results Discussion: Never discuss win/loss of disconnected game
+4. Resume: Continue from last completed drill
+5. Sync: `python tools/sync_replay.py --from <timestamp>`
+6. Log: Disconnect event + recovery time
+```
+
+### Code Yellow: Patch Drop Mid-Series
+**Trigger**: `patch-check.py` detects new patch version
+```
+1. IMMEDIATE: Pause current theorycrafting
+2. Scope Update: `python tools/update_scope.py --patch <new>`
+3. Build Revalidation: `python .claude/hooks/validate_patch.py --all`
+4. Itemization Coach: Emergency build review for all scoped champions
+5. Re-plan: Adjust session focus to new patch priorities
+6. Log: Patch version + affected builds + re-plan time
+```
+
+### Code Blue: Toxicity / Harassment
+**Trigger**: Player reports teammate toxicity, or chat analysis detects
+```
+1. Mute All: `/mute all` + disable ally chat
+2. Focus Cues Only: Pings only, no text
+3. Post-Session Debrief: 10 min mental reset
+4. Report: Use in-client report tool
+5. Log: Toxicity event + impact on performance
+```
+
+## Phase Transition Playbooks
+
+### Assessment → Fundamentals
+**Entry Criteria**: Baseline radar complete, top 3 leverage points agreed, scope.txt updated
+```
+1. Early Game Coach: Generate Week 1 drill sheet (CS & Wave)
+2. Mental Coach: Assign pre-game routine
+3. Player: Commit to 3×/week drill schedule
+4. Config: Update LOL_COACH_PHASE=early_game
+```
+
+### Fundamentals → Advanced
+**Entry Criteria**: 3 consecutive sessions hitting fundamentals targets
+```
+1. Macro Coach: Role-specific track assignment
+2. Itemization Coach: First build optimization session
+3. Draft Coach: Intro to pick/ban basics
+4. Config: LOL_COACH_PHASE=macro (or role-specific)
+```
+
+### Advanced → Peak Performance
+**Entry Criteria**: Tournament/Clash scheduled, or player requests
+```
+1. Draft Coach: Full pick/ban simulation series
+2. Mental Coach: Pressure game series (3 games)
+3. All Coaches: Emergency protocol rehearsal
+4. Deliverable: Tournament prep packet
+5. Config: LOL_COACH_PHASE=peak
+```
+
+## Quality Assurance
+
+### Weekly (Every Monday)
+- [ ] Finding schema validation: `python tools/validate_findings.py`
+- [ ] Drill completion rate: `python tools/drill_compliance.py --week`
+- [ ] Elo delta: `python tools/elo_tracker.py --delta 7d`
+- [ ] Hook health: `python .claude/hooks/validate_patch.py --current`
+
+### Monthly (First of Month)
+- [ ] Coach Calibration: 2 coaches review same VOD, compare findings (target: ≥ 80% agreement)
+- [ ] Curriculum Refresh: Check patch notes vs. drill relevance
+- [ ] Champion Pool Review: Winrate, comfort, meta relevance per role
+- [ ] Tool Updates: LCU API, Data Dragon, replay parser versions
+
+### Quarterly
+- [ ] Full Curriculum Audit: Map every drill to framework code
+- [ ] Meta Shift Analysis: Pro play trends, new champions, item reworks
+- [ ] Player Retrospective: 90-day progress, goal adjustment
+- [ ] Infrastructure Review: Database size, log rotation, backup test
+
+## Communications
+
+| Channel | Purpose | Participants | Frequency |
+|---------|---------|--------------|-----------|
+| Discord #lol-coach | Session coordination, quick questions | Coach, Player | Daily |
+| Discord #lol-coach-logs | Automated finding logs, alerts | Coach, Tech Lead | Real-time |
+| Email | Monthly progress reports | Player, Coach | Monthly |
+| Video Call | Session execution, VOD review | Coach, Player | Per session |
+
+## Metrics Dashboard (Health Checks)
+
+| Metric | Target | Alert Threshold | Source |
+|--------|--------|-----------------|--------|
+| Session completion rate | ≥ 90% | < 80% | Git commits |
+| Drill compliance | ≥ 80% | < 60% | `drill_compliance.py` |
+| Finding resolution | ≥ 70% | < 50% | `findings.db` |
+| Elo gain/week | +50 LP | < +20 LP | `elo_tracker.py` |
+| Hook error rate | 0% | > 1% | `logs/operations.jsonl` |
+| Patch currency | Current | > 1 patch behind | `patch-check.py` |
+| Replay availability | 100% | < 100% | `recordings/` |
+
+## Tool Commands Reference
+
+### Session Management
+```bash
+# Start session
+export LOL_COACH_PHASE=early_game
+python tools/session_start.py --champion Jinx --role ADC --elo Diamond
+
+# End session
+python tools/session_end.py --summary "Wave management focus, 2 critical findings"
+
+# Validate scope
+python .claude/hooks/validate_scope.py --champion Jinx --role ADC --patch 14.23
+
+# Check patch
+python .claude/hooks/validate_patch.py --patch 14.23
+```
+
+### Replay Analysis
+```bash
+# Parse replay
+python tools/parse_replay.py --replay recordings/game_001.rofl --champion Jinx --role ADC
+
+# VOD review
+python -m coaches.vod_review --replay recordings/game_001.rofl --role ADC --focus early_game
+
+# Compare to pro
+python tools/pro_compare.py --replay recordings/game_001.rofl --pro-player "Ruler" --champion Jinx
+```
+
+### Build & Draft
+```bash
+# Optimize build
+python tools/build_optimizer.py --champion Jinx --patch 14.23 --elo Diamond --enemy-comp "Malphite,Sejuani,Orianna,Aphelios,Lulu"
+
+# Draft simulation
+python tools/draft_sim.py --player-pool "Jinx,Kai'Sa,Ezreal,Caitlyn,Aphelios" --enemy-tendencies "early-aggro,control-mages"
+
+# Counterpick matrix
+python tools/counterpick.py --champion Jinx --role ADC --patch 14.23
+```
+
+### Mental & Progress
+```bash
+# Tilt check
+python .claude/hooks/tilt-detect.py --kda 0.5 --chat-sentiment negative --pauses 3
+
+# Progress report
+python tools/progress_report.py --player "Summoner_123" --weeks 4
+
+# Radar chart
+python tools/radar_chart.py --session latest --output reports/radar_latest.png
+```
+
+### Maintenance
+```bash
+# Update patch data
+python tools/update_patch.py --version 14.24
+
+# Update scope
+python tools/update_scope.py --champion "Aurora" --role Mid --action add
+
+# Validate findings
+python tools/validate_findings.py --schema schemas/finding.json
+
+# Backup
+python tools/backup.py --dest ./backups/$(date +%Y%m%d)
+```
+
+## Incident Log Template
+
+```markdown
+# INC-YYYYMMDD-###
+
+**Type**: Tilt / Disconnect / Patch / Toxicity / Other
+**Severity**: P0 (session block) / P1 (degraded) / P2 (minor)
+**Detected**: Auto / Manual / Player report
+**Time**: YYYY-MM-DDTHH:MM:SSZ
+
+**Description**: What happened
+**Impact**: Session paused / Drill skipped / Data loss / Performance drop
+**Response**: Steps taken
+**Resolution**: Resumed / Ended / Escalated
+**Follow-up**: Required actions
+**Root Cause**: Why it happened
+**Prevention**: How to avoid recurrence
+```
+
+## Backup & Recovery
+
+### Daily (Automated)
+- `findings.db` → `backups/daily/findings_YYYYMMDD.db`
+- `logs/operations.jsonl` → `backups/daily/ops_YYYYMMDD.jsonl.gz`
+- `scope/scope.txt` → `backups/daily/scope_YYYYMMDD.txt`
+
+### Weekly (Manual)
+- Full project git bundle: `git bundle create backups/weekly/lol-coach_YYYYMMDD.bundle --all`
+- Config export: `.claude/settings.json`, `pyproject.toml`, `tsconfig.json`
+
+### Recovery Procedures
+```bash
+# Restore findings.db
+sqlite3 findings.db < backups/daily/findings_YYYYMMDD.sql
+
+# Restore scope
+cp backups/daily/scope_YYYYMMDD.txt scope/scope.txt
+
+# Full restore from bundle
+git clone backups/weekly/lol-coach_YYYYMMDD.bundle lol-coach-restored
+```
+
+## Destruction Protocol (End of Engagement)
+
+### Player Initiated
+- [ ] Final progress report generated
+- [ ] All findings resolved or archived
+- [ ] Champion pool exported
+- [ ] Drill library exported
+- [ ] Replay recordings: Player choice (keep/delete)
+
+### Coach Initiated
+- [ ] Data sanitization: Remove PII, hash summoner names
+- [ ] Findings anonymized for knowledge base
+- [ ] Tools cleaned: API keys revoked, LCU tokens invalidated
+- [ ] Infrastructure: `docker-compose down -v`, terraform destroy if used
+- [ ] Certificate of destruction signed by both parties
+
+---
+
+**Document Version**: 1.0
+**Last Updated**: 2026-11-21
+**Next Review**: 2026-12-21

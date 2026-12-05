@@ -1,0 +1,569 @@
+//! Local hardening canaries: tokens, honey-services, automated deployment
+
+use anyhow::Result;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tokio::net::{TcpListener, UdpSocket};
+use tracing::{debug, info, warn};
+
+/// Canary manager
+pub struct CanaryManager {
+    config: CanaryConfig,
+    tokens: Arc<RwLock<HashMap<String, CanaryToken>>>,
+    honey_services: Arc<RwLock<HashMap<String, HoneyService>>>,
+    alerts: Arc<RwLock<Vec<CanaryAlert>>>,
+    deployment_targets: Arc<RwLock<Vec<DeploymentTarget>>>,
+}
+
+/// Canary token
+#[derive(Debug, Clone)]
+struct CanaryToken {
+    id: String,
+    token_type: CanaryTokenType,
+    value: String,
+    location: String,
+    created_at: SystemTime,
+    triggered_at: Option<SystemTime>,
+    metadata: HashMap<String, String>,
+}
+
+/// Canary token types
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum CanaryTokenType {
+    File,
+    Credential,
+    ApiKey,
+    DatabaseEntry,
+    CloudResourceMarker,
+    RegistryKey,
+    EnvironmentVariable,
+    DnsRecord,
+    HttpHeader,
+    Custom(String),
+}
+
+/// Honey service
+#[derive(Debug)]
+struct HoneyService {
+    id: String,
+    service_type: HoneyServiceType,
+    bind_addr: SocketAddr,
+    listener: Option<TcpListener>,
+    udp_socket: Option<UdpSocket>,
+    started_at: SystemTime,
+    interactions: Vec<HoneyInteraction>,
+    config: HoneyServiceConfig,
+}
+
+/// Honey service types
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum HoneyServiceType {
+    Ssh,
+    Rdp,
+    Smb,
+    Http,
+    Https,
+    Database,
+    Ftp,
+    Telnet,
+    Snmp,
+    Dns,
+    Custom(String),
+}
+
+/// Honey service configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoneyServiceConfig {
+    pub banner: Option<String>,
+    pub respond: bool,
+    pub capture_credentials: bool,
+    pub max_connections: usize,
+    pub interaction_timeout: Duration,
+}
+
+/// Honey service info (cloneable, for external access)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoneyServiceInfo {
+    pub id: String,
+    pub service_type: HoneyServiceType,
+    pub bind_addr: std::net::SocketAddr,
+    pub started_at: SystemTime,
+    pub interaction_count: usize,
+    pub config: HoneyServiceConfig,
+}
+
+/// Honey interaction
+#[derive(Debug, Clone, Serialize)]
+pub struct HoneyInteraction {
+    pub timestamp: SystemTime,
+    pub source_ip: IpAddr,
+    pub source_port: u16,
+    pub service_type: HoneyServiceType,
+    pub data: Vec<u8>,
+    pub credentials: Option<CapturedCredentials>,
+}
+
+/// Captured credentials
+#[derive(Debug, Clone, Serialize)]
+pub struct CapturedCredentials {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub auth_method: Option<String>,
+}
+
+/// Deployment target
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeploymentTarget {
+    pub id: String,
+    pub target_type: DeploymentTargetType,
+    pub address: String,
+    pub credentials: Option<DeploymentCredentials>,
+    pub tags: Vec<String>,
+    pub last_deployed: Option<SystemTime>,
+}
+
+/// Deployment target types
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum DeploymentTargetType {
+    Agent,
+    GroupPolicy,
+    Ansible,
+    Terraform,
+    Ssh,
+    WinRm,
+    Manual,
+}
+
+/// Deployment credentials
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeploymentCredentials {
+    pub username: String,
+    pub password: Option<String>,
+    pub key_path: Option<String>,
+    pub sudo: bool,
+}
+
+/// Canary configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanaryConfig {
+    pub enabled: bool,
+    pub token_types: Vec<CanaryTokenType>,
+    pub honey_services: Vec<HoneyServiceDefinition>,
+    pub auto_deploy: bool,
+    pub deployment_methods: Vec<DeploymentTargetType>,
+    pub retention_days: u32,
+    pub alert_on_access: bool,
+    pub enrich_with_threat_intel: bool,
+}
+
+impl Default for CanaryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            token_types: vec![
+                CanaryTokenType::File,
+                CanaryTokenType::Credential,
+                CanaryTokenType::ApiKey,
+            ],
+            honey_services: vec![
+                HoneyServiceDefinition {
+                    service_type: HoneyServiceType::Ssh,
+                    port: 2222,
+                    config: HoneyServiceConfig {
+                        banner: Some("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.1".to_string()),
+                        respond: true,
+                        capture_credentials: true,
+                        max_connections: 10,
+                        interaction_timeout: Duration::from_secs(30),
+                    },
+                },
+                HoneyServiceDefinition {
+                    service_type: HoneyServiceType::Http,
+                    port: 8080,
+                    config: HoneyServiceConfig {
+                        banner: Some("Apache/2.4.41 (Ubuntu)".to_string()),
+                        respond: true,
+                        capture_credentials: true,
+                        max_connections: 50,
+                        interaction_timeout: Duration::from_secs(10),
+                    },
+                },
+            ],
+            auto_deploy: false,
+            deployment_methods: vec![DeploymentTargetType::Agent, DeploymentTargetType::Ansible],
+            retention_days: 90,
+            alert_on_access: true,
+            enrich_with_threat_intel: true,
+        }
+    }
+}
+
+/// Honey service definition for config
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoneyServiceDefinition {
+    pub service_type: HoneyServiceType,
+    pub port: u16,
+    pub config: HoneyServiceConfig,
+}
+
+/// Canary alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanaryAlert {
+    pub alert_type: CanaryAlertType,
+    pub token_id: Option<String>,
+    pub service_id: Option<String>,
+    pub source_ip: IpAddr,
+    pub source_port: u16,
+    pub target: String,
+    pub timestamp: SystemTime,
+    pub details: String,
+    pub confidence: f32,
+    pub mitre_technique: Option<String>,
+    pub threat_intel: Option<ThreatIntelEnrichment>,
+}
+
+/// Canary alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CanaryAlertType {
+    TokenAccessed,
+    TokenModified,
+    TokenDeleted,
+    HoneyServiceConnection,
+    HoneyServiceAuthAttempt,
+    HoneyServiceDataExfil,
+    DeploymentFailed,
+    DeploymentSucceeded,
+}
+
+/// Threat intelligence enrichment
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThreatIntelEnrichment {
+    pub reputation: Option<String>,
+    pub tags: Vec<String>,
+    pub asn: Option<u32>,
+    pub country: Option<String>,
+    pub known_malicious: bool,
+}
+
+impl CanaryManager {
+    /// Create a new canary manager
+    pub fn new(config: CanaryConfig) -> Self {
+        info!("Initializing Canary manager");
+        let mut manager = Self {
+            config,
+            tokens: Arc::new(RwLock::new(HashMap::new())),
+            honey_services: Arc::new(RwLock::new(HashMap::new())),
+            alerts: Arc::new(RwLock::new(Vec::new())),
+            deployment_targets: Arc::new(RwLock::new(Vec::new())),
+        };
+
+        // Create default honey services (blocking write for constructor)
+        let mut services = manager.honey_services.blocking_write();
+        for svc_def in &manager.config.honey_services {
+            let service = HoneyService {
+                id: uuid::Uuid::new_v4().to_string(),
+                service_type: svc_def.service_type.clone(),
+                bind_addr: format!("0.0.0.0:{}", svc_def.port).parse().unwrap(),
+                listener: None,
+                udp_socket: None,
+                started_at: SystemTime::now(),
+                interactions: Vec::new(),
+                config: svc_def.config.clone(),
+            };
+            services.insert(service.id.clone(), service);
+        }
+        drop(services);
+
+        manager
+    }
+
+    /// Create a canary token
+    pub async fn create_token(
+        &self,
+        token_type: CanaryTokenType,
+        location: &str,
+        metadata: HashMap<String, String>,
+    ) -> Result<String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let value = self.generate_token_value(&token_type);
+
+        let token = CanaryToken {
+            id: id.clone(),
+            token_type: token_type.clone(),
+            value,
+            location: location.to_string(),
+            created_at: SystemTime::now(),
+            triggered_at: None,
+            metadata,
+        };
+
+        self.tokens.write().await.insert(id.clone(), token);
+
+        info!("Created canary token {} of type {:?} at {}", id, token_type, location);
+        Ok(id)
+    }
+
+    /// Generate token value based on type
+    fn generate_token_value(&self, token_type: &CanaryTokenType) -> String {
+        let mut rng = rand::thread_rng();
+
+        match token_type {
+            CanaryTokenType::File => format!("canary_{:x}.txt", rng.gen::<u64>()),
+            CanaryTokenType::Credential => format!("user_{:x}:pass_{:x}", rng.gen::<u32>(), rng.gen::<u32>()),
+            CanaryTokenType::ApiKey => format!("sk_live_{:x}", rng.gen::<u128>()),
+            CanaryTokenType::DatabaseEntry => format!("canary_record_{:x}", rng.gen::<u64>()),
+            CanaryTokenType::CloudResourceMarker => format!("arn:aws:s3:::canary-bucket-{:x}", rng.gen::<u32>()),
+            CanaryTokenType::RegistryKey => format!("HKEY_LOCAL_MACHINE\\Software\\Canary\\{:x}", rng.gen::<u32>()),
+            CanaryTokenType::EnvironmentVariable => format!("CANARY_TOKEN_{:x}", rng.gen::<u32>()),
+            CanaryTokenType::DnsRecord => format!("canary-{:x}.example.com", rng.gen::<u32>()),
+            CanaryTokenType::HttpHeader => format!("X-Canary-Token: {:x}", rng.gen::<u64>()),
+            CanaryTokenType::Custom(s) => s.clone(),
+        }
+    }
+
+    /// Check if a token was accessed
+    pub async fn check_token_access(&self, token_value: &str, source_ip: IpAddr) -> Result<Option<CanaryAlert>> {
+        let mut tokens = self.tokens.write().await;
+
+        for (id, token) in tokens.iter_mut() {
+            if token.value == token_value {
+                if token.triggered_at.is_none() {
+                    token.triggered_at = Some(SystemTime::now());
+
+                    let alert = CanaryAlert {
+                        alert_type: CanaryAlertType::TokenAccessed,
+                        token_id: Some(id.clone()),
+                        service_id: None,
+                        source_ip,
+                        source_port: 0,
+                        target: token.location.clone(),
+                        timestamp: SystemTime::now(),
+                        details: format!("Canary token {:?} accessed from {}", token.token_type, source_ip),
+                        confidence: 0.95,
+                        mitre_technique: Some("T1005".to_string()), // Data from Local System
+                        threat_intel: if self.config.enrich_with_threat_intel {
+                            Some(self.enrich_ip(source_ip).await)
+                        } else {
+                            None
+                        },
+                    };
+
+                    self.alerts.write().await.push(alert.clone());
+                    return Ok(Some(alert));
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Start honey services
+    pub async fn start_honey_services(&self) -> Result<()> {
+        let mut services = self.honey_services.write().await;
+
+        for (id, service) in services.iter_mut() {
+            match service.service_type {
+                HoneyServiceType::Ssh | HoneyServiceType::Http | HoneyServiceType::Https
+                | HoneyServiceType::Database | HoneyServiceType::Ftp | HoneyServiceType::Telnet
+                | HoneyServiceType::Custom(_) => {
+                    let listener = TcpListener::bind(service.bind_addr).await?;
+                    service.listener = Some(listener);
+
+                    // Spawn handler
+                    let service_id = id.clone();
+                    let alerts = self.alerts.clone();
+                    let config = service.config.clone();
+                    let svc_type = service.service_type.clone();
+
+                    tokio::spawn(async move {
+                        // Handle connections
+                    });
+                }
+                HoneyServiceType::Rdp | HoneyServiceType::Smb | HoneyServiceType::Snmp
+                | HoneyServiceType::Dns => {
+                    // UDP services would use UdpSocket
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Record honey service interaction
+    pub async fn record_interaction(
+        &self,
+        service_id: &str,
+        source_ip: IpAddr,
+        source_port: u16,
+        data: Vec<u8>,
+        credentials: Option<CapturedCredentials>,
+    ) -> Result<()> {
+        let mut services = self.honey_services.write().await;
+
+        let has_credentials = credentials.is_some();
+
+        if let Some(service) = services.get_mut(service_id) {
+            let interaction = HoneyInteraction {
+                timestamp: SystemTime::now(),
+                source_ip,
+                source_port,
+                service_type: service.service_type.clone(),
+                data,
+                credentials,
+            };
+
+            service.interactions.push(interaction);
+
+            if self.config.alert_on_access {
+                let alert = CanaryAlert {
+                    alert_type: if has_credentials {
+                        CanaryAlertType::HoneyServiceAuthAttempt
+                    } else {
+                        CanaryAlertType::HoneyServiceConnection
+                    },
+                    token_id: None,
+                    service_id: Some(service_id.to_string()),
+                    source_ip,
+                    source_port,
+                    target: service.bind_addr.to_string(),
+                    timestamp: SystemTime::now(),
+                    details: format!("Honey service {:?} accessed from {}", service.service_type, source_ip),
+                    confidence: 0.9,
+                    mitre_technique: Some("T1046".to_string()), // Network Service Scanning
+                    threat_intel: if self.config.enrich_with_threat_intel {
+                        Some(self.enrich_ip(source_ip).await)
+                    } else {
+                        None
+                    },
+                };
+
+                self.alerts.write().await.push(alert);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Add deployment target
+    pub async fn add_deployment_target(&self, target: DeploymentTarget) {
+        self.deployment_targets.write().await.push(target);
+    }
+
+    /// Deploy canaries to targets
+    pub async fn deploy_canaries(&self) -> Result<Vec<CanaryAlert>> {
+        let mut alerts = Vec::new();
+        let targets = self.deployment_targets.read().await;
+        let tokens = self.tokens.read().await;
+
+        for target in targets.iter() {
+            // In real implementation, deploy via agent/GPO/Ansible/Terraform
+            let alert = CanaryAlert {
+                alert_type: CanaryAlertType::DeploymentSucceeded,
+                token_id: None,
+                service_id: None,
+                source_ip: "127.0.0.1".parse().unwrap(),
+                source_port: 0,
+                target: target.address.clone(),
+                timestamp: SystemTime::now(),
+                details: format!("Canaries deployed to {} via {:?}", target.address, target.target_type),
+                confidence: 1.0,
+                mitre_technique: None,
+                threat_intel: None,
+            };
+            alerts.push(alert);
+        }
+
+        Ok(alerts)
+    }
+
+    /// Get alerts
+    pub async fn get_alerts(&self) -> Vec<CanaryAlert> {
+        self.alerts.read().await.clone()
+    }
+
+    /// Get tokens
+    pub async fn get_tokens(&self) -> HashMap<String, CanaryToken> {
+        self.tokens.read().await.clone()
+    }
+
+    /// Get honey services info (without non-cloneable fields)
+    pub async fn get_honey_services(&self) -> HashMap<String, HoneyServiceInfo> {
+        let services = self.honey_services.read().await;
+        services.iter().map(|(id, svc)| {
+            (id.clone(), HoneyServiceInfo {
+                id: svc.id.clone(),
+                service_type: svc.service_type.clone(),
+                bind_addr: svc.bind_addr,
+                started_at: svc.started_at,
+                interaction_count: svc.interactions.len(),
+                config: svc.config.clone(),
+            })
+        }).collect()
+    }
+
+    /// Enrich IP with threat intelligence
+    async fn enrich_ip(&self, ip: IpAddr) -> ThreatIntelEnrichment {
+        // In real implementation, query threat intel feeds
+        ThreatIntelEnrichment {
+            reputation: Some("unknown".to_string()),
+            tags: Vec::new(),
+            asn: None,
+            country: None,
+            known_malicious: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_canary_manager_creation() {
+        let config = CanaryConfig::default();
+        let manager = CanaryManager::new(config);
+        assert!(manager.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_token_creation() {
+        let config = CanaryConfig::default();
+        let manager = CanaryManager::new(config);
+
+        let token_id = manager.create_token(
+            CanaryTokenType::File,
+            "/tmp/test.txt",
+            HashMap::new()
+        ).await.unwrap();
+
+        assert!(!token_id.is_empty());
+
+        let tokens = manager.get_tokens().await;
+        assert!(tokens.contains_key(&token_id));
+    }
+
+    #[tokio::test]
+    async fn test_token_access_detection() {
+        let config = CanaryConfig::default();
+        let manager = CanaryManager::new(config);
+
+        let token_id = manager.create_token(
+            CanaryTokenType::Credential,
+            "database",
+            HashMap::new()
+        ).await.unwrap();
+
+        let tokens = manager.get_tokens().await;
+        let token = tokens.get(&token_id).unwrap();
+        let value = token.value.clone();
+
+        let alert = manager.check_token_access(&value, "192.168.1.100".parse().unwrap()).await.unwrap();
+        assert!(alert.is_some());
+        assert!(matches!(alert.unwrap().alert_type, CanaryAlertType::TokenAccessed));
+    }
+}

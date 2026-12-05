@@ -1,0 +1,326 @@
+'use client';
+
+import { useState, useCallback } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Filter, Download, RefreshCw } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kbeauty/ui-components/components/select';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+import { DataTable, createColumnHelper } from '@/components/ui/data-table';
+import { toast } from 'sonner';
+import { useInventoryApi } from '@/lib/api/inventory';
+import type { StockAdjustment } from '@/lib/api/client';
+
+const helper = createColumnHelper<StockAdjustment>();
+
+const typeVariants: Record<string, 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning'> = {
+  INCREASE: 'success',
+  DECREASE: 'destructive',
+  SET: 'default',
+};
+
+const reasonVariants: Record<string, 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning'> = {
+  DAMAGE: 'destructive',
+  THEFT: 'destructive',
+  TRANSFER: 'default',
+  RETURN: 'success',
+  COUNT: 'secondary',
+  OTHER: 'outline',
+};
+
+export default function AdjustmentsPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const inventoryApi = useInventoryApi();
+
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const [type, setType] = useState(searchParams.get('type') || '');
+  const [reason, setReason] = useState(searchParams.get('reason') || '');
+  const [dateFrom, setDateFrom] = useState(searchParams.get('dateFrom') || '');
+  const [dateTo, setDateTo] = useState(searchParams.get('dateTo') || '');
+  const [sortBy, setSortBy] = useState(searchParams.get('sortBy') || 'createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(
+    (searchParams.get('sortOrder') as 'asc' | 'desc') || 'desc'
+  );
+  const [selectedRows, setSelectedRows] = useState<Record<string, boolean>>({});
+  const [isExporting, setIsExporting] = useState(false);
+
+  const { data: adjustmentsData, isLoading: adjustmentsLoading, error: adjustmentsError, refetch: refetchAdjustments } = inventoryApi.getAdjustments({
+    page,
+    limit,
+    type: type || undefined,
+    reason: reason || undefined,
+    dateFrom: dateFrom || undefined,
+    dateTo: dateTo || undefined,
+  });
+
+  const handlePageChange = useCallback((newPage: number) => {
+    setPage(newPage);
+  }, []);
+
+  const handlePageSizeChange = useCallback((newLimit: number) => {
+    setLimit(newLimit);
+    setPage(1);
+  }, []);
+
+  const handleSortingChange = useCallback((sorting: any[]) => {
+    if (sorting.length > 0) {
+      setSortBy(sorting[0].id);
+      setSortOrder(sorting[0].desc ? 'desc' : 'asc');
+    }
+  }, []);
+
+  const handleFilterChange = useCallback((filters: any[]) => {
+    // Handle column filters if needed
+  }, []);
+
+  const handleGlobalFilterChange = useCallback((filter: string) => {
+    setSearch(filter);
+    setPage(1);
+  }, []);
+
+  const handleRowSelectionChange = useCallback((rows: Record<string, boolean>) => {
+    setSelectedRows(rows);
+  }, []);
+
+  const handleSelectAllChange = useCallback((selected: boolean) => {
+    if (adjustmentsData?.data) {
+      const newSelection: Record<string, boolean> = {};
+      adjustmentsData.data.forEach(adj => {
+        newSelection[adj.id] = selected;
+      });
+      setSelectedRows(newSelection);
+    }
+  }, [adjustmentsData?.data]);
+
+  const handleExport = async () => {
+    setIsExporting(true);
+    try {
+      toast.info('Export functionality to be implemented');
+    } catch (err) {
+      toast.error('Export failed');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const hasActiveFilters = search || type || reason || dateFrom || dateTo;
+
+  const columns = [
+    helper.accessor('createdAt', {
+      header: 'Date',
+      cell: (info) => new Date(info.getValue()).toLocaleString(),
+    }),
+    helper.display('inventory', {
+      header: 'Product',
+      cell: (info) => {
+        const adj = info.row.original;
+        return (
+          <div>
+            <p className="font-medium">{adj.inventory?.product?.name || 'Unknown'}</p>
+            {adj.inventory?.variant && (
+              <p className="text-sm text-muted-foreground">{adj.inventory.variant.name}</p>
+            )}
+            <p className="text-xs font-mono text-muted-foreground">SKU: {adj.inventory?.product?.sku || adj.inventory?.variant?.sku}</p>
+          </div>
+        );
+      },
+    }),
+    helper.display('type', {
+      header: 'Type',
+      cell: (info) => (
+        <Badge variant={typeVariants[info.getValue()] || 'default'}>
+          {info.getValue()}
+        </Badge>
+      ),
+    }),
+    helper.accessor('quantity', {
+      header: 'Quantity',
+      cell: (info) => {
+        const adj = info.row.original;
+        const prefix = adj.type === 'INCREASE' ? '+' : adj.type === 'DECREASE' ? '-' : '';
+        return <span className={cn('font-medium', adj.type === 'INCREASE' && 'text-green-600', adj.type === 'DECREASE' && 'text-red-600')}>{prefix}{info.getValue()}</span>;
+      },
+    }),
+    helper.display('reason', {
+      header: 'Reason',
+      cell: (info) => (
+        <Badge variant={reasonVariants[info.getValue()] || 'default'}>
+          {info.getValue().replace(/_/g, ' ')}
+        </Badge>
+      ),
+    }),
+    helper.accessor('note', {
+      header: 'Notes',
+    }),
+    helper.accessor('user', {
+      header: 'User',
+      cell: (info) => info.getValue()?.name || 'Unknown',
+    }),
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Stock Adjustments</h1>
+          <p className="text-muted-foreground">View and manage inventory adjustment history</p>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-lg">Filters</CardTitle>
+          <div className="flex items-center gap-2">
+            {hasActiveFilters && (
+              <Button variant="ghost" size="sm" onClick={() => {
+                setSearch('');
+                setType('');
+                setReason('');
+                setDateFrom('');
+                setDateTo('');
+                setPage(1);
+              }}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-col sm:flex-row gap-4">
+            <div className="relative flex-1 max-w-md">
+              <Input
+                placeholder="Search adjustments..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && setPage(1)}
+              />
+            </div>
+            <Select value={type} onValueChange={setType}>
+              <SelectTrigger>
+                <SelectValue placeholder="Type" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Types</SelectItem>
+                <SelectItem value="INCREASE">Increase</SelectItem>
+                <SelectItem value="DECREASE">Decrease</SelectItem>
+                <SelectItem value="SET">Set</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={reason} onValueChange={setReason}>
+              <SelectTrigger>
+                <SelectValue placeholder="Reason" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Reasons</SelectItem>
+                <SelectItem value="DAMAGE">Damage</SelectItem>
+                <SelectItem value="THEFT">Theft</SelectItem>
+                <SelectItem value="TRANSFER">Transfer</SelectItem>
+                <SelectItem value="RETURN">Return</SelectItem>
+                <SelectItem value="COUNT">Count</SelectItem>
+                <SelectItem value="OTHER">Other</SelectItem>
+              </SelectContent>
+            </Select>
+            <div className="flex gap-2">
+              <Input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                placeholder="From"
+                className="w-[160px]"
+              />
+              <Input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                placeholder="To"
+                className="w-[160px]"
+              />
+            </div>
+            <Select value={sortBy} onValueChange={setSortBy}>
+              <SelectTrigger className="w-[180px]">
+                <SelectValue placeholder="Sort by" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="createdAt">Date</SelectItem>
+                <SelectItem value="type">Type</SelectItem>
+                <SelectItem value="quantity">Quantity</SelectItem>
+                <SelectItem value="reason">Reason</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={sortOrder} onValueChange={setSortOrder}>
+              <SelectTrigger className="w-[160px]">
+                <SelectValue placeholder="Order" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="desc">Descending</SelectItem>
+                <SelectItem value="asc">Ascending</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Adjustments ({adjustmentsData?.pagination.total || 0})</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {adjustmentsError ? (
+            <div className="text-center py-8 text-destructive">
+              <p>Failed to load adjustments</p>
+              <Button variant="outline" size="sm" onClick={() => refetchAdjustments()} className="mt-2">
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <DataTable
+              columns={columns}
+              data={adjustmentsData?.data || []}
+              isLoading={adjustmentsLoading}
+              error={adjustmentsError}
+              pagination={{
+                pageIndex: page - 1,
+                pageSize: limit,
+                total: adjustmentsData?.pagination.total || 0,
+                onPageChange: handlePageChange,
+                onPageSizeChange: handlePageSizeChange,
+              }}
+              sorting={{
+                sorting: [{ id: sortBy, desc: sortOrder === 'desc' }],
+                onSortingChange: handleSortingChange,
+              }}
+              filtering={{
+                columnFilters: [],
+                onColumnFiltersChange: handleFilterChange,
+                globalFilter: search,
+                onGlobalFilterChange: handleGlobalFilterChange,
+              }}
+              selection={{
+                selectedRows,
+                onRowSelectionChange: handleRowSelectionChange,
+                onSelectAllChange: handleSelectAllChange,
+              }}
+              rowKey={(row) => row.id}
+              toolbar={{
+                title: 'Adjustments',
+                showSearch: false,
+                showExport: true,
+                showColumnVisibility: true,
+                onExport: handleExport,
+              }}
+              emptyMessage="No adjustments found"
+              loadingMessage="Loading adjustments..."
+            />
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

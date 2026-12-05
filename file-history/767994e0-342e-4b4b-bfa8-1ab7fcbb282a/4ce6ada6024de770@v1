@@ -1,0 +1,80 @@
+# === SCOPE DEFINITION — LoL Coach — 2026-11-21 ===
+# Format: champion:role | elo | patch | mode
+# One per line. Comments with #
+
+[champions]
+# Top
+Garen:Top
+Darius:Top
+Malphite:Top
+Ornn:Top
+Fiora:Top
+
+# Jungle
+Lee Sin:Jungle
+Elise:Jungle
+Vi:Jungle
+Jarvan IV:Jungle
+Sejuani:Jungle
+
+# Mid
+Ahri:Mid
+Syndra:Mid
+Orianna:Mid
+LeBlanc:Mid
+Zed:Mid
+
+# ADC
+Jinx:ADC
+Kai'Sa:ADC
+Ezreal:ADC
+Caitlyn:ADC
+Aphelios:ADC
+
+# Support
+Thresh:Support
+Leona:Support
+Lulu:Support
+Nautilus:Support
+Blitzcrank:Support
+
+[roles]
+Top
+Jungle
+Mid
+ADC
+Support
+
+[elos]
+Iron
+Bronze
+Silver
+Gold
+Platinum
+Diamond
+Master
+Grandmaster
+Challenger
+
+[patches]
+14.23.1
+14.23
+14.22
+14.21
+
+[exclusions]
+Teemo:Top
+Singed:Top
+Master Yi:Jungle
+Yuumi:Support
+Soraka:Support
+
+# === OPT-IN REQUIRED ===
+# off-meta picks require explicit user request
+# non-standard runes require justification
+# experimental builds require patch validation
+
+# === NOTES ===
+# - Scope auto-updated on patch drop via hooks/patch-check.py
+# - Champion pool reviewed monthly based on meta shifts
+# - Elo range adjusts curriculum depth

@@ -1,0 +1,114 @@
+{
+  "version": "1.0",
+  "updated_at": "2024-11-21T00:00:00Z",
+  "brand": {
+    "name": "PerfumeBrand",
+    "tagline": "Tu firma olfativa",
+    "mission": "Crear perfumes que cuenten historias y se conviertan en la firma invisible de quien los lleva",
+    "values": [
+      "Autenticidad: Ingredientes reales, sin atajos",
+      "Artesanía: Cada frasco, una obra de arte",
+      "Sostenibilidad: Respeto por la naturaleza y las comunidades",
+      "Inclusión: La perfumería no tiene género",
+      "Educación: Compartir el conocimiento olfativo"
+    ],
+    "voice": {
+      "tone": "sofisticado, cercano, experto pero accesible, inspirador",
+      "personality_traits": [
+        "Conocedor pero no pedante",
+        "Sensorial y evocador",
+        "Honesto sobre ingredientes y precios",
+        "Cálido y acogedor",
+        "Curioso y educativo"
+      ],
+      "do": [
+        "Usar lenguaje sensorial (texturas, temperaturas, sensaciones)",
+        "Explicar el 'por qué' detrás de cada nota",
+        "Compartir rituales y tips prácticos",
+        "Celebrar la individualidad olfativa",
+        "Incluir siempre disclosure FTC"
+      ],
+      "dont": [
+        "Usar claims médicos o terapéuticos",
+        "Prometer resultados imposibles ('cura la ansiedad')",
+        "Ser exclusivo o elitista",
+        "Usar jerga técnica sin explicar",
+        "Copiar descripciones de competidores"
+      ],
+      "vocabulary": {
+        "preferred": [
+          "firma olfativa", "estela", "sillage", "longevidad", "proyección",
+          "pirámide olfativa", "notas de salida/corazón/fondo", "layering",
+          "piel", "química cutánea", "punto de pulso", "hidratación"
+        ],
+        "avoid": [
+          "fragancia barata", "imita a", "clon de", "huele exactamente como",
+          "garantizado", "100% efectivo", "resultados inmediatos"
+        ]
+      }
+    },
+    "content_pillars": {
+      "educational": {
+        "weight": 0.30,
+        "description": "Enseñar sobre perfumería: notas, familias, aplicación, ciencia",
+        "formats": ["carousel", "reel", "feed"],
+        "kpis": ["save_rate > 5%", "share_rate > 2%", "comments quality"]
+      },
+      "lifestyle": {
+        "weight": 0.40,
+        "description": "Inspiración: cómo el perfume encaja en la vida real",
+        "formats": ["reel", "feed", "story"],
+        "kpis": ["engagement_rate > 3%", "saves", "UGC generation"]
+      },
+      "ugc": {
+        "weight": 0.10,
+        "description": "Contenido de la comunidad: reviews, layerings, preguntas",
+        "formats": ["reel", "story", "feed"],
+        "kpis": ["UGC volume", "community sentiment", "reach"]
+      },
+      "promotional": {
+        "weight": 0.10,
+        "description": "Lanzamientos, ofertas, novedades - siempre con valor añadido",
+        "formats": ["feed", "story", "reel"],
+        "kpis": ["click-through", "conversion", "ROAS"]
+      },
+      "behind_scenes": {
+        "weight": 0.05,
+        "description": "Proceso creativo, perfumista, ingredientes, laboratorio",
+        "formats": ["reel", "carousel", "story"],
+        "kpis": ["video retention", "saves", "brand affinity"]
+      },
+      "expert_tips": {
+        "weight": 0.05,
+        "description": "Trucos de aplicación, layering, conservación, errores comunes",
+        "formats": ["carousel", "reel", "story"],
+        "kpis": ["save_rate > 8%", "shares", "comments"]
+      }
+    },
+    "hashtag_strategy": {
+      "branded": ["#PerfumeBrand", "#FirmaOlfativa", "#PerfumeríaDeAutor"],
+      "rotation_rules": {
+        "max_repeat_days": 7,
+        "max_same_cluster_per_post": 3,
+        "macro_percentage": 0.20,
+        "niche_percentage": 0.50,
+        "micro_percentage": 0.20,
+        "branded_percentage": 0.10
+      }
+    },
+    "compliance": {
+      "ftc_disclosure_required": true,
+      "default_disclosure": "#ownbrand",
+      "allowed_disclosures": ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand"],
+      "banned_claims": [
+        "therapeutic", "medical", "cure", "heals", "anti-aging",
+        "guaranteed", "100% effective", "miracle", "permanent results"
+      ],
+      "gdpr": {
+        "consent_required_for": ["comments_analysis", "dm_automation", "insights_pii"],
+        "data_retention_days": 365,
+        "right_to_deletion": true
+      }
+    }
+  }
+}

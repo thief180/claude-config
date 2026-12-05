@@ -1,0 +1,161 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: perfume-postgres
+    environment:
+      POSTGRES_DB: perfume_marketing
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DATABASE__PASSWORD:-changeme}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - perfume-network
+
+  # Redis for Rate Limiting & Caching
+  redis:
+    image: redis:7-alpine
+    container_name: perfume-redis
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - perfume-network
+
+  # Main Application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: perfume-app
+    environment:
+      - META__APP_ID=${META__APP_ID}
+      - META__APP_SECRET=${META__APP_SECRET}
+      - META__REDIRECT_URI=${META__REDIRECT_URI}
+      - META__VERIFY_TOKEN=${META__VERIFY_TOKEN}
+      - META__ACCESS_TOKEN=${META__ACCESS_TOKEN}
+      - META__INSTAGRAM_BUSINESS_ACCOUNT_ID=${META__INSTAGRAM_BUSINESS_ACCOUNT_ID}
+      - META__FACEBOOK_PAGE_ID=${META__FACEBOOK_PAGE_ID}
+      - META__AD_ACCOUNT_ID=${META__AD_ACCOUNT_ID}
+      - REDIS__URL=redis://redis:6379/0
+      - REDIS__USE_REDIS=true
+      - DATABASE__HOST=postgres
+      - DATABASE__PASSWORD=${DATABASE__PASSWORD:-changeme}
+      - CLAUDE__CLAUDE_PATH=claude
+      - MONITORING__LOG_LEVEL=INFO
+      - PYTHONPATH=/app
+    volumes:
+      - ./evidence:/app/evidence
+      - ./config:/app/config:ro
+      - ./scripts:/app/scripts:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - perfume-network
+    restart: unless-stopped
+
+  # Webhook Server (separate for scaling)
+  webhook:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: perfume-webhook
+    command: python scripts/webhook_server.py run --host 0.0.0.0 --port 8000
+    environment:
+      - META__APP_ID=${META__APP_ID}
+      - META__APP_SECRET=${META__APP_SECRET}
+      - META__REDIRECT_URI=${META__REDIRECT_URI}
+      - META__VERIFY_TOKEN=${META__VERIFY_TOKEN}
+      - META__ACCESS_TOKEN=${META__ACCESS_TOKEN}
+      - META__INSTAGRAM_BUSINESS_ACCOUNT_ID=${META__INSTAGRAM_BUSINESS_ACCOUNT_ID}
+      - REDIS__URL=redis://redis:6379/0
+      - REDIS__USE_REDIS=true
+      - DATABASE__HOST=postgres
+      - DATABASE__PASSWORD=${DATABASE__PASSWORD:-changeme}
+      - MONITORING__LOG_LEVEL=INFO
+    volumes:
+      - ./evidence:/app/evidence
+    ports:
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - perfume-network
+    restart: unless-stopped
+
+  # Celery Worker for Background Tasks (future)
+  # worker:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: perfume-worker
+  #   command: celery -A tasks worker --loglevel=info
+  #   environment:
+  #     - REDIS__URL=redis://redis:6379/0
+  #     - DATABASE__HOST=postgres
+  #     - DATABASE__PASSWORD=${DATABASE__PASSWORD:-changeme}
+  #   volumes:
+  #     - ./evidence:/app/evidence
+  #   depends_on:
+  #     - redis
+  #     - postgres
+  #   networks:
+  #     - perfume-network
+
+  # Monitoring (optional)
+  # prometheus:
+  #   image: prom/prometheus:latest
+  #   container_name: perfume-prometheus
+  #   volumes:
+  #     - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+  #   ports:
+  #     - "9090:9090"
+  #   networks:
+  #     - perfume-network
+
+  # grafana:
+  #   image: grafana/grafana:latest
+  #   container_name: perfume-grafana
+  #   environment:
+  #     - GF_SECURITY_ADMIN_PASSWORD=admin
+  #   volumes:
+  #     - grafana_data:/var/lib/grafana
+  #     - ./monitoring/dashboards:/etc/grafana/provisioning/dashboards:ro
+  #   ports:
+  #     - "3000:3000"
+  #   networks:
+  #     - perfume-network
+
+volumes:
+  postgres_data:
+  redis_data:
+  # grafana_data:
+
+networks:
+  perfume-network:
+    driver: bridge

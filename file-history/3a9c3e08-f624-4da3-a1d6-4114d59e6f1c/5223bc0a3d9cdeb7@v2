@@ -1,0 +1,257 @@
+# Korean Skincare Dropshipping Platform - Implementation Recap
+
+**Generated:** 2026-12-04
+**Status:** ✅ Docker Stack RUNNING - All 22 containers healthy | ⏳ Agents READY to launch
+
+---
+
+## ✅ What's Working (Verified - Infrastructure)
+
+| Service | URL | Status |
+|---------|-----|--------|
+| **PostgreSQL + PgBouncer** | `localhost:5432` / `localhost:6432` | Healthy (34 tables, 200 max connections) |
+| **Redis** | `localhost:6379` | Healthy (BullMQ optimized) |
+| **API Gateway** (2 replicas) | `http://localhost:3000` | Healthy - `/health` returns `ok` |
+| **Admin Dashboard** | `http://localhost:3001` | Running (skeleton only - loading spinner) |
+| **Customer Storefront** | `http://localhost:3002` | Running (landing page complete) |
+| **11 Worker Pools** (21 containers) | Internal | Running (connected to Redis/Postgres) |
+| **Monitoring** | Grafana: 3030, Prometheus: 9090, Loki: 3100 | Healthy |
+| **Redis Commander** | `localhost:8081` | Healthy |
+
+### Verified Endpoints
+- `GET /health` → `{"status":"ok"}`
+- `POST /api/v1/auth/login` → JWT tokens (admin@kbeauty.com / admin123)
+- `GET /api/auth/csrf` → CSRF token
+- `POST /api/auth/callback/credentials` → 302 redirect + session cookie
+- `GET /api/auth/session` → `{user: {email, role: "ADMIN", isActive: true}}`
+- **Database**: 34 tables created via Prisma schema push
+
+---
+
+## 📦 Project Structure (Monorepo)
+
+```
+korean-skincare-dropshipping/
+├── packages/
+│   ├── admin-dashboard/     # Next.js 14 App Router (port 3001) - SKELETON
+│   ├── customer-storefront/ # Next.js 14 App Router (port 3002) - LANDING PAGE DONE
+│   ├── api-gateway/         # Express + TypeScript (port 3000) - ROUTES EXIST
+│   ├── auth/                # NextAuth v4, JWT, API keys, roles
+│   ├── database/            # Prisma ORM + 34-table schema
+│   ├── ui-components/       # shadcn/ui + Radix (30+ components) - BASE DONE
+│   ├── utils/               # Currency, dates, formatting, validation, pagination
+│   ├── worker/              # BullMQ background jobs - NEEDS IMPLEMENTATION
+│   ├── social-worker/       # Social media queue processors
+│   ├── rate-limiter/        # Redis token bucket + sliding window per platform
+│   ├── notification-service/ # Email, SMS, push notifications
+│   ├── inventory-service/   # Inventory microservice
+│   ├── order-service/       # Order microservice
+│   ├── supplier-service/    # Supplier microservice
+│   ├── analytics-service/   # Analytics microservice
+│   ├── supplier-portal/     # Supplier portal
+│   └── devops/              # Docker, Helm, Terraform, CI/CD
+├── docker-compose.max.yml   # Production stack (22 services)
+├── turbo.json              # Turborepo v2 config
+├── .env                    # All credentials configured
+└── IMPLEMENTATION_MANIFEST.json  # Task management for agents
+```
+
+---
+
+## ✅ COMPLETED: Infrastructure & Foundation
+
+| Area | Status | Details |
+|------|--------|---------|
+| **Monorepo Setup** | ✅ **DONE** | Turborepo + 15 packages, TypeScript, ESLint, Prettier |
+| **Database Schema** | ✅ **DONE** | 34 tables: Users, Products, Orders, Suppliers, Inventory, Analytics, etc. |
+| **API Gateway Routes** | ✅ **DONE** | Auth, Products, Orders, Suppliers, Inventory, Customers (skeleton routes) |
+| **Auth Package** | ✅ **DONE** | NextAuth v4, JWT, API keys, roles (ADMIN, MANAGER, STAFF) |
+| **UI Components** | ✅ **DONE** | 30+ components: Card, Table, Form, Charts, Badge, Button, etc. |
+| **Utils Package** | ✅ **DONE** | Currency, dates, formatting, validation (Zod), pagination |
+| **Docker Stack** | ✅ **DONE** | 22 services: Postgres, Redis, PgBouncer, API GW (2), Admin, Storefront, 11 Workers, Monitoring |
+| **Monitoring** | ✅ **DONE** | Prometheus, Grafana, Loki, Promtail, cAdvisor, node-exporter |
+| **Rate Limiter** | ✅ **DONE** | Redis token bucket per platform (IG/TikTok/X/FB) |
+| **Credentials** | ✅ **DONE** | All API keys in .env (Instagram, TikTok, Twitter, Facebook, Firecrawl) |
+| **Agent Config** | ✅ **DONE** | 14 agents + 50+ subagents defined in `.claude/agents/agent-config.yaml` |
+| **Launch Script** | ✅ **DONE** | `.claude/agents/launch-agents.sh` with tmux + model assignments |
+
+---
+
+## ❌ PENDING: Application Features (from IMPLEMENTATION_MANIFEST.json)
+
+### Phase 1 - Admin Dashboard Core Pages (CRITICAL - 40-60h)
+
+| Task ID | Title | Files | Status |
+|---------|-------|-------|--------|
+| **1.1** | Products Management | 7 files (list, create, edit, detail, table, form, API) | ❌ **NOT STARTED** |
+| **1.2** | Orders Management | 5 files (list, detail, table, status badge, API) | ❌ **NOT STARTED** |
+| **1.3** | Suppliers Management | 7 files (list, create, detail, table, form, performance, API) | ❌ **NOT STARTED** |
+| **1.4** | Inventory Management | 6 files (table, adjustments, alerts, form, API) | ❌ **NOT STARTED** |
+| **1.5** | Customers Management | 4 files (list, detail, table, orders, API) | ❌ **NOT STARTED** |
+| **1.6** | Analytics Dashboard | 5 files (page, sales, products, customers, cohort, API) | ❌ **NOT STARTED** |
+
+### Phase 2 - API Gateway Completion (HIGH - 16-24h)
+
+| Task ID | Title | Files | Status |
+|---------|-------|-------|--------|
+| **2.1** | Products API - Complete | `routes/products.ts` | ✅ **ROUTES EXIST** (verify CRUD + filters) |
+| **2.2** | Orders API - Complete | `routes/orders.ts` | ✅ **ROUTES EXIST** (verify CRUD + status transitions) |
+| **2.3** | Suppliers API - Complete | `routes/suppliers.ts` | ✅ **ROUTES EXIST** (verify CRUD + mappings) |
+| **2.4** | Inventory API - Complete | `routes/inventory.ts` | ✅ **ROUTES EXIST** (verify stock levels, adjustments) |
+| **2.5** | Analytics API - New Routes | `routes/analytics.ts` | ❌ **MISSING** (4 endpoints needed) |
+| **2.6** | Customers API - New Routes | `routes/customers.ts` | ❌ **MISSING** (4 endpoints needed) |
+
+### Phase 3 - Database Seed (HIGH - 4-8h)
+
+| Task ID | Title | Files | Status |
+|---------|-------|-------|--------|
+| **3.1** | Prisma Seed Script | `prisma/seed.ts` | ❌ **NOT STARTED** |
+| **3.2** | Verify Migrations | Command | ✅ **DONE** (34 tables created) |
+
+**Seed data needed:** Admin user, 5 categories, 5 brands, 20 products with variants, 3 suppliers with integration configs, inventory levels, sample orders, notification templates.
+
+### Phase 4 - Worker Implementation (MEDIUM - 24-32h)
+
+| Task ID | Title | Files | Status |
+|---------|-------|-------|--------|
+| **4.1** | Order Processing Worker | `jobs/order-processing.ts` | ❌ **NOT STARTED** |
+| **4.2** | Supplier Sync Worker | `jobs/supplier-sync.ts` | ❌ **NOT STARTED** |
+| **4.3** | Inventory Alerts Worker | `jobs/inventory-alerts.ts` | ❌ **NOT STARTED** |
+| **4.4** | Analytics Aggregation Worker | `jobs/analytics-aggregation.ts` | ❌ **NOT STARTED** |
+| **4.5** | Worker Package Setup | `package.json`, `index.ts`, `queue.ts` | ❌ **NOT STARTED** |
+
+### Phase 5 - Dashboard Polish (MEDIUM - 16-24h)
+
+| Task ID | Title | Files | Status |
+|---------|-------|-------|--------|
+| **5.1** | Sidebar Navigation | `components/layout/sidebar.tsx`, `navigation.tsx` | ❌ **NOT STARTED** |
+| **5.2** | Header & User Menu | `components/layout/header.tsx`, `user-menu.tsx` | ❌ **NOT STARTED** |
+| **5.3** | Data Tables (TanStack Table v8) | `components/ui/data-table.tsx` | ❌ **NOT STARTED** |
+| **5.4** | Forms (RHF + Zod, Image Upload) | `components/ui/form-field.tsx`, `image-upload.tsx`, `rich-text-editor.tsx` | ❌ **NOT STARTED** |
+| **5.5** | Real-time Updates | `lib/realtime.ts`, `hooks/use-realtime.ts` | ❌ **NOT STARTED** |
+
+### Phase 6 - Testing (MEDIUM - 16-24h)
+
+| Task ID | Title | Status |
+|---------|-------|--------|
+| **6.1** | API Gateway Tests (Jest) | ❌ **NOT STARTED** |
+| **6.2** | Admin Dashboard Tests (Jest) | ❌ **NOT STARTED** |
+| **6.3** | E2E Tests (Playwright) | ❌ **NOT STARTED** |
+
+### Phase 7 - Production Hardening (LOW - 16-24h)
+
+| Task ID | Title | Status |
+|---------|-------|--------|
+| **7.1** | Security (rate limiting, CSP, sanitization, audit logs) | ❌ **NOT STARTED** |
+| **7.2** | Performance (Redis caching, DB indexes, ISR, image opt) | ❌ **NOT STARTED** |
+| **7.3** | Observability (OpenTelemetry, Prometheus metrics, Sentry) | ❌ **NOT STARTED** |
+| **7.4** | Documentation (OpenAPI, architecture, deployment, contributing) | ❌ **NOT STARTED** |
+
+---
+
+## 🎯 Next Steps (Recommended Order)
+
+```bash
+# 1. LAUNCH AGENTS (they will execute Phases 1-7 automatically)
+# In WSL or Git Bash:
+cd /mnt/c/Users/Luciano/korean-skincare-dropshipping
+.claude/agents/launch-agents.sh all
+
+# 2. Or run specific agent groups:
+# Core agents only (planner + 3 generators + 2 evaluators):
+.claude/agents/launch-agents.sh core
+
+# Marketing agents only (social + content + research + lead gen + devops):
+.claude/agents/launch-agents.sh marketing
+
+# 3. Monitor progress:
+.claude/agents/launch-agents.sh status
+.claude/agents/launch-agents.sh logs kbeauty-planner
+
+# 4. If agents need manual intervention:
+# - Create seed: docker exec docker-api-gateway-1 sh -c "cd /app && npx prisma db seed --schema=./packages/database/prisma/schema.prisma"
+# - Check dashboard: http://localhost:3001
+# - Check Grafana: http://localhost:3030 (admin/admin123)
+```
+
+---
+
+## 🔑 Key Technical Decisions
+
+| Area | Choice | Rationale |
+|------|--------|-----------|
+| **Auth** | NextAuth v4 (credentials) → calls API Gateway `/login` | Separation of concerns, API owns user data |
+| **API Comm** | Admin Dashboard → API Gateway via `NEXT_PUBLIC_API_URL=http://api-gateway:3000` | Service discovery in Docker |
+| **State** | TanStack Query v5 (server state) + React Context (UI state) | Caching, deduping, background refetch |
+| **Tables** | TanStack Table v8 | Headless, fully typed, virtualization ready |
+| **Forms** | React Hook Form + Zod | Type-safe validation, minimal re-renders |
+| **Charts** | Recharts | Declarative, SSR-compatible, Tree-shakable |
+| **Worker** | BullMQ + Redis | Reliable, delayed/retry, scheduling |
+| **DB** | Prisma + PostgreSQL | Type-safe, migrations, excellent DX |
+| **Social Media** | Playwright (8 browser pools) + BullMQ + rate limiter | Scraping + posting for IG/TikTok/X/FB |
+
+---
+
+## 📋 Implementation Manifest
+
+See **`IMPLEMENTATION_MANIFEST.json`** for detailed task breakdown with:
+- 7 phases, 25+ tasks, 100+ files to create
+- Dependencies between phases
+- Estimated hours per phase (132-200h total)
+- File paths for every component
+
+---
+
+## 🚀 Agent Launch Command
+
+**Run this in WSL or Git Bash:**
+
+```bash
+cd /mnt/c/Users/Luciano/korean-skincare-dropshipping
+.chlaude/agents/launch-agents.sh all
+```
+
+### Agent Model Assignments (14 agents):
+
+| Agent | Session Name | Model | Role |
+|-------|-------------|-------|------|
+| Planner | `kbeauty-planner` | **fable-5.2** | Architect - generates SPEC.md + feature_list.json |
+| Generator-1 | `kbeauty-gen-1` | sonnet-5.5 | Backend APIs (products, orders, suppliers) |
+| Generator-2 | `kbeauty-gen-2` | sonnet-5.5 | Frontend Storefront + Admin Dashboard |
+| Generator-3 | `kbeauty-gen-3` | sonnet-5.5 | Integrations (workers, external APIs) |
+| Evaluator-1 | `kbeauty-eval-1` | haiku-5.5 | Backend QA (Playwright, security, load test) |
+| Evaluator-2 | `kbeauty-eval-2` | haiku-5.5 | Frontend QA (visual, a11y, cross-browser) |
+| Social Orchestrator | `kbeauty-social` | sonnet-5.5 | 4-platform automation (IG/TikTok/X/FB) |
+| Content Generator 1 | `kbeauty-content-1` | sonnet-5.5 | Daily 25 posts (product, educational, UGC, promo) |
+| Content Generator 2 | `kbeauty-content-2` | sonnet-5.5 | A/B variants, bilingual, hashtags, influencer briefs |
+| Research Agent 1 | `kbeauty-research-1` | sonnet-5.5 | Weekly competitor scraping, SEO, ad libraries |
+| Research Agent 2 | `kbeauty-research-2` | sonnet-5.5 | Monthly supplier discovery, market analysis, regulations |
+| Lead Gen 1 | `kbeauty-lead-1` | haiku-5.5 | Micro-influencer discovery, outreach sequences |
+| Lead Gen 2 | `kbeauty-lead-2` | haiku-5.5 | B2B buyers, wholesale proposals, supplier portal |
+| DevOps Agent | `kbeauty-devops` | sonnet-5.5 | CI/CD, scaling, secrets rotation, cost monitoring |
+
+---
+
+## 📊 Graph Analysis (from graphify)
+
+- **1449 nodes, 2166 edges, 117 communities**
+- **God Node:** `cn()` utility (116 edges) - used across all UI components
+- **Key Bridge:** `@prisma/client` connects Auth, API Gateway, Database
+- **Weak Cohesion:** "Project Overview & Agents" (0.05) - consider splitting
+- **No import cycles detected** ✅
+
+---
+
+## 📈 Implementation Progress Summary
+
+| Phase | Name | Status | Progress |
+|-------|------|--------|----------|
+| Phase 1 | Admin Dashboard Pages | ❌ **NOT STARTED** | 0% |
+| Phase 2 | API Gateway Completion | 🔄 **ROUTES EXIST** | 65% |
+| Phase 3 | Database Seed | ❌ **NOT STARTED** | 0% |
+| Phase 4 | Worker Implementation | ❌ **NOT STARTED** | 0% |
+| Phase 5 | Dashboard Polish | ❌ **NOT STARTED** | 0% |
+| Phase 6 | Testing | ❌ **NOT STARTED** | 0% |
+| Phase 7 | Production Hardening | ❌ **NOT STARTED** | 0% |
+
+**Infrastructure: 100% COMPLETE** - Ready for agents to build application features

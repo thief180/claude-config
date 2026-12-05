@@ -1,0 +1,313 @@
+'use client';
+
+import { useState, useCallback } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Plus, Filter, Download, RefreshCw } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Input } from '@kbeauty/ui-components/components/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kbeauty/ui-components/components/select';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+import { toast } from 'sonner';
+import { SupplierTable } from '@/components/suppliers/supplier-table';
+import { useSuppliersApi } from '@/lib/api/suppliers';
+import type { Supplier } from '@/lib/api/client';
+
+const integrationTypeOptions = [
+  { value: 'REST', label: 'REST API' },
+  { value: 'GRAPHQL', label: 'GraphQL' },
+  { value: 'CSV', label: 'CSV/Feed' },
+  { value: 'EDI', label: 'EDI' },
+  { value: 'MANUAL', label: 'Manual' },
+];
+
+const verificationStatusOptions = [
+  { value: 'UNVERIFIED', label: 'Unverified' },
+  { value: 'PENDING', label: 'Pending' },
+  { value: 'VERIFIED', label: 'Verified' },
+  { value: 'REJECTED', label: 'Rejected' },
+];
+
+export default function SuppliersPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const suppliersApi = useSuppliersApi();
+
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const [integrationType, setIntegrationType] = useState(searchParams.get('integrationType') || '');
+  const [verificationStatus, setVerificationStatus] = useState(searchParams.get('verificationStatus') || '');
+  const [isActive, setIsActive] = useState<string | null>(
+    searchParams.get('isActive') === 'true' ? 'true' : searchParams.get('isActive') === 'false' ? 'false' : null
+  );
+  const [sortBy, setSortBy] = useState(searchParams.get('sortBy') || 'createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>(
+    (searchParams.get('sortOrder') as 'asc' | 'desc') || 'desc'
+  );
+  const [selectedRows, setSelectedRows] = useState<Record<string, boolean>>({});
+  const [isExporting, setIsExporting] = useState(false);
+
+  const { data: suppliersData, isLoading: suppliersLoading, error: suppliersError, refetch: refetchSuppliers } = suppliersApi.list({
+    page,
+    limit,
+    search: search || undefined,
+    integrationType: integrationType || undefined,
+    verificationStatus: verificationStatus || undefined,
+    isActive: isActive !== null ? isActive === 'true' : undefined,
+    sortBy,
+    sortOrder,
+  });
+
+  const handlePageChange = useCallback((newPage: number) => {
+    setPage(newPage);
+  }, []);
+
+  const handlePageSizeChange = useCallback((newLimit: number) => {
+    setLimit(newLimit);
+    setPage(1);
+  }, []);
+
+  const handleSortingChange = useCallback((sorting: any[]) => {
+    if (sorting.length > 0) {
+      setSortBy(sorting[0].id);
+      setSortOrder(sorting[0].desc ? 'desc' : 'asc');
+    }
+  }, []);
+
+  const handleFilterChange = useCallback((filters: any[]) => {
+    // Handle column filters if needed
+  }, []);
+
+  const handleGlobalFilterChange = useCallback((filter: string) => {
+    setSearch(filter);
+    setPage(1);
+  }, []);
+
+  const handleRowSelectionChange = useCallback((rows: Record<string, boolean>) => {
+    setSelectedRows(rows);
+  }, []);
+
+  const handleSelectAllChange = useCallback((selected: boolean) => {
+    if (suppliersData?.data) {
+      const newSelection: Record<string, boolean> = {};
+      suppliersData.data.forEach(supplier => {
+        newSelection[supplier.id] = selected;
+      });
+      setSelectedRows(newSelection);
+    }
+  }, [suppliersData?.data]);
+
+  const handleRowClick = useCallback((supplier: Supplier) => {
+    router.push(`/suppliers/${supplier.id}`);
+  }, [router]);
+
+  const handleEdit = useCallback((supplier: Supplier) => {
+    router.push(`/suppliers/${supplier.id}/edit`);
+  }, [router]);
+
+  const handleDelete = async (supplier: Supplier) => {
+    if (confirm(`Are you sure you want to delete "${supplier.companyName}"?`)) {
+      try {
+        await suppliersApi.delete(supplier.id);
+        toast.success('Supplier deleted successfully');
+        refetchSuppliers();
+      } catch (err) {
+        toast.error('Failed to delete supplier');
+      }
+    }
+  };
+
+  const handleView = (supplier: Supplier) => {
+    router.push(`/suppliers/${supplier.id}`);
+  };
+
+  const handleSync = async (supplier: Supplier) => {
+    try {
+      await suppliersApi.sync(supplier.id);
+      toast.success('Sync initiated');
+    } catch (err) {
+      toast.error('Failed to initiate sync');
+    }
+  };
+
+  const handlePerformance = (supplier: Supplier) => {
+    router.push(`/suppliers/${supplier.id}/performance`);
+  };
+
+  const handleExport = async () => {
+    setIsExporting(true);
+    try {
+      // Note: export endpoint might not exist
+      toast.info('Export functionality to be implemented');
+    } catch (err) {
+      toast.error('Export failed');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleCreate = () => {
+    router.push('/suppliers/create');
+  };
+
+  const hasActiveFilters = search || integrationType || verificationStatus || isActive !== null;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Suppliers</h1>
+          <p className="text-muted-foreground">Manage your supplier relationships</p>
+        </div>
+        <Button onClick={handleCreate}>
+          <Plus className="h-4 w-4 mr-2" />
+          Add Supplier
+        </Button>
+      </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+          <CardTitle className="text-lg">Filters</CardTitle>
+          <div className="flex items-center gap-2">
+            {hasActiveFilters && (
+              <Button variant="ghost" size="sm" onClick={() => {
+                setSearch('');
+                setIntegrationType('');
+                setVerificationStatus('');
+                setIsActive(null);
+                setPage(1);
+              }}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-col sm:flex-row gap-4">
+            <div className="relative flex-1 max-w-md">
+              <Input
+                placeholder="Search suppliers..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && setPage(1)}
+              />
+            </div>
+            <Select value={integrationType} onValueChange={setIntegrationType}>
+              <SelectTrigger>
+                <SelectValue placeholder="Integration Type" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Types</SelectItem>
+                {integrationTypeOptions.map(opt => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={verificationStatus} onValueChange={setVerificationStatus}>
+              <SelectTrigger>
+                <SelectValue placeholder="Verification" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All Statuses</SelectItem>
+                {verificationStatusOptions.map(opt => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={isActive || ''} onValueChange={(v) => setIsActive(v || null)}>
+              <SelectTrigger>
+                <SelectValue placeholder="Status" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">All</SelectItem>
+                <SelectItem value="true">Active</SelectItem>
+                <SelectItem value="false">Inactive</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={sortBy} onValueChange={setSortBy}>
+              <SelectTrigger className="w-[180px]">
+                <SelectValue placeholder="Sort by" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="createdAt">Created Date</SelectItem>
+                <SelectItem value="companyName">Company Name</SelectItem>
+                <SelectItem value="totalOrders">Total Orders</SelectItem>
+                <SelectItem value="rating">Rating</SelectItem>
+                <SelectItem value="updatedAt">Updated Date</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={sortOrder} onValueChange={setSortOrder}>
+              <SelectTrigger className="w-[160px]">
+                <SelectValue placeholder="Order" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="desc">Descending</SelectItem>
+                <SelectItem value="asc">Ascending</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Suppliers ({suppliersData?.pagination.total || 0})</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {suppliersError ? (
+            <div className="text-center py-8 text-destructive">
+              <p>Failed to load suppliers</p>
+              <Button variant="outline" size="sm" onClick={() => refetchSuppliers()} className="mt-2">
+                <RefreshCw className="h-4 w-4 mr-2" />
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <SupplierTable
+              data={suppliersData?.data || []}
+              isLoading={suppliersLoading}
+              error={suppliersError}
+              pagination={{
+                pageIndex: page - 1,
+                pageSize: limit,
+                total: suppliersData?.pagination.total || 0,
+                onPageChange: handlePageChange,
+                onPageSizeChange: handlePageSizeChange,
+              }}
+              sorting={{
+                sorting: [{ id: sortBy, desc: sortOrder === 'desc' }],
+                onSortingChange: handleSortingChange,
+              }}
+              filtering={{
+                columnFilters: [],
+                onColumnFiltersChange: handleFilterChange,
+                globalFilter: search,
+                onGlobalFilterChange: handleGlobalFilterChange,
+              }}
+              selection={{
+                selectedRows,
+                onRowSelectionChange: handleRowSelectionChange,
+                onSelectAllChange: handleSelectAllChange,
+              }}
+              onRowClick={handleRowClick}
+              onEdit={handleEdit}
+              onDelete={handleDelete}
+              onView={handleView}
+              onSync={handleSync}
+              onPerformance={handlePerformance}
+              toolbar={{
+                title: 'Suppliers',
+                showSearch: false,
+                showExport: true,
+                showColumnVisibility: true,
+                onExport: handleExport,
+              }}
+            />
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

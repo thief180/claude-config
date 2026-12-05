@@ -1,0 +1,616 @@
+"""
+Content Calendar - Editorial calendar with seasonal fragrance launches.
+
+Manages content planning, scheduling, and coordination across platforms.
+Supports seasonal campaigns, fragrance launches, evergreen content, and UGC.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, date
+from enum import Enum
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, Field, field_validator
+
+from content.generators.fragrance_profiler import (
+    FragranceProfile,
+    OlfactoryFamily,
+    Occasion,
+    PriceTier,
+    Season,
+)
+from content.generators.caption_writer import CaptionWriter, DisclosureType, ContentPillar
+from content.generators.hashtag_clusters import HashtagStrategy, get_hashtag_database
+from content.generators.hook_generator import HookGenerator
+from content.generators.visual_prompts import VisualPromptGenerator, VisualStyle
+
+
+class Platform(str, Enum):
+    """Social media platforms."""
+    INSTAGRAM_FEED = "instagram_feed"
+    INSTAGRAM_REELS = "instagram_reels"
+    INSTAGRAM_STORIES = "instagram_stories"
+    FACEBOOK_FEED = "facebook_feed"
+    FACEBOOK_REELS = "facebook_reels"
+    THREADS = "threads"
+    TIKTOK = "tiktok"
+    PINTEREST = "pinterest"
+
+
+class ContentStatus(str, Enum):
+    """Content lifecycle status."""
+    IDEA = "idea"
+    PLANNED = "planned"
+    IN_PRODUCTION = "in_production"
+    READY_TO_POST = "ready_to_post"
+    SCHEDULED = "scheduled"
+    PUBLISHED = "published"
+    ARCHIVED = "archived"
+    REJECTED = "rejected"
+
+
+class ContentFormat(str, Enum):
+    """Content format types."""
+    SINGLE_IMAGE = "single_image"
+    CAROUSEL = "carousel"
+    REEL = "reel"
+    STORY = "story"
+    STORY_SEQUENCE = "story_sequence"
+    LIVE = "live"
+    IGTV = "igtv"
+
+
+@dataclass(frozen=True)
+class TimeSlot:
+    """Optimal posting time slot."""
+    platform: Platform
+    day_of_week: int  # 0=Monday, 6=Sunday
+    hour: int  # 0-23
+    minute: int = 0
+    timezone: str = "UTC"
+    engagement_score: float = 0.0  # Historical performance
+
+
+class ContentPiece(BaseModel):
+    """Individual content piece in the calendar."""
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    fragrance_id: str | None = None
+    campaign_id: str | None = None
+    pillar: ContentPillar
+    format: ContentFormat
+    platforms: list[Platform] = Field(default_factory=list)
+    status: ContentStatus = ContentStatus.IDEA
+
+    # Scheduling
+    planned_date: date | None = None
+    scheduled_datetime: datetime | None = None
+    published_datetime: datetime | None = None
+    timezone: str = "UTC"
+
+    # Content assets
+    caption: str | None = None
+    hashtags: list[str] = Field(default_factory=list)
+    visual_prompts: list[str] = Field(default_factory=list)
+    image_urls: list[str] = Field(default_factory=list)
+    video_url: str | None = None
+    alt_text: str | None = None
+
+    # Metadata
+    disclosure: DisclosureType = DisclosureType.NONE
+    brand_partner: str | None = None
+    season: Season | None = None
+    occasion: Occasion | None = None
+    content_tags: list[str] = Field(default_factory=list)
+    kpi_targets: dict[str, float] = Field(default_factory=dict)
+
+    # Production
+    assigned_to: str | None = None
+    due_date: date | None = None
+    review_notes: str = ""
+    version: int = 1
+
+    # Performance tracking
+    actual_performance: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("platforms", mode="before")
+    @classmethod
+    def parse_platforms(cls, v):
+        if isinstance(v, list):
+            return [Platform(p) if isinstance(p, str) else p for p in v]
+        return v
+
+    def is_ready_to_schedule(self) -> bool:
+        return self.status == ContentStatus.READY_TO_POST and self.caption and self.visual_prompts
+
+    def days_until_publish(self) -> int | None:
+        if not self.planned_date:
+            return None
+        delta = self.planned_date - date.today()
+        return delta.days
+
+
+class Campaign(BaseModel):
+    """Marketing campaign container."""
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    start_date: date
+    end_date: date
+    fragrance_ids: list[str] = Field(default_factory=list)
+    pillars: list[ContentPillar] = Field(default_factory=list)
+    platforms: list[Platform] = Field(default_factory=list)
+    budget_usd: float | None = None
+    kpi_targets: dict[str, float] = Field(default_factory=dict)
+    launch_type: str = "evergreen"  # seasonal, launch, evergreen, sale, collab
+    status: str = "planning"
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+    def is_active(self, check_date: date | None = None) -> bool:
+        d = check_date or date.today()
+        return self.start_date <= d <= self.end_date
+
+    def days_remaining(self, check_date: date | None = None) -> int:
+        d = check_date or date.today()
+        if d > self.end_date:
+            return 0
+        return (self.end_date - d).days
+
+
+class ContentCalendar(BaseModel):
+    """Editorial content calendar."""
+    name: str = Field(default="Main Calendar")
+    description: str = ""
+    timezone: str = "UTC"
+    content_pieces: dict[str, ContentPiece] = Field(default_factory=dict)
+    campaigns: dict[str, Campaign] = Field(default_factory=dict)
+    time_slots: list[TimeSlot] = Field(default_factory=list)
+    default_posting_times: dict[Platform, list[TimeSlot]] = Field(default_factory=dict)
+    content_mix_targets: dict[ContentPillar, float] = Field(default_factory=lambda: {
+        ContentPillar.EDUCATIONAL: 0.40,
+        ContentPillar.LIFESTYLE: 0.30,
+        ContentPillar.UGC: 0.20,
+        ContentPillar.PROMOTIONAL: 0.10,
+    })
+    min_days_between_same_fragrance: int = 7
+    max_posts_per_day: dict[Platform, int] = Field(default_factory=lambda: {
+        Platform.INSTAGRAM_FEED: 1,
+        Platform.INSTAGRAM_REELS: 1,
+        Platform.INSTAGRAM_STORIES: 5,
+        Platform.FACEBOOK_FEED: 1,
+        Platform.FACEBOOK_REELS: 1,
+        Platform.THREADS: 3,
+        Platform.TIKTOK: 2,
+        Platform.PINTEREST: 3,
+    })
+
+    def add_content(self, piece: ContentPiece) -> str:
+        self.content_pieces[piece.id] = piece
+        return piece.id
+
+    def get_content(self, content_id: str) -> ContentPiece | None:
+        return self.content_pieces.get(content_id)
+
+    def update_content(self, content_id: str, **updates) -> bool:
+        if content_id not in self.content_pieces:
+            return False
+        piece = self.content_pieces[content_id]
+        for key, value in updates.items():
+            if hasattr(piece, key):
+                setattr(piece, key, value)
+        piece.version += 1
+        return True
+
+    def delete_content(self, content_id: str) -> bool:
+        if content_id in self.content_pieces:
+            del self.content_pieces[content_id]
+            return True
+        return False
+
+    def get_content_by_date(self, target_date: date) -> list[ContentPiece]:
+        return [
+            p for p in self.content_pieces.values()
+            if p.planned_date == target_date
+        ]
+
+    def get_content_by_status(self, status: ContentStatus) -> list[ContentPiece]:
+        return [p for p in self.content_pieces.values() if p.status == status]
+
+    def get_content_by_fragrance(self, fragrance_id: str) -> list[ContentPiece]:
+        return [p for p in self.content_pieces.values() if p.fragrance_id == fragrance_id]
+
+    def get_content_by_campaign(self, campaign_id: str) -> list[ContentPiece]:
+        return [p for p in self.content_pieces.values() if p.campaign_id == campaign_id]
+
+    def get_upcoming(self, days: int = 14) -> list[ContentPiece]:
+        cutoff = date.today() + timedelta(days=days)
+        return [
+            p for p in self.content_pieces.values()
+            if p.planned_date and date.today() <= p.planned_date <= cutoff
+        ]
+
+    def get_content_mix_analysis(self, start_date: date, end_date: date) -> dict[str, Any]:
+        """Analyze content pillar mix for a date range."""
+        pieces = [
+            p for p in self.content_pieces.values()
+            if p.planned_date and start_date <= p.planned_date <= end_date
+        ]
+        if not pieces:
+            return {"total": 0, "mix": {}, "targets": {}, "deviations": {}}
+
+        total = len(pieces)
+        mix = defaultdict(int)
+        for p in pieces:
+            mix[p.pillar.value] += 1
+
+        mix_pct = {k: v / total for k, v in mix.items()}
+        targets = {k.value: v for k, v in self.content_mix_targets.items()}
+        deviations = {k: mix_pct.get(k, 0) - v for k, v in targets.items()}
+
+        return {
+            "total": total,
+            "mix": dict(mix),
+            "mix_percentage": mix_pct,
+            "targets": targets,
+            "deviations": deviations,
+            "date_range": f"{start_date} to {end_date}",
+        }
+
+    def add_campaign(self, campaign: Campaign) -> str:
+        self.campaigns[campaign.id] = campaign
+        return campaign.id
+
+    def get_active_campaigns(self, check_date: date | None = None) -> list[Campaign]:
+        return [c for c in self.campaigns.values() if c.is_active(check_date)]
+
+    def suggest_posting_times(
+        self,
+        platform: Platform,
+        content_pillar: ContentPillar,
+        count: int = 3,
+    ) -> list[TimeSlot]:
+        """Suggest optimal posting times based on historical data."""
+        slots = self.default_posting_times.get(platform, [])
+        if not slots:
+            # Default fallbacks
+            defaults = {
+                Platform.INSTAGRAM_FEED: [(0, 11, 0), (2, 19, 0), (4, 10, 0)],  # Wed, Fri, Sun
+                Platform.INSTAGRAM_REELS: [(1, 12, 0), (3, 18, 0), (5, 11, 0)],  # Tue, Thu, Sat
+                Platform.INSTAGRAM_STORIES: [(d, 9, 0) for d in range(7)] + [(d, 13, 0) for d in range(7)],
+                Platform.TIKTOK: [(2, 19, 0), (4, 20, 0), (6, 10, 0)],
+            }
+            day_hour_min = defaults.get(platform, [(0, 12, 0)])
+            slots = [TimeSlot(platform=platform, day_of_week=d, hour=h, minute=m) for d, h, m in day_hour_min]
+
+        # Sort by engagement score
+        slots.sort(key=lambda s: s.engagement_score, reverse=True)
+        return slots[:count]
+
+    def auto_schedule_week(
+        self,
+        start_date: date,
+        fragrance_db: Any,  # FragranceDatabase
+        caption_writer: CaptionWriter,
+        hook_generator: HookGenerator,
+        hashtag_strategy: HashtagStrategy,
+        visual_generator: VisualPromptGenerator,
+    ) -> list[ContentPiece]:
+        """Auto-generate and schedule a week of content."""
+        created = []
+        current_date = start_date
+
+        for day_offset in range(7):
+            target_date = current_date + timedelta(days=day_offset)
+            day_pieces = self.get_content_by_date(target_date)
+
+            # Check daily platform limits
+            platform_counts = defaultdict(int)
+            for p in day_pieces:
+                for plat in p.platforms:
+                    platform_counts[plat] += 1
+
+            # Determine what to post based on mix targets
+            for pillar, target_pct in self.content_mix_targets.items():
+                target_count = max(1, int(target_pct * 3))  # ~3 posts/day total
+                pillar_today = [p for p in day_pieces if p.pillar == pillar]
+
+                if len(pillar_today) >= target_count:
+                    continue
+
+                # Find suitable fragrance
+                fragrance = self._select_fragrance_for_pillar(
+                    pillar, target_date, fragrance_db, day_pieces
+                )
+                if not fragrance:
+                    continue
+
+                # Select platform with capacity
+                platform = self._select_platform(platform_counts, pillar)
+                if not platform:
+                    continue
+
+                # Get optimal time
+                time_slots = self.suggest_posting_times(platform, pillar, 1)
+                if not time_slots:
+                    continue
+                slot = time_slots[0]
+                scheduled_dt = datetime.combine(target_date, datetime.min.time().replace(hour=slot.hour, minute=slot.minute))
+
+                # Generate content
+                piece = self._create_content_piece(
+                    fragrance=fragrance,
+                    pillar=pillar,
+                    platform=platform,
+                    planned_date=target_date,
+                    scheduled_datetime=scheduled_dt,
+                    caption_writer=caption_writer,
+                    hook_generator=hook_generator,
+                    hashtag_strategy=hashtag_strategy,
+                    visual_generator=visual_generator,
+                )
+
+                self.add_content(piece)
+                created.append(piece)
+                platform_counts[platform] += 1
+
+        return created
+
+    def _select_fragrance_for_pillar(
+        self,
+        pillar: ContentPillar,
+        target_date: date,
+        fragrance_db: Any,
+        existing_pieces: list[ContentPiece],
+    ) -> FragranceProfile | None:
+        """Select best fragrance for pillar on date."""
+        # Get seasonal fragrances
+        season = self._get_season_for_date(target_date)
+        seasonal = fragrance_db.get_seasonal_recommendations(season, limit=20)
+
+        # Filter out recently used
+        recent_cutoff = target_date - timedelta(days=self.min_days_between_same_fragrance)
+        recent_frag_ids = {
+            p.fragrance_id for p in existing_pieces
+            if p.fragrance_id and p.planned_date and p.planned_date >= recent_cutoff
+        }
+
+        candidates = [f for f in seasonal if f.id not in recent_frag_ids]
+
+        if not candidates:
+            candidates = seasonal
+
+        # Pillar-specific scoring
+        scored = []
+        for f in candidates:
+            score = f.versatility_score or 5
+            if pillar == ContentPillar.EDUCATIONAL and f.marketing_angles:
+                score += 2
+            if pillar == ContentPillar.LIFESTYLE and f.occasions:
+                score += 2
+            if pillar == ContentPillar.PROMOTIONAL and f.launch_year and f.launch_year >= 2023:
+                score += 3
+            scored.append((f, score))
+
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return scored[0][0] if scored else None
+
+    def _select_platform(
+        self,
+        platform_counts: dict[Platform, int],
+        pillar: ContentPillar,
+    ) -> Platform | None:
+        """Select platform with capacity for pillar."""
+        # Pillar-platform affinity
+        affinity = {
+            ContentPillar.EDUCATIONAL: [Platform.INSTAGRAM_FEED, Platform.INSTAGRAM_REELS, Platform.TIKTOK, Platform.PINTEREST],
+            ContentPillar.LIFESTYLE: [Platform.INSTAGRAM_FEED, Platform.INSTAGRAM_STORIES, Platform.FACEBOOK_FEED],
+            ContentPillar.UGC: [Platform.INSTAGRAM_REELS, Platform.INSTAGRAM_STORIES, Platform.TIKTOK, Platform.THREADS],
+            ContentPillar.PROMOTIONAL: [Platform.INSTAGRAM_FEED, Platform.FACEBOOK_FEED, Platform.INSTAGRAM_STORIES],
+        }
+
+        for platform in affinity.get(pillar, [Platform.INSTAGRAM_FEED]):
+            max_allowed = self.max_posts_per_day.get(platform, 1)
+            if platform_counts.get(platform, 0) < max_allowed:
+                return platform
+        return None
+
+    def _create_content_piece(
+        self,
+        fragrance: FragranceProfile,
+        pillar: ContentPillar,
+        platform: Platform,
+        planned_date: date,
+        scheduled_datetime: datetime,
+        caption_writer: CaptionWriter,
+        hook_generator: HookGenerator,
+        hashtag_strategy: HashtagStrategy,
+        visual_generator: VisualPromptGenerator,
+    ) -> ContentPiece:
+        """Create a complete content piece with generated assets."""
+        # Map platform to format
+        format_map = {
+            Platform.INSTAGRAM_FEED: ContentFormat.SINGLE_IMAGE,
+            Platform.INSTAGRAM_REELS: ContentFormat.REEL,
+            Platform.INSTAGRAM_STORIES: ContentFormat.STORY,
+            Platform.FACEBOOK_FEED: ContentFormat.SINGLE_IMAGE,
+            Platform.FACEBOOK_REELS: ContentFormat.REEL,
+            Platform.TIKTOK: ContentFormat.REEL,
+            Platform.PINTEREST: ContentFormat.SINGLE_IMAGE,
+            Platform.THREADS: ContentFormat.SINGLE_IMAGE,
+        }
+
+        # Generate assets
+        caption = caption_writer.write_caption(fragrance, pillar)
+        hashtags = hashtag_strategy.generate_tag_set(fragrance, pillar.value)
+        visual_prompts = []
+        for vp in visual_generator.generate_prompt_set(fragrance, count=2, best_for=pillar.value):
+            visual_prompts.append(vp["midjourney_prompt"])
+
+        return ContentPiece(
+            title=f"{fragrance.name} - {pillar.value} - {platform.value}",
+            description=f"Auto-generated {pillar.value} content for {fragrance.name}",
+            fragrance_id=fragrance.id,
+            pillar=pillar,
+            format=format_map.get(platform, ContentFormat.SINGLE_IMAGE),
+            platforms=[platform],
+            status=ContentStatus.READY_TO_POST,
+            planned_date=planned_date,
+            scheduled_datetime=scheduled_datetime,
+            caption=caption,
+            hashtags=hashtags,
+            visual_prompts=visual_prompts,
+            season=self._get_season_for_date(planned_date),
+            kpi_targets=self._get_kpi_targets(pillar, platform),
+        )
+
+    def _get_season_for_date(self, d: date) -> Season:
+        month = d.month
+        if month in [3, 4, 5]:
+            return Season.SPRING
+        elif month in [6, 7, 8]:
+            return Season.SUMMER
+        elif month in [9, 10, 11]:
+            return Season.AUTUMN
+        return Season.WINTER
+
+    def _get_kpi_targets(self, pillar: ContentPillar, platform: Platform) -> dict[str, float]:
+        base_targets = {
+            ContentPillar.EDUCATIONAL: {"engagement_rate": 0.06, "save_rate": 0.08, "share_rate": 0.02},
+            ContentPillar.LIFESTYLE: {"engagement_rate": 0.05, "save_rate": 0.04, "share_rate": 0.015},
+            ContentPillar.UGC: {"engagement_rate": 0.08, "save_rate": 0.03, "share_rate": 0.025},
+            ContentPillar.PROMOTIONAL: {"engagement_rate": 0.035, "save_rate": 0.02, "share_rate": 0.01},
+        }
+        return base_targets.get(pillar, {"engagement_rate": 0.05})
+
+    def export_to_json(self, path: Path) -> None:
+        """Export calendar to JSON."""
+        data = {
+            "name": self.name,
+            "description": self.description,
+            "timezone": self.timezone,
+            "exported_at": datetime.utcnow().isoformat(),
+            "content_mix_targets": {k.value: v for k, v in self.content_mix_targets.items()},
+            "content_pieces": [
+                {
+                    **p.model_dump(mode="json"),
+                    "planned_date": p.planned_date.isoformat() if p.planned_date else None,
+                    "scheduled_datetime": p.scheduled_datetime.isoformat() if p.scheduled_datetime else None,
+                    "published_datetime": p.published_datetime.isoformat() if p.published_datetime else None,
+                    "due_date": p.due_date.isoformat() if p.due_date else None,
+                    "platforms": [plat.value for plat in p.platforms],
+                    "pillar": p.pillar.value,
+                    "format": p.format.value,
+                    "status": p.status.value,
+                    "disclosure": p.disclosure.value,
+                    "season": p.season.value if p.season else None,
+                    "occasion": p.occasion.value if p.occasion else None,
+                }
+                for p in self.content_pieces.values()
+            ],
+            "campaigns": [
+                {
+                    **c.model_dump(mode="json"),
+                    "start_date": c.start_date.isoformat(),
+                    "end_date": c.end_date.isoformat(),
+                    "platforms": [plat.value for plat in c.platforms],
+                    "pillars": [p.value for p in c.pillars],
+                }
+                for c in self.campaigns.values()
+            ],
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+    @classmethod
+    def load_from_json(cls, path: Path) -> "ContentCalendar":
+        """Load calendar from JSON."""
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+
+        cal = cls(name=data.get("name", "Main Calendar"))
+        cal.description = data.get("description", "")
+        cal.timezone = data.get("timezone", "UTC")
+
+        # Load content pieces
+        for piece_data in data.get("content_pieces", []):
+            piece_data["planned_date"] = datetime.fromisoformat(piece_data["planned_date"]).date() if piece_data.get("planned_date") else None
+            piece_data["scheduled_datetime"] = datetime.fromisoformat(piece_data["scheduled_datetime"]) if piece_data.get("scheduled_datetime") else None
+            piece_data["published_datetime"] = datetime.fromisoformat(piece_data["published_datetime"]) if piece_data.get("published_datetime") else None
+            piece_data["due_date"] = datetime.fromisoformat(piece_data["due_date"]).date() if piece_data.get("due_date") else None
+            piece_data["platforms"] = [Platform(p) for p in piece_data.get("platforms", [])]
+            piece_data["pillar"] = ContentPillar(piece_data["pillar"])
+            piece_data["format"] = ContentFormat(piece_data["format"])
+            piece_data["status"] = ContentStatus(piece_data["status"])
+            piece_data["disclosure"] = DisclosureType(piece_data.get("disclosure", "none"))
+            piece_data["season"] = Season(piece_data["season"]) if piece_data.get("season") else None
+            piece_data["occasion"] = Occasion(piece_data["occasion"]) if piece_data.get("occasion") else None
+            piece = ContentPiece(**piece_data)
+            cal.content_pieces[piece.id] = piece
+
+        # Load campaigns
+        for camp_data in data.get("campaigns", []):
+            camp_data["start_date"] = datetime.fromisoformat(camp_data["start_date"]).date()
+            camp_data["end_date"] = datetime.fromisoformat(camp_data["end_date"]).date()
+            camp_data["platforms"] = [Platform(p) for p in camp_data.get("platforms", [])]
+            camp_data["pillars"] = [ContentPillar(p) for p in camp_data.get("pillars", [])]
+            camp = Campaign(**camp_data)
+            cal.campaigns[camp.id] = camp
+
+        return cal
+
+
+def create_seasonal_calendar(year: int, fragrance_db: Any) -> ContentCalendar:
+    """Create a pre-populated seasonal calendar for a year."""
+    cal = ContentCalendar(name=f"Seasonal Calendar {year}")
+
+    # Add major seasonal campaigns
+    campaigns = [
+        Campaign(
+            name="Spring Floral Launch",
+            description="Spring floral fragrance collection launch",
+            start_date=date(year, 3, 1),
+            end_date=date(year, 5, 31),
+            launch_type="seasonal",
+            pillars=[ContentPillar.EDUCATIONAL, ContentPillar.LIFESTYLE, ContentPillar.PROMOTIONAL],
+            platforms=[Platform.INSTAGRAM_FEED, Platform.INSTAGRAM_REELS, Platform.INSTAGRAM_STORIES],
+        ),
+        Campaign(
+            name="Summer Fresh Campaign",
+            description="Summer aquatic and citrus fragrances",
+            start_date=date(year, 6, 1),
+            end_date=date(year, 8, 31),
+            launch_type="seasonal",
+            pillars=[ContentPillar.LIFESTYLE, ContentPillar.UGC, ContentPillar.EDUCATIONAL],
+            platforms=[Platform.INSTAGRAM_FEED, Platform.INSTAGRAM_REELS, Platform.TIKTOK],
+        ),
+        Campaign(
+            name="Autumn Woody & Spicy",
+            description="Autumn woody, spicy, gourmand collection",
+            start_date=date(year, 9, 1),
+            end_date=date(year, 11, 30),
+            launch_type="seasonal",
+            pillars=[ContentPillar.EDUCATIONAL, ContentPillar.LIFESTYLE, ContentPillar.PROMOTIONAL],
+            platforms=[Platform.INSTAGRAM_FEED, Platform.INSTAGRAM_REELS, Platform.INSTAGRAM_STORIES],
+        ),
+        Campaign(
+            name="Winter Luxury & Gifting",
+            description="Holiday luxury fragrances and gift sets",
+            start_date=date(year, 11, 15),
+            end_date=date(year, 12, 31),
+            launch_type="seasonal",
+            pillars=[ContentPillar.PROMOTIONAL, ContentPillar.LIFESTYLE, ContentPillar.UGC],
+            platforms=[Platform.INSTAGRAM_FEED, Platform.INSTAGRAM_REELS, Platform.INSTAGRAM_STORIES, Platform.FACEBOOK_FEED],
+        ),
+    ]
+
+    for camp in campaigns:
+        cal.add_campaign(camp)
+
+    return cal

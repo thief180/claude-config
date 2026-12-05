@@ -1,0 +1,85 @@
+//! UDP parser
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+/// UDP header
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UdpHeader {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub length: u16,
+    pub checksum: u16,
+    pub payload: Vec<u8>,
+}
+
+/// Parse UDP header
+pub fn parse(data: &[u8], offset: usize) -> Result<(UdpHeader, usize)> {
+    if data.len() < offset + 8 {
+        anyhow::bail!("UDP header too short");
+    }
+
+    let src_port = u16::from_be_bytes([data[offset], data[offset + 1]]);
+    let dst_port = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+    let length = u16::from_be_bytes([data[offset + 4], data[offset + 5]]);
+    let checksum = u16::from_be_bytes([data[offset + 6], data[offset + 7]]);
+
+    if length < 8 {
+        anyhow::bail!("Invalid UDP length: {}", length);
+    }
+
+    let payload_len = (length - 8) as usize;
+    let payload_start = offset + 8;
+    let payload = if data.len() >= payload_start + payload_len {
+        data[payload_start..payload_start + payload_len].to_vec()
+    } else {
+        data[payload_start..].to_vec()
+    };
+
+    let new_offset = offset + 8 + payload.len();
+
+    Ok((UdpHeader {
+        src_port,
+        dst_port,
+        length,
+        checksum,
+        payload,
+    }, new_offset))
+}
+
+/// Common UDP ports
+pub mod ports {
+    pub const DNS: u16 = 53;
+    pub const DHCP_SERVER: u16 = 67;
+    pub const DHCP_CLIENT: u16 = 68;
+    pub const TFTP: u16 = 69;
+    pub const NTP: u16 = 123;
+    pub const SNMP: u16 = 161;
+    pub const SNMP_TRAP: u16 = 162;
+    pub const MDNS: u16 = 5353;
+    pub const SSDP: u16 = 1900;
+    pub const QUIC: u16 = 443;
+    pub const WIREGUARD: u16 = 51820;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_udp() {
+        let packet = [
+            0x00, 0x35, // src port 53
+            0x12, 0x34, // dst port 4660
+            0x00, 0x1c, // length 28
+            0x00, 0x00, // checksum
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // DNS payload
+        ];
+        let (udp, offset) = parse(&packet, 0).unwrap();
+        assert_eq!(udp.src_port, 53);
+        assert_eq!(udp.dst_port, 4660);
+        assert_eq!(udp.length, 28);
+        assert_eq!(udp.payload.len(), 20);
+        assert_eq!(offset, 28);
+    }
+}

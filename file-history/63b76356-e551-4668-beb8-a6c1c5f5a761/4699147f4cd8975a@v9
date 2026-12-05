@@ -1,0 +1,268 @@
+import { spawn } from 'child_process';
+import { randomUUID } from 'crypto';
+import { join } from 'path';
+import { homedir } from 'os';
+import { queries, db } from './db.js';
+
+interface PendingMessage {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timestamp: number;
+}
+
+interface SessionInfo {
+  claudeSessionId?: string;
+  lastActivity: number;
+  model?: string;
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+}
+
+const sessions = new Map<string, SessionInfo>();
+const SESSION_TIMEOUT = 30 * 60 * 1000; // 30 min
+const MESSAGE_TIMEOUT = 180 * 1000; // 3 min (thinking puede tardar)
+
+function buildClaudeArgs(claudeSessionId?: string, prompt?: string, model?: string): string[] {
+  const args = [
+    '--print',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--dangerously-skip-permissions',
+  ];
+
+  // Use session model or default
+  const effectiveModel = model || 'claude-sonnet-5-5';
+  args.push('--model', effectiveModel);
+
+  if (claudeSessionId) {
+    args.push('--resume', claudeSessionId);
+  }
+
+  if (prompt) {
+    args.push('-p', prompt);
+  }
+
+  return args;
+}
+
+function getSpawnEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || process.env.FCC_CONFIG_DIR || join(homedir(), '.claude'),
+    PORT: '3001',
+    ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL || 'http://127.0.0.1:3001',
+    ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN || 'freecc',
+    FORCE_COLOR: '0',
+    PYTHONIOENCODING: 'utf-8',
+    TERM: 'dumb'
+  };
+}
+
+function parseStreamJson(buffer: string): { events: any[]; remaining: string } {
+  const lines = buffer.split('\n');
+  const events: any[] = [];
+  let remaining = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    try {
+      events.push(JSON.parse(line));
+    } catch {
+      remaining = lines.slice(i).join('\n');
+      break;
+    }
+  }
+
+  return { events, remaining };
+}
+
+function runClaudeOnce(args: string[]): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const cmd = process.env.FCC_CLAUDE_CMD || 'claude';
+    const spawnEnv = getSpawnEnv();
+
+    console.log(`[Pool] Spawned: ${cmd} ${args.join(' ')}`);
+
+    const proc = spawn(cmd, args, {
+      env: spawnEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsVerbatimArguments: true
+    });
+
+    let buffer = '';
+    let resultEvent: any = null;
+    let assistantBuffer = '';
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('utf-8');
+      const { events, remaining } = parseStreamJson(buffer);
+      buffer = remaining;
+
+      for (const event of events) {
+        if (event.type === 'assistant' && event.message?.content) {
+          for (const block of event.message.content) {
+            if (block.type === 'text' && block.text) {
+              assistantBuffer += block.text;
+            }
+          }
+        } else if (event.type === 'result') {
+          resultEvent = event;
+        }
+      }
+    });
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      const err = chunk.toString('utf-8').trim();
+      if (err) console.error(`[Pool] stderr: ${err}`);
+    });
+
+    proc.on('error', (err) => {
+      reject(new Error(`Claude process error: ${err.message}`));
+    });
+
+    proc.on('exit', (code, signal) => {
+      console.log(`[Pool] Exited: code=${code}, signal=${signal}`);
+      if (code !== 0 && code !== null) {
+        if (!resultEvent) {
+          reject(new Error(`Claude process exited with code ${code}`));
+          return;
+        }
+      }
+
+      if (!resultEvent) {
+        reject(new Error('No result event received from Claude'));
+        return;
+      }
+
+      const fullContent = (assistantBuffer || resultEvent.result || '').trim();
+
+      const response = {
+        ...resultEvent,
+        message: {
+          id: resultEvent.message?.id || randomUUID(),
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'text', text: fullContent }],
+          model: resultEvent.message?.model || 'claude-sonnet-5-5',
+          stop_reason: resultEvent.stop_reason || 'end_turn',
+          usage: resultEvent.usage
+        }
+      };
+
+      resolve(response);
+    });
+  });
+}
+
+export function getOrCreateSession(userId: string, dbSessionId: string, existingClaudeSessionId?: string): SessionInfo {
+  let session = sessions.get(dbSessionId);
+
+  if (!session) {
+    session = {
+      claudeSessionId: existingClaudeSessionId,
+      lastActivity: Date.now()
+    };
+    sessions.set(dbSessionId, session);
+  }
+
+  session.lastActivity = Date.now();
+  return session;
+}
+
+export async function sendMessage(sessionId: string, content: string): Promise<any> {
+  const session = sessions.get(sessionId);
+  if (!session) throw new Error('Sesión no encontrada');
+
+  const args = buildClaudeArgs(session.claudeSessionId, content, session.model);
+  const response = await runClaudeOnce(args);
+
+  // Actualizar session_id si cambió (nueva sesión o continuada)
+  if (response.session_id && response.session_id !== session.claudeSessionId) {
+    session.claudeSessionId = response.session_id;
+    // Persistir en BD
+    queries.updateClaudeSessionId.run(response.session_id, Date.now(), sessionId);
+  }
+
+  return response;
+}
+
+// Ejecutar comando slash (ej: /model, /effort, /clear, /compact, /cost, /help)
+export async function runClaudeCommand(sessionId: string, command: string): Promise<any> {
+  const session = sessions.get(sessionId);
+  if (!session) throw new Error('Sesión no encontrada');
+
+  // Enviar el comando como prompt - fcc-claude lo interpretará
+  const args = buildClaudeArgs(session.claudeSessionId, command, session.model);
+  const response = await runClaudeOnce(args);
+
+  // Actualizar session_id si cambió
+  if (response.session_id && response.session_id !== session.claudeSessionId) {
+    session.claudeSessionId = response.session_id;
+    queries.updateClaudeSessionId.run(response.session_id, Date.now(), sessionId);
+  }
+
+  return response;
+}
+
+// Actualizar modelo de la sesión
+export function setSessionModel(sessionId: string, model: string): void {
+  const session = sessions.get(sessionId);
+  if (session) {
+    session.model = model;
+  }
+}
+
+// Actualizar effort de la sesión
+export function setSessionEffort(sessionId: string, effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'): void {
+  const session = sessions.get(sessionId);
+  if (session) {
+    session.effort = effort;
+  }
+}
+
+export function getSessionConfig(sessionId: string): { model?: string; effort?: string } | null {
+  const session = sessions.get(sessionId);
+  if (!session) return null;
+  return { model: session.model, effort: session.effort };
+}
+
+export function clearSessionClaudeId(sessionId: string): void {
+  const session = sessions.get(sessionId);
+  if (session) {
+    session.claudeSessionId = undefined;
+  }
+}
+
+export function closeSession(sessionId: string): void {
+  sessions.delete(sessionId);
+}
+
+export function getSessionInfo(sessionId: string): { exists: boolean; claudeSessionId?: string } | null {
+  const session = sessions.get(sessionId);
+  if (!session) return null;
+  return { exists: true, claudeSessionId: session.claudeSessionId };
+}
+
+// Cleanup periódico
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, session] of sessions) {
+    if (now - session.lastActivity > SESSION_TIMEOUT) {
+      console.log(`[Pool] Cerrando sesión inactiva: ${id}`);
+      sessions.delete(id);
+    }
+  }
+}, 5 * 60 * 1000);
+
+process.on('SIGTERM', () => {
+  console.log('[Pool] Apagando...');
+  sessions.clear();
+  process.exit(0);
+});
+
+process.on('SIGINT', () => {
+  console.log('[Pool] Interrumpido...');
+  sessions.clear();
+  process.exit(0);
+});

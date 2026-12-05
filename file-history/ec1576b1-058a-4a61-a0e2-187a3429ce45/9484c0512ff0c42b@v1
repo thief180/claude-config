@@ -1,0 +1,813 @@
+"""
+Auto Poster - Automated posting with optimal timing, cross-platform publishing.
+
+Handles scheduled publishing, rate limiting, error handling, retry logic,
+and cross-platform content adaptation for Instagram, Facebook, Threads, TikTok.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import time
+from abc import ABC, abstractmethod
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+from content.generators.fragrance_profiler import FragranceProfile
+from content.scheduler.content_calendar import (
+    ContentCalendar,
+    ContentPiece,
+    ContentStatus,
+    Platform,
+    ContentFormat,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class PostResult(BaseModel):
+    """Result of a post attempt."""
+    success: bool
+    content_id: str
+    platform: Platform
+    post_id: str | None = None
+    post_url: str | None = None
+    error: str | None = None
+    error_code: str | None = None
+    posted_at: datetime = Field(default_factory=datetime.utcnow)
+    retry_count: int = 0
+    response_data: dict[str, Any] = Field(default_factory=dict)
+
+
+class RateLimitConfig(BaseModel):
+    """Rate limit configuration per platform."""
+    requests_per_hour: int
+    requests_per_day: int
+    burst_limit: int = 5
+    cooldown_seconds: int = 60
+
+
+class PlatformClient(ABC):
+    """Abstract base for platform API clients."""
+
+    def __init__(self, config: RateLimitConfig, credentials: dict[str, str]):
+        self.config = config
+        self.credentials = credentials
+        self._request_times: deque = deque()
+        self._daily_count = 0
+        self._day_start = datetime.utcnow().date()
+
+    @abstractmethod
+    async def post_content(self, piece: ContentPiece) -> PostResult:
+        """Post content to platform."""
+        pass
+
+    @abstractmethod
+    async def upload_media(self, media_paths: list[Path], content_type: str) -> list[str]:
+        """Upload media and return media IDs."""
+        pass
+
+    @abstractmethod
+    async def get_post_insights(self, post_id: str) -> dict[str, Any]:
+        """Get post performance insights."""
+        pass
+
+    def _check_rate_limit(self) -> tuple[bool, str | None]:
+        """Check if we can make a request. Returns (allowed, error_message)."""
+        now = datetime.utcnow()
+
+        # Reset daily counter
+        if now.date() > self._day_start:
+            self._daily_count = 0
+            self._day_start = now.date()
+
+        # Clean old request times (older than 1 hour)
+        cutoff = now - timedelta(hours=1)
+        while self._request_times and self._request_times[0] < cutoff:
+            self._request_times.popleft()
+
+        # Check hourly limit
+        if len(self._request_times) >= self.config.requests_per_hour:
+            return False, f"Hourly rate limit exceeded ({self.config.requests_per_hour}/hour)"
+
+        # Check daily limit
+        if self._daily_count >= self.config.requests_per_day:
+            return False, f"Daily rate limit exceeded ({self.config.requests_per_day}/day)"
+
+        # Check burst
+        recent_cutoff = now - timedelta(seconds=10)
+        recent_count = sum(1 for t in self._request_times if t > recent_cutoff)
+        if recent_count >= self.config.burst_limit:
+            return False, f"Burst limit exceeded ({self.config.burst_limit}/10s)"
+
+        return True, None
+
+    def _record_request(self) -> None:
+        """Record a request for rate limiting."""
+        self._request_times.append(datetime.utcnow())
+        self._daily_count += 1
+
+    async def _wait_for_rate_limit(self) -> None:
+        """Wait until rate limit allows request."""
+        while True:
+            allowed, error = self._check_rate_limit()
+            if allowed:
+                return
+            wait_time = self.config.cooldown_seconds
+            logger.warning(f"Rate limit hit: {error}. Waiting {wait_time}s")
+            await asyncio.sleep(wait_time)
+
+
+class InstagramClient(PlatformClient):
+    """Instagram Graph API client."""
+
+    def __init__(self, credentials: dict[str, str]):
+        config = RateLimitConfig(
+            requests_per_hour=200,
+            requests_per_day=4800,
+            burst_limit=5,
+            cooldown_seconds=60,
+        )
+        super().__init__(config, credentials)
+        self.access_token = credentials.get("access_token", "")
+        self.instagram_business_account_id = credentials.get("instagram_business_account_id", "")
+        self.app_id = credentials.get("app_id", "")
+        self.app_secret = credentials.get("app_secret", "")
+
+    async def post_content(self, piece: ContentPiece) -> PostResult:
+        await self._wait_for_rate_limit()
+        self._record_request()
+
+        try:
+            # Determine endpoint based on format
+            if piece.format == ContentFormat.REEL:
+                return await self._post_reel(piece)
+            elif piece.format == ContentFormat.STORY:
+                return await self._post_story(piece)
+            elif piece.format == ContentFormat.CAROUSEL:
+                return await self._post_carousel(piece)
+            else:
+                return await self._post_single_image(piece)
+
+        except Exception as e:
+            logger.error(f"Instagram post failed: {e}")
+            return PostResult(
+                success=False,
+                content_id=piece.id,
+                platform=Platform.INSTAGRAM_FEED,
+                error=str(e),
+                error_code="POST_FAILED",
+            )
+
+    async def _post_single_image(self, piece: ContentPiece) -> PostResult:
+        # Upload media
+        media_ids = await self.upload_media([Path(piece.image_urls[0])], "image")
+        if not media_ids:
+            return PostResult(
+                success=False,
+                content_id=piece.id,
+                platform=Platform.INSTAGRAM_FEED,
+                error="Media upload failed",
+            )
+
+        # Create container
+        container_id = await self._create_media_container(
+            media_id=media_ids[0],
+            caption=piece.caption,
+            is_carousel=False,
+        )
+
+        # Publish
+        post_id = await self._publish_container(container_id)
+
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.INSTAGRAM_FEED,
+            post_id=post_id,
+            post_url=f"https://www.instagram.com/p/{post_id}/",
+        )
+
+    async def _post_reel(self, piece: ContentPiece) -> PostResult:
+        media_ids = await self.upload_media([Path(piece.video_url)], "video")
+        if not media_ids:
+            return PostResult(
+                success=False,
+                content_id=piece.id,
+                platform=Platform.INSTAGRAM_REELS,
+                error="Video upload failed",
+            )
+
+        container_id = await self._create_media_container(
+            media_id=media_ids[0],
+            caption=piece.caption,
+            is_reel=True,
+        )
+
+        post_id = await self._publish_container(container_id)
+
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.INSTAGRAM_REELS,
+            post_id=post_id,
+            post_url=f"https://www.instagram.com/reel/{post_id}/",
+        )
+
+    async def _post_story(self, piece: ContentPiece) -> PostResult:
+        media_ids = await self.upload_media([Path(piece.image_urls[0])], "image")
+        if not media_ids:
+            return PostResult(
+                success=False,
+                content_id=piece.id,
+                platform=Platform.INSTAGRAM_STORIES,
+                error="Story media upload failed",
+            )
+
+        # Stories use different endpoint
+        post_id = await self._publish_story(media_ids[0], piece.caption)
+
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.INSTAGRAM_STORIES,
+            post_id=post_id,
+        )
+
+    async def _post_carousel(self, piece: ContentPiece) -> PostResult:
+        media_ids = await self.upload_media([Path(url) for url in piece.image_urls], "image")
+        if len(media_ids) < 2:
+            return PostResult(
+                success=False,
+                content_id=piece.id,
+                platform=Platform.INSTAGRAM_FEED,
+                error="Carousel requires at least 2 images",
+            )
+
+        # Create carousel container
+        container_id = await self._create_carousel_container(media_ids, piece.caption)
+        post_id = await self._publish_container(container_id)
+
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.INSTAGRAM_FEED,
+            post_id=post_id,
+            post_url=f"https://www.instagram.com/p/{post_id}/",
+        )
+
+    async def upload_media(self, media_paths: list[Path], content_type: str) -> list[str]:
+        """Upload media to Instagram. Returns media IDs."""
+        # Placeholder - actual implementation uses Instagram Graph API
+        # POST /{ig-user-id}/media with media_url or file upload
+        media_ids = []
+        for path in media_paths:
+            # Simulate upload
+            media_id = f"media_{hashlib.md5(str(path).encode()).hexdigest()[:12]}"
+            media_ids.append(media_id)
+            await asyncio.sleep(0.1)  # Simulate network
+        return media_ids
+
+    async def _create_media_container(
+        self,
+        media_id: str,
+        caption: str,
+        is_carousel: bool = False,
+        is_reel: bool = False,
+    ) -> str:
+        # Placeholder
+        return f"container_{uuid4().hex[:12]}"
+
+    async def _create_carousel_container(self, media_ids: list[str], caption: str) -> str:
+        # Placeholder
+        return f"carousel_{uuid4().hex[:12]}"
+
+    async def _publish_container(self, container_id: str) -> str:
+        # Placeholder - POST /{ig-user-id}/media_publish
+        return f"post_{uuid4().hex[:12]}"
+
+    async def _publish_story(self, media_id: str, caption: str) -> str:
+        # Placeholder
+        return f"story_{uuid4().hex[:12]}"
+
+    async def get_post_insights(self, post_id: str) -> dict[str, Any]:
+        await self._wait_for_rate_limit()
+        self._record_request()
+
+        # Placeholder - actual: GET /{post-id}/insights
+        return {
+            "impressions": 10000,
+            "reach": 8500,
+            "engagement": 500,
+            "likes": 300,
+            "comments": 50,
+            "shares": 100,
+            "saves": 50,
+            "video_views": 2000 if "reel" in post_id else 0,
+        }
+
+
+class FacebookClient(PlatformClient):
+    """Facebook Marketing API client."""
+
+    def __init__(self, credentials: dict[str, str]):
+        config = RateLimitConfig(
+            requests_per_hour=200,
+            requests_per_day=10000,
+            burst_limit=10,
+            cooldown_seconds=30,
+        )
+        super().__init__(config, credentials)
+        self.access_token = credentials.get("access_token", "")
+        self.page_id = credentials.get("page_id", "")
+        self.ad_account_id = credentials.get("ad_account_id", "")
+
+    async def post_content(self, piece: ContentPiece) -> PostResult:
+        await self._wait_for_rate_limit()
+        self._record_request()
+
+        try:
+            if piece.format == ContentFormat.REEL:
+                return await self._post_reel(piece)
+            else:
+                return await self._post_feed(piece)
+
+        except Exception as e:
+            logger.error(f"Facebook post failed: {e}")
+            return PostResult(
+                success=False,
+                content_id=piece.id,
+                platform=Platform.FACEBOOK_FEED,
+                error=str(e),
+            )
+
+    async def _post_feed(self, piece: ContentPiece) -> PostResult:
+        # Placeholder
+        post_id = f"fb_{uuid4().hex[:16]}"
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.FACEBOOK_FEED,
+            post_id=post_id,
+            post_url=f"https://www.facebook.com/{post_id}",
+        )
+
+    async def _post_reel(self, piece: ContentPiece) -> PostResult:
+        post_id = f"fb_reel_{uuid4().hex[:16]}"
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.FACEBOOK_REELS,
+            post_id=post_id,
+            post_url=f"https://www.facebook.com/reel/{post_id}",
+        )
+
+    async def upload_media(self, media_paths: list[Path], content_type: str) -> list[str]:
+        return [f"fb_media_{uuid4().hex[:12]}" for _ in media_paths]
+
+    async def get_post_insights(self, post_id: str) -> dict[str, Any]:
+        return {
+            "impressions": 5000,
+            "reach": 4000,
+            "engagement": 200,
+            "post_clicks": 100,
+        }
+
+
+class ThreadsClient(PlatformClient):
+    """Threads API client."""
+
+    def __init__(self, credentials: dict[str, str]):
+        config = RateLimitConfig(
+            requests_per_hour=100,
+            requests_per_day=1000,
+            burst_limit=3,
+            cooldown_seconds=120,
+        )
+        super().__init__(config, credentials)
+        self.access_token = credentials.get("access_token", "")
+        self.user_id = credentials.get("user_id", "")
+
+    async def post_content(self, piece: ContentPiece) -> PostResult:
+        await self._wait_for_rate_limit()
+        self._record_request()
+
+        # Threads is text-first, adapt content
+        text_content = self._adapt_for_threads(piece)
+
+        # Placeholder
+        post_id = f"threads_{uuid4().hex[:16]}"
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.THREADS,
+            post_id=post_id,
+            post_url=f"https://www.threads.net/@user/post/{post_id}",
+        )
+
+    def _adapt_for_threads(self, piece: ContentPiece) -> str:
+        """Adapt Instagram caption for Threads format."""
+        text = piece.caption or ""
+        # Remove hashtags for Threads (they use tags differently)
+        lines = [l for l in text.split("\n") if not l.strip().startswith("#")]
+        return "\n".join(lines)[:500]  # Threads limit
+
+    async def upload_media(self, media_paths: list[Path], content_type: str) -> list[str]:
+        return [f"threads_media_{uuid4().hex[:12]}" for _ in media_paths]
+
+    async def get_post_insights(self, post_id: str) -> dict[str, Any]:
+        return {"views": 1000, "likes": 50, "replies": 10, "reposts": 5}
+
+
+class TikTokClient(PlatformClient):
+    """TikTok API client."""
+
+    def __init__(self, credentials: dict[str, str]):
+        config = RateLimitConfig(
+            requests_per_hour=50,
+            requests_per_day=500,
+            burst_limit=2,
+            cooldown_seconds=300,
+        )
+        super().__init__(config, credentials)
+        self.access_token = credentials.get("access_token", "")
+        self.open_id = credentials.get("open_id", "")
+
+    async def post_content(self, piece: ContentPiece) -> PostResult:
+        await self._wait_for_rate_limit()
+        self._record_request()
+
+        if piece.format != ContentFormat.REEL and piece.format != ContentFormat.SINGLE_IMAGE:
+            return PostResult(
+                success=False,
+                content_id=piece.id,
+                platform=Platform.TIKTOK,
+                error="TikTok only supports video/image posts",
+            )
+
+        # Placeholder
+        post_id = f"tiktok_{uuid4().hex[:16]}"
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.TIKTOK,
+            post_id=post_id,
+            post_url=f"https://www.tiktok.com/@user/video/{post_id}",
+        )
+
+    async def upload_media(self, media_paths: list[Path], content_type: str) -> list[str]:
+        return [f"tiktok_media_{uuid4().hex[:12]}" for _ in media_paths]
+
+    async def get_post_insights(self, post_id: str) -> dict[str, Any]:
+        return {"views": 15000, "likes": 800, "comments": 50, "shares": 100}
+
+
+class PinterestClient(PlatformClient):
+    """Pinterest API client."""
+
+    def __init__(self, credentials: dict[str, str]):
+        config = RateLimitConfig(
+            requests_per_hour=100,
+            requests_per_day=1000,
+            burst_limit=5,
+            cooldown_seconds=60,
+        )
+        super().__init__(config, credentials)
+        self.access_token = credentials.get("access_token", "")
+        self.board_id = credentials.get("board_id", "")
+
+    async def post_content(self, piece: ContentPiece) -> PostResult:
+        await self._wait_for_rate_limit()
+        self._record_request()
+
+        # Placeholder
+        pin_id = f"pin_{uuid4().hex[:16]}"
+        return PostResult(
+            success=True,
+            content_id=piece.id,
+            platform=Platform.PINTEREST,
+            post_id=pin_id,
+            post_url=f"https://www.pinterest.com/pin/{pin_id}/",
+        )
+
+    async def upload_media(self, media_paths: list[Path], content_type: str) -> list[str]:
+        return [f"pin_media_{uuid4().hex[:12]}" for _ in media_paths]
+
+    async def get_post_insights(self, post_id: str) -> dict[str, Any]:
+        return {"impressions": 2000, "saves": 100, "clicks": 50}
+
+
+class AutoPoster:
+    """Main auto-poster orchestrating cross-platform publishing."""
+
+    def __init__(
+        self,
+        calendar: ContentCalendar,
+        credentials: dict[Platform, dict[str, str]],
+        evidence_dir: Path = Path("evidence"),
+        max_retries: int = 3,
+        retry_backoff: float = 2.0,
+    ):
+        self.calendar = calendar
+        self.credentials = credentials
+        self.evidence_dir = evidence_dir
+        self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
+
+        # Initialize clients
+        self.clients: dict[Platform, PlatformClient] = {}
+        self._init_clients()
+
+        # Posting queue
+        self._queue: asyncio.Queue[ContentPiece] = asyncio.Queue()
+        self._running = False
+        self._worker_task: asyncio.Task | None = None
+
+        # Results log
+        self.results_log: list[PostResult] = []
+
+    def _init_clients(self) -> None:
+        client_classes = {
+            Platform.INSTAGRAM_FEED: InstagramClient,
+            Platform.INSTAGRAM_REELS: InstagramClient,
+            Platform.INSTAGRAM_STORIES: InstagramClient,
+            Platform.FACEBOOK_FEED: FacebookClient,
+            Platform.FACEBOOK_REELS: FacebookClient,
+            Platform.THREADS: ThreadsClient,
+            Platform.TIKTOK: TikTokClient,
+            Platform.PINTEREST: PinterestClient,
+        }
+
+        for platform, creds in self.credentials.items():
+            if platform in client_classes:
+                client_class = client_classes[platform]
+                # Reuse Instagram client for all Instagram platforms
+                if platform in (Platform.INSTAGRAM_FEED, Platform.INSTAGRAM_REELS, Platform.INSTAGRAM_STORIES):
+                    if Platform.INSTAGRAM_FEED not in self.clients:
+                        self.clients[Platform.INSTAGRAM_FEED] = client_class(creds)
+                    self.clients[platform] = self.clients[Platform.INSTAGRAM_FEED]
+                elif platform in (Platform.FACEBOOK_FEED, Platform.FACEBOOK_REELS):
+                    if Platform.FACEBOOK_FEED not in self.clients:
+                        self.clients[Platform.FACEBOOK_FEED] = client_class(creds)
+                    self.clients[platform] = self.clients[Platform.FACEBOOK_FEED]
+                else:
+                    self.clients[platform] = client_class(creds)
+
+    async def start(self) -> None:
+        """Start the posting worker."""
+        if self._running:
+            return
+        self._running = True
+        self._worker_task = asyncio.create_task(self._worker())
+        logger.info("AutoPoster started")
+
+    async def stop(self) -> None:
+        """Stop the posting worker."""
+        self._running = False
+        if self._worker_task:
+            self._worker_task.cancel()
+            try:
+                await self._worker_task
+            except asyncio.CancelledError:
+                pass
+        logger.info("AutoPoster stopped")
+
+    async def _worker(self) -> None:
+        """Background worker processing posting queue."""
+        while self._running:
+            try:
+                piece = await asyncio.wait_for(self._queue.get(), timeout=5.0)
+                await self._process_piece(piece)
+                self._queue.task_done()
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Worker error: {e}")
+                await asyncio.sleep(1)
+
+    async def _process_piece(self, piece: ContentPiece) -> None:
+        """Process a single content piece across all its platforms."""
+        for platform in piece.platforms:
+            client = self.clients.get(platform)
+            if not client:
+                logger.warning(f"No client for platform: {platform}")
+                continue
+
+            result = await self._post_with_retry(piece, platform, client)
+            self.results_log.append(result)
+            self._log_evidence(piece, platform, result)
+
+            # Update calendar
+            if result.success:
+                self.calendar.update_content(
+                    piece.id,
+                    status=ContentStatus.PUBLISHED,
+                    published_datetime=result.posted_at,
+                )
+            else:
+                self.calendar.update_content(
+                    piece.id,
+                    status=ContentStatus.REJECTED,
+                )
+
+            # Small delay between platforms
+            await asyncio.sleep(2)
+
+    async def _post_with_retry(
+        self,
+        piece: ContentPiece,
+        platform: Platform,
+        client: PlatformClient,
+    ) -> PostResult:
+        """Post with exponential backoff retry."""
+        last_error = None
+
+        for attempt in range(self.max_retries):
+            result = await client.post_content(piece)
+            result.retry_count = attempt
+
+            if result.success:
+                return result
+
+            last_error = result.error
+            logger.warning(f"Post attempt {attempt + 1} failed for {piece.id} on {platform}: {last_error}")
+
+            if attempt < self.max_retries - 1:
+                wait = self.retry_backoff ** attempt
+                await asyncio.sleep(wait)
+
+        return PostResult(
+            success=False,
+            content_id=piece.id,
+            platform=platform,
+            error=last_error,
+            error_code="MAX_RETRIES_EXCEEDED",
+            retry_count=self.max_retries - 1,
+        )
+
+    def _log_evidence(
+        self,
+        piece: ContentPiece,
+        platform: Platform,
+        result: PostResult,
+    ) -> None:
+        """Log immutable evidence of posting attempt."""
+        evidence = {
+            "timestamp": datetime.utcnow().isoformat(),
+            "content_id": piece.id,
+            "platform": platform.value,
+            "action": "post_attempt",
+            "result": result.model_dump(mode="json"),
+            "content_hash": self._hash_content(piece),
+        }
+
+        # Append to chain of custody
+        log_path = self.evidence_dir / "chain_of_custody.log"
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(evidence) + "\n")
+
+        # Save detailed evidence
+        detail_path = self.evidence_dir / "processed" / f"{piece.id}_{platform.value}_{result.posted_at.strftime('%Y%m%d_%H%M%S')}.json"
+        detail_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(detail_path, "w", encoding="utf-8") as f:
+            json.dump(evidence, f, indent=2)
+
+    def _hash_content(self, piece: ContentPiece) -> str:
+        """Generate SHA-256 hash of content for verification."""
+        content = f"{piece.id}{piece.caption}{''.join(piece.hashtags)}{''.join(piece.image_urls)}"
+        return hashlib.sha256(content.encode()).hexdigest()[:16]
+
+    def schedule_content(self, piece: ContentPiece) -> None:
+        """Add content to posting queue."""
+        if piece.status != ContentStatus.READY_TO_POST and piece.status != ContentStatus.SCHEDULED:
+            raise ValueError(f"Content not ready to post: {piece.status}")
+        self._queue.put_nowait(piece)
+        self.calendar.update_content(piece.id, status=ContentStatus.SCHEDULED)
+
+    def schedule_from_calendar(self, days_ahead: int = 1) -> int:
+        """Schedule all ready content from calendar for next N days."""
+        count = 0
+        cutoff = date.today() + timedelta(days=days_ahead)
+
+        for piece in self.calendar.content_pieces.values():
+            if piece.status == ContentStatus.READY_TO_POST and piece.planned_date and piece.planned_date <= cutoff:
+                self.schedule_content(piece)
+                count += 1
+
+        return count
+
+    async def post_now(self, piece: ContentPiece) -> list[PostResult]:
+        """Immediately post content to all platforms."""
+        results = []
+        for platform in piece.platforms:
+            client = self.clients.get(platform)
+            if not client:
+                continue
+            result = await self._post_with_retry(piece, platform, client)
+            self.results_log.append(result)
+            self._log_evidence(piece, platform, result)
+            results.append(result)
+        return results
+
+    def get_posting_stats(self, days: int = 7) -> dict[str, Any]:
+        """Get posting statistics."""
+        cutoff = datetime.utcnow() - timedelta(days=days)
+        recent = [r for r in self.results_log if r.posted_at >= cutoff]
+
+        if not recent:
+            return {"total": 0, "success_rate": 0, "by_platform": {}}
+
+        by_platform = defaultdict(lambda: {"total": 0, "success": 0})
+        for r in recent:
+            by_platform[r.platform.value]["total"] += 1
+            if r.success:
+                by_platform[r.platform.value]["success"] += 1
+
+        return {
+            "total": len(recent),
+            "successful": sum(1 for r in recent if r.success),
+            "failed": sum(1 for r in recent if not r.success),
+            "success_rate": sum(1 for r in recent if r.success) / len(recent),
+            "by_platform": {
+                p: {
+                    **stats,
+                    "success_rate": stats["success"] / stats["total"] if stats["total"] > 0 else 0,
+                }
+                for p, stats in by_platform.items()
+            },
+            "avg_retries": sum(r.retry_count for r in recent) / len(recent),
+        }
+
+    def export_results(self, path: Path) -> None:
+        """Export posting results to JSON."""
+        data = {
+            "exported_at": datetime.utcnow().isoformat(),
+            "results": [r.model_dump(mode="json") for r in self.results_log],
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+
+
+def create_auto_poster(
+    calendar: ContentCalendar,
+    credentials_path: Path | None = None,
+    evidence_dir: Path = Path("evidence"),
+) -> AutoPoster:
+    """Factory to create AutoPoster with credentials from file or env."""
+    credentials = {}
+
+    if credentials_path and credentials_path.exists():
+        with open(credentials_path) as f:
+            creds_data = json.load(f)
+        for platform_str, creds in creds_data.items():
+            try:
+                platform = Platform(platform_str)
+                credentials[platform] = creds
+            except ValueError:
+                logger.warning(f"Unknown platform in credentials: {platform_str}")
+    else:
+        # Load from environment variables
+        env_mapping = {
+            Platform.INSTAGRAM_FEED: {
+                "access_token": os.getenv("INSTAGRAM_ACCESS_TOKEN"),
+                "instagram_business_account_id": os.getenv("INSTAGRAM_BUSINESS_ACCOUNT_ID"),
+                "app_id": os.getenv("META_APP_ID"),
+                "app_secret": os.getenv("META_APP_SECRET"),
+            },
+            Platform.FACEBOOK_FEED: {
+                "access_token": os.getenv("FACEBOOK_ACCESS_TOKEN"),
+                "page_id": os.getenv("FACEBOOK_PAGE_ID"),
+                "ad_account_id": os.getenv("FACEBOOK_AD_ACCOUNT_ID"),
+            },
+            Platform.THREADS: {
+                "access_token": os.getenv("THREADS_ACCESS_TOKEN"),
+                "user_id": os.getenv("THREADS_USER_ID"),
+            },
+            Platform.TIKTOK: {
+                "access_token": os.getenv("TIKTOK_ACCESS_TOKEN"),
+                "open_id": os.getenv("TIKTOK_OPEN_ID"),
+            },
+            Platform.PINTEREST: {
+                "access_token": os.getenv("PINTEREST_ACCESS_TOKEN"),
+                "board_id": os.getenv("PINTEREST_BOARD_ID"),
+            },
+        }
+        for platform, creds in env_mapping.items():
+            if all(creds.values()):
+                credentials[platform] = creds
+
+    return AutoPoster(calendar, credentials, evidence_dir)

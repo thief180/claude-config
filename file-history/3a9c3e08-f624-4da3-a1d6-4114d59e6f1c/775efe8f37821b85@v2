@@ -1,0 +1,83 @@
+/**
+ * @kbeauty/social-worker - Social Media Queue Processor
+ * Handles Instagram, TikTok, Twitter/X, Facebook posting, engagement, DMs
+ */
+
+import { Worker } from 'bullmq';
+import { createRateLimiterManager, PLATFORM_LIMITS } from '@kbeauty/rate-limiter';
+import { PrismaClient } from '@prisma/client';
+
+const prisma = new PrismaClient();
+const rateLimiter = createRateLimiterManager(process.env.REDIS_URL);
+
+interface SocialJob {
+  platform: 'instagram' | 'tiktok' | 'twitter' | 'facebook';
+  action: 'post' | 'engage' | 'dm' | 'listen';
+  payload: Record<string, unknown>;
+  accountId: string;
+}
+
+async function processSocialJob(job: { data: SocialJob }) {
+  const { platform, action, payload, accountId } = job.data;
+
+  // Check rate limits
+  let allowed = false;
+  switch (platform) {
+    case 'instagram':
+      allowed = (await rateLimiter.checkInstagram(accountId)).allowed;
+      break;
+    case 'tiktok':
+      allowed = (await rateLimiter.checkTikTok(accountId)).allowed;
+      break;
+    case 'twitter':
+      allowed = (await rateLimiter.checkTwitterWrite(accountId)).allowed;
+      break;
+    case 'facebook':
+      allowed = (await rateLimiter.checkFacebook(accountId)).allowed;
+      break;
+  }
+
+  if (!allowed) {
+    throw new Error(`Rate limit exceeded for ${platform}`);
+  }
+
+  // Execute action via platform APIs (using axios directly)
+  console.log(`[${platform}:${action}] Processing job for account ${accountId}`, payload);
+
+  // TODO: Implement actual platform API calls
+  // Instagram: instagram-private-api
+  // Twitter: twitter-api-v2
+  // TikTok/Facebook: axios to Graph APIs
+
+  return { success: true, platform, action };
+}
+
+// Create workers for each platform
+const concurrency = parseInt(process.env.CONCURRENCY || '2', 10);
+
+const worker = new Worker<SocialJob>(
+  'social-media',
+  processSocialJob,
+  {
+    connection: { url: process.env.REDIS_URL },
+    concurrency,
+  }
+);
+
+worker.on('completed', (job) => {
+  console.log(`[SocialWorker] Job ${job.id} completed`);
+});
+
+worker.on('failed', (job, err) => {
+  console.error(`[SocialWorker] Job ${job?.id} failed:`, err.message);
+});
+
+// Graceful shutdown
+process.on('SIGTERM', async () => {
+  console.log('[SocialWorker] Shutting down...');
+  await worker.close();
+  await prisma.$disconnect();
+  process.exit(0);
+});
+
+console.log(`[SocialWorker] Started with concurrency ${concurrency}`);

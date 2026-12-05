@@ -1,0 +1,77 @@
+# Grafana datasources for Perfume Marketing Automation
+apiVersion: 1
+
+datasources:
+  # Prometheus - primary metrics
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s
+      queryTimeout: 60s
+      httpMethod: POST
+    secureJsonData: {}
+
+  # Loki - logs
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      maxLines: 1000
+      timeout: 60s
+      derivedFields:
+        - name: traceID
+          matcherRegex: "trace[=:]([a-f0-9]+)"
+          url: "http://jaeger:16686/trace/$${__value.raw}"
+          datasourceUid: jaeger
+    secureJsonData: {}
+
+  # PostgreSQL - for direct queries
+  - name: PostgreSQL
+    type: postgres
+    access: proxy
+    url: postgres:5432
+    database: perfume_marketing
+    user: perfume_user
+    secureJsonData:
+      password: '${DATABASE_PASSWORD}'
+    jsonData:
+      sslmode: disable
+      maxOpenConns: 10
+      maxIdleConns: 2
+      connMaxLifetime: 14400
+    editable: false
+
+  # Redis - for cache metrics
+  - name: Redis
+    type: redis-datasource
+    access: proxy
+    url: redis://redis:6379
+    editable: false
+    jsonData:
+      client: go-redis
+      db: 0
+      timeout: 5s
+    secureJsonData:
+      password: '${REDIS_PASSWORD}'
+
+  # Jaeger - distributed tracing (optional)
+  - name: Jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686
+    editable: false
+    jsonData:
+      tracesToLogs:
+        datasourceUid: loki
+        tags: ['traceID', 'spanID']
+        spanStartTimeShift: 1h
+        spanEndTimeShift: 1h
+        filterByTraceID: true
+        filterBySpanID: true
+    secureJsonData: {}

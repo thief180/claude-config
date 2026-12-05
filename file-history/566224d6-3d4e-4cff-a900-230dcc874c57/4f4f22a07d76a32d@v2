@@ -1,0 +1,175 @@
+'use client';
+
+import * as React from 'react';
+import {
+  ComposedChart as RechartsComposedChart,
+  Line,
+  Bar,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
+} from 'recharts';
+import { cn } from '../utils/cn';
+
+type CurveType = 'linear' | 'monotone' | 'natural' | 'step' | 'stepBefore' | 'stepAfter';
+
+interface ComposedChartDataPoint {
+  [key: string]: string | number;
+}
+
+interface ComposedChartSeries {
+  key: string;
+  name: string;
+  type: 'line' | 'bar' | 'area';
+  color?: string;
+  yAxisId?: 'left' | 'right';
+  // Line specific
+  strokeWidth?: number;
+  dot?: boolean;
+  curveType?: CurveType;
+  // Bar specific
+  radius?: number;
+  maxBarSize?: number;
+  // Area specific
+  fillOpacity?: number;
+  stackId?: string;
+}
+
+interface ComposedChartProps {
+  data: ComposedChartDataPoint[];
+  xKey: string;
+  series: ComposedChartSeries[];
+  height?: number;
+  width?: number | string;
+  className?: string;
+  showGrid?: boolean;
+  showLegend?: boolean;
+  showTooltip?: boolean;
+  tooltipFormatter?: (value: number, name: string) => [React.ReactNode, React.ReactNode];
+  leftYAxisFormatter?: (value: number) => string;
+  rightYAxisFormatter?: (value: number) => string;
+  xAxisFormatter?: (value: string) => string;
+  margin?: { top?: number; right?: number; bottom?: number; left?: number };
+  syncId?: string;
+}
+
+export function ComposedChart({
+  data,
+  xKey,
+  series,
+  height = 300,
+  width = '100%',
+  className,
+  showGrid = true,
+  showLegend = true,
+  showTooltip = true,
+  tooltipFormatter,
+  leftYAxisFormatter,
+  rightYAxisFormatter,
+  xAxisFormatter,
+  margin = { top: 10, right: 10, bottom: 0, left: 0 },
+  syncId,
+}: ComposedChartProps) {
+  if (data.length === 0) {
+    return (
+      <div className={cn('h-[300px] flex items-center justify-center', className)}>
+        <p className="text-gray-500">No data available</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn('w-full', className)} style={{ width, height }}>
+      <ResponsiveContainer width="100%" height="100%">
+        <RechartsComposedChart data={data} margin={margin} syncId={syncId}>
+          {showGrid && <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" vertical={false} />}
+          <XAxis
+            dataKey={xKey}
+            tick={{ fill: '#6b7280', fontSize: 12 }}
+            axisLine={{ stroke: '#e5e7eb' }}
+            tickLine={false}
+            tickFormatter={xAxisFormatter}
+          />
+          <YAxis
+            yAxisId="left"
+            tick={{ fill: '#6b7280', fontSize: 12 }}
+            axisLine={false}
+            tickLine={false}
+            tickFormatter={leftYAxisFormatter}
+            orientation="left"
+            width={60}
+          />
+          <YAxis
+            yAxisId="right"
+            orientation="right"
+            tick={{ fill: '#6b7280', fontSize: 12 }}
+            axisLine={false}
+            tickLine={false}
+            tickFormatter={rightYAxisFormatter}
+            width={60}
+          />
+          {showTooltip && (
+            <Tooltip
+              contentStyle={{
+                backgroundColor: '#fff',
+                border: '1px solid #e5e7eb',
+                borderRadius: '8px',
+                boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
+              }}
+              labelStyle={{ color: '#374151', fontWeight: 600 }}
+              formatter={tooltipFormatter}
+            />
+          )}
+          {showLegend && <Legend wrapperStyle={{ paddingTop: '20px' }} />}
+          {series.map((s) => {
+            const baseProps = {
+              key: s.key,
+              dataKey: s.key,
+              name: s.name,
+              stroke: s.color,
+              fill: s.color,
+              yAxisId: s.yAxisId || 'left',
+            };
+
+            switch (s.type) {
+              case 'line':
+                return (
+                  <Line
+                    {...baseProps}
+                    type={(s.curveType || 'monotone') as CurveType}
+                    strokeWidth={s.strokeWidth || 2}
+                    dot={s.dot !== false}
+                    activeDot={{ r: 6, strokeWidth: 2 }}
+                  />
+                );
+              case 'bar':
+                return (
+                  <Bar
+                    {...baseProps}
+                    radius={s.radius || [4, 4, 0, 0]}
+                    maxBarSize={s.maxBarSize || 50}
+                  />
+                );
+              case 'area':
+                return (
+                  <Area
+                    {...baseProps}
+                    type={(s.curveType || 'monotone') as CurveType}
+                    fillOpacity={s.fillOpacity || 0.3}
+                    strokeWidth={s.strokeWidth || 2}
+                    stackId={s.stackId}
+                  />
+                );
+              default:
+                return null;
+            }
+          })}
+        </RechartsComposedChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}

@@ -1,0 +1,53 @@
+# Build stage
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Install dependencies
+COPY package*.json ./
+COPY turbo.json ./
+COPY tsconfig.json ./
+
+# Copy package files for all packages
+COPY packages/admin-dashboard/package*.json ./packages/admin-dashboard/
+COPY packages/ui-components/package*.json ./packages/ui-components/
+COPY packages/utils/package*.json ./packages/utils/
+
+# Install all dependencies
+RUN npm ci
+
+# Copy source code
+COPY packages/admin-dashboard/src ./packages/admin-dashboard/src
+COPY packages/admin-dashboard/tsconfig.json ./packages/admin-dashboard/
+COPY packages/admin-dashboard/next.config.js ./packages/admin-dashboard/
+COPY packages/admin-dashboard/tailwind.config.ts ./packages/admin-dashboard/
+COPY packages/admin-dashboard/postcss.config.js ./packages/admin-dashboard/
+COPY packages/ui-components/src ./packages/ui-components/src
+COPY packages/ui-components/tsconfig.json ./packages/ui-components/
+COPY packages/utils/src ./packages/utils/src
+COPY packages/utils/tsconfig.json ./packages/utils/
+
+# Build packages
+RUN npm run build --filter=@kbeauty/ui-components --filter=@kbeauty/utils --filter=@kbeauty/admin-dashboard
+
+# Production stage
+FROM node:20-alpine AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+# Create non-root user
+RUN addgroup --system --gid 1001 nodejs
+RUN adduser --system --uid 1001 nextjs
+
+# Copy built files
+COPY --from=builder /app/packages/admin-dashboard/.next/standalone ./
+COPY --from=builder /app/packages/admin-dashboard/.next/static ./packages/admin-dashboard/.next/static
+COPY --from=builder /app/packages/admin-dashboard/public ./packages/admin-dashboard/public
+
+USER nextjs
+
+EXPOSE 3001
+
+CMD ["node", "packages/admin-dashboard/server.js"]

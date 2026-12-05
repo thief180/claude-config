@@ -1,0 +1,74 @@
+//! Detection engine with Sigma rules, custom DSL, and WASM plugins
+
+pub mod sigma;
+pub mod dsl;
+pub mod wasm;
+pub mod engine;
+pub mod hot_reload;
+pub mod types;
+
+use anyhow::Result;
+use std::sync::Arc;
+use tracing::info;
+
+use crate::engine::DetectionEngine;
+use crate::hot_reload::HotReloadManager;
+use crate::types::{DetectionConfig, DetectionEvent, RuleSet};
+
+/// Main detection module entry point
+pub struct DetectionModule {
+    engine: Arc<DetectionEngine>,
+    hot_reload: Option<HotReloadManager>,
+}
+
+impl DetectionModule {
+    /// Create a new detection module
+    pub async fn new(config: DetectionConfig) -> Result<Self> {
+        info!("Initializing detection module");
+
+        let engine = Arc::new(DetectionEngine::new(config.clone()).await?);
+
+        let hot_reload = if config.hot_reload.enabled {
+            Some(HotReloadManager::new(config.hot_reload, engine.clone()).await?)
+        } else {
+            None
+        };
+
+        Ok(Self { engine, hot_reload })
+    }
+
+    /// Process a packet through all detection engines
+    pub async fn process(&self, event: &DetectionEvent) -> Vec<DetectionEvent> {
+        self.engine.process(event).await
+    }
+
+    /// Get current rule set
+    pub fn rules(&self) -> &RuleSet {
+        self.engine.rules()
+    }
+
+    /// Reload rules from disk
+    pub async fn reload_rules(&self) -> Result<()> {
+        self.engine.reload().await
+    }
+
+    /// Shutdown the detection module
+    pub async fn shutdown(self) -> Result<()> {
+        if let Some(hr) = self.hot_reload {
+            hr.shutdown().await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_detection_module_creation() {
+        let config = DetectionConfig::default();
+        let module = DetectionModule::new(config).await;
+        assert!(module.is_ok());
+    }
+}

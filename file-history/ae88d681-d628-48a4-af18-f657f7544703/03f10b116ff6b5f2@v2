@@ -1,0 +1,8 @@
+# Chain of Custody Log — LinkedIn Job Auto-Applier
+# Append-only, SHA-256 verified, immutable
+# Format: JSONL per entry
+# Fields: timestamp, operator, phase, action, output_hash, tool
+# Verification: sha256sum -c <(cat chain_of_custody.log | jq -r '.output_hash + "  " + .action')
+
+# Genesis entry
+{"timestamp": "2026-11-21T00:00:00Z", "operator": "system", "phase": "init", "action": "chain_of_custody.log created", "output_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "tool": "init"}

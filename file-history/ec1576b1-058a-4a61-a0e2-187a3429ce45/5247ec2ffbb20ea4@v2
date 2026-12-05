@@ -1,0 +1,28 @@
+{# Educational Feed Post Template - Perfume Marketing #}
+{% set disclosure = disclosure_tag or "#ad" %}
+{% set fragrance = fragrance_data %}
+{% set hook = hook_data %}
+
+{{ hook.text }}
+
+{{ fragrance.name }} by {{ fragrance.brand }} is a {{ fragrance.family.lower() }} fragrance{% if fragrance.subfamily %} ({{ fragrance.subfamily }}){% endif %} launched in {{ fragrance.launch_year }}.
+
+🌿 **Olfactory Pyramid:**
+• **Top:** {{ fragrance.top_notes | join(", ") }}
+• **Heart:** {{ fragrance.heart_notes | join(", ") }}
+• **Base:** {{ fragrance.base_notes | join(", ") }}
+
+💡 **Did you know?** {{ fragrance.marketing_angles[0] if fragrance.marketing_angles else "This fragrance showcases the art of " ~ fragrance.family.lower() ~ " perfumery." }}
+
+🎯 **Best for:** {{ fragrance.season.capitalize() }} • {{ fragrance.occasions | join(", ") }}
+⏱ **Longevity:** ~{{ fragrance.longevity_hours }} hours | **Sillage:** {{ fragrance.sillage }}
+
+{% if fragrance.layering_with %}
+🔗 **Layering tip:** Try combining with {{ fragrance.layering_with | join(" or ") }} for a personalized signature scent.
+{% endif %}
+
+{{ disclosure }} {% if is_own_brand %}#ownbrand{% else %}#sponsored{% endif %}
+
+{{ hashtags | join(" ") }}
+
+#{{ fragrance.brand | lower | replace(" ", "") }} #{{ fragrance.name | lower | replace(" ", "") }} #perfumeeducation #fragranceknowledge #olfactorypyramid #perfumelovers #{{ fragrance.family | lower }}perfume

@@ -1,0 +1,133 @@
+# Design Doc: Perfumería Estela - Integrated Micro-Start Playbook
+
+**Fecha:** 2026-11-23  
+**Status:** Para aprobación  
+**Approach elegido:** Pair Mode (Shared Everything)
+
+---
+
+## 1. Intent & Why
+
+**Qué:** Un playbook único y accionable para lanzar y operar una micro-perfumería de inspiraciones (dupes) en Chile, empezando con **20 unidades totales**, meta **CLP 300K/mes a mes 6**, crecimiento 100% orgánico, operado por **pareja en Pair Mode**.
+
+**Por qué:**
+- Tienen experiencia en venta directa (modelo Avon/Natura/Yanbal) → saben el juego "socias"
+- Quieren validar demanda y unidad económica **antes** de invertir fuerte
+- Sin derechos de Parfums d'Parfums (Turquía) ni Parfums CL (Chile) → sourcing propio
+- Investigación social media hecha: TikTok > Instagram > Facebook, gaps claros en contenido auténtico micro-start
+- Presupuesto ajustado → cada peso y hora deben rendir
+
+---
+
+## 2. Goals, Non-Goals, Anti-Goals
+
+| Goals (Must Hit) | Non-Goals (Nice to Have) | Anti-Goals (Must Avoid) |
+|------------------|--------------------------|-------------------------|
+| Vender 20 unidades iniciales en ≤ 60 días | Llegar a 100 SKUs en año 1 | Comprar inventario sin validar venta (no más de 20 unidades sin rotación) |
+| Alcanzar CLP 300K/mes mes 6 (~15 u/mes) | Abrir tienda física | Gastar en ads pagados (Meta/TikTok/Google) |
+| Validar 10-15 SKUs ganadores (rotación > 2x/mes) | Contratar empleados | Copiar packaging/marca de competidores (riesgo legal) |
+| Construir base 200 contactos WhatsApp calificados | Automatizar todo | Endeudarse / poner ahorros de la casa |
+| Definir unidad económica: CAC, LTV, margen neto por SKU | Crear marca "premium" desde día 1 | Prometer ingresos irreales a socias (ética + legal) |
+
+---
+
+## 3. Constraints (Hard Limits)
+
+| Constraint | Value | Implication |
+|------------|-------|-------------|
+| **Capital inicial** | CLP 500K-1M (~$500-1K USD) | Solo 20-50 unidades primer pedido, packaging básico |
+| **Tiempo semanal** | 15-20 hrs pareja combinadas | Procesos deben caber en 2-3 sesiones/semana |
+| **Canal de venta** | Solo orgánico: WhatsApp + Instagram + TikTok | Sin Meta Ads, sin Google Ads, sin marketplaces pagados |
+| **Legal/IP** | "Inspirado en" / "Alternativa a" - nunca "copia de" | Branding 100% propio, sin logos originales, descripciones cuidadosas |
+| **Sourcing** | Chile mayoristas / importadores chicos / Webnode | Probar 2-3 proveedores con 20 unidades antes de escalar |
+| **Pair Mode** | Los dos en todo | Sin especialización → checklists obligatorios para no duplicar/olvidar |
+
+---
+
+## 4. Approaches Considered
+
+| Approach | Pros | Contras | Decisión |
+|----------|------|---------|----------|
+| **A: Division by Channel** (Digital vs Direct) | Especialización, paralelo | Requiere sincronización constante, silos | ❌ No fit Pair Mode |
+| **B: Division by Funnel** (Top vs Bottom) | ownership claro | Uno espera al otro, cuello de botella | ❌ No fit Pair Mode |
+| **C: Pair Mode (Shared Everything)** | Simple, alineado, confianza total | Menor throughput, riesgo fatiga | ✅ **Elegido** |
+
+**Mitigación Pair Mode:** Checklists semanales, time-boxing, batching de tareas (graban 5 TikToks en 1 sesión, arman 20 pedidos en 1 sesión).
+
+---
+
+## 5. The How: Pair Mode Operations
+
+### Weekly Rhythm (Time-Boxed)
+
+| Día | Foco | Tiempo | Output |
+|-----|------|--------|--------|
+| **Lunes** | Planning + Content Batch | 3 hrs | 5 TikToks/Reels grabados + captions + hashtags |
+| **Miércoles** | Ventas + Pedidos + Socias | 3 hrs | Pedidos armados, WhatsApp respondidos, 2 contactos socias |
+| **Viernes** | Admin + Métricas + Sourcing | 2 hrs | KPIs actualizados, proveedores contactados, caja reconciliada |
+| **Sábado (opcional)** | Entregas / Visitas | 2-4 hrs | Entregas en mano, demos, referidos |
+
+### Shared Tools (Single Source of Truth)
+
+| Tool | Propósito | Dueño (ambos editan) |
+|------|-----------|---------------------|
+| **Google Sheets "MAESTRO"** | Inventario, pedidos, clientes, socias, caja, KPIs | Ambos |
+| **WhatsApp Business** | Catálogo, respuestas rápidas, broadcast | Ambos (misma cuenta) |
+| **Canva (gratis)** | Templates posts, stories, catalogo PDF | Ambos |
+| **CapCut (gratis)** | Edición TikTok/Reels | Ambos |
+| **Notion (gratis) / Drive** | Playbook vivo, SOPs, ideas contenido | Ambos |
+
+### Decision Rules (No Discusiones Infinitas)
+
+- **Precio nuevo SKU:** Costo × 2.5 = precio base (margen 60%). Redondear a CLP 500.
+- **Nuevo proveedor:** Pedido prueba ≤ 10 unidades. Si no vende en 30 días → no repite.
+- **Nueva socias:** Solo si ya compró 3x y pidió "cómo vendo". Sin kits obligatorios.
+- **Contenido:** Si no se graba en 15 min → no se hace. Perfeccionismo = enemigo.
+- **Gasto > CLP 20K:** Deciden los dos. < CLP 20K = quien ve la oportunidad decide.
+
+---
+
+## 6. Playbook Structure (Single Integrated Document)
+
+```
+PERFUMERÍA ESTELA - MICRO-START PLAYBOOK
+├── 0. RESUMEN EJECUTIVO (1 pág)           ← Decisión rápida: ¿vale la pena?
+├── 1. ESTRATEGIA & POSICIONAMIENTO        ← Brand, cliente ideal, diferenciación
+├── 2. PRODUCTO & SOURCING                 ← 20 SKUs iniciales, proveedores, validación
+├── 3. PRECIOS & UNIDAD ECONÓMICA          ← Costos, márgenes, CAC, LTV, punto equilibrio
+├── 4. MARKETING ORGÁNICO (Pair Mode)      ← Content system, TikTok/IG/WA, calendario
+├── 5. VENTA DIRECTA & SOCIAS              ← Proceso visita, demo, cierre, reclutamiento
+├── 6. OPERACIONES & LOGÍSTICA             ← Pedidos, packing, envíos, devoluciones, caja
+├── 7. PLAN 90 DÍAS (Semana a Semana)      ← Checklists, hitters, responsables, métricas
+├── 8. KPI DASHBOARD & ALERTAS             ← Qué medir, cuándo, umbrales de acción
+├── 9. RIESGOS & CONTINGENCIAS             ← Legal, stock, demanda, quemarse, proveedores
+└── ANEXOS: Templates, Scripts, Contactos, Calculadoras
+```
+
+**Formato:** Markdown vivo en Notion/Drive + Google Sheets "MAESTRO" para datos.  
+**Actualización:** Viernes 30 min (revisión KPIs + ajustes semana siguiente).
+
+---
+
+## 7. Key Decisions Needed from You (Before Build)
+
+| Decisión | Opciones | Recomendación |
+|----------|----------|---------------|
+| **Nombre de marca** | "Perfumería Estela" / "Estela Parfums" / "Estela Inspira" / Otro | "Estela Parfums" - suena profesional, cercano, escalable |
+| **Top 20 SKUs iniciales** | Basado en investigación: Baccarat Rouge, Aventus, Tobacco Vanille, Oud Wood, etc. | Validar con 5 best-sellers globales + 3 nicho árabe + 2 gourmand + 2 frescos/verano |
+| **Proveedor 1 (test)** | Chile Perfume Mayorista / Inspiraciones.cl / Parfums CL mayorista / Importador directo | Probar 2: uno mayorista local (rápido) + uno importador (mejor margen) |
+| **Precio venta unitario** | CLP 15K / 18K / 20K / 22K / 25K | CLP 20K base (margen ~60% si costo ~CLP 8K). Pack 3x CLP 55K. |
+| **Canal prioridad Mes 1-2** | TikTok / Instagram / WhatsApp directo (red personal) | **WhatsApp red personal** (ventas día 1) + TikTok (brand) en paralelo |
+
+---
+
+## 8. Next Steps (Tras Aprobación)
+
+1. **Tú apruebas este design doc** (o pides cambios)
+2. Yo invoco `writing-plans` para crear el plan de ejecución detallado
+3. Ejecutamos el plan → generamos el **Integrated Playbook** completo en `c:\projects\perfumeriaestela\PLAYBOOK.md`
+4. Tú y tu esposa lo revisan, ajustan, y empiezan Semana 1
+
+---
+
+**¿Aprobado? ¿Cambios? ¿Preguntas antes de construir?**

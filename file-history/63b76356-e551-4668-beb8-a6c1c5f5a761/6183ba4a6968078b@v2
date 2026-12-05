@@ -1,0 +1,16 @@
+# Simple HTTPS Proxy for Hugging Face API access
+# Runs as sidecar container
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Install dumb-init for proper signal handling and gosu for user switching
+RUN apk add --no-cache dumb-init gosu
+
+# Copy proxy server
+COPY proxy/proxy.js .
+
+EXPOSE 8080
+
+# Configure DNS as root, then drop to node user
+ENTRYPOINT ["dumb-init", "--", "sh", "-c", "echo 'nameserver 8.8.8.8' > /etc/resolv.conf && echo 'nameserver 1.1.1.1' >> /etc/resolv.conf && exec gosu node node proxy.js"]

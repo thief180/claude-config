@@ -1,0 +1,110 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+1password-*.json
+bitwarden-*.json
+
+# LinkedIn / Composio Auth
+li_at_cookie.txt
+composio_token.json
+playwright_auth.json
+
+# Evidence (WORM - commit but don't modify)
+evidence/raw/
+evidence/processed/
+evidence/screenshots/
+evidence/memory/
+evidence/pcaps/
+evidence/chain_of_custody.log
+evidence/quarantine/
+
+# Findings DB
+findings/findings.db
+findings/findings.db-wal
+findings/findings.db-shm
+
+# Logs
+logs/*.log
+logs/*.jsonl
+!logs/.gitkeep
+
+# Reports (generated)
+reports/daily/
+reports/weekly/
+reports/monthly/
+reports/evidence_package/
+
+# Tailored CVs/CLs (generated per job)
+tailored/*.pdf
+tailored/*.md
+tailored/*_metadata.json
+
+# ATS Reports
+ats_reports/
+
+# Communications
+communications/
+
+# Applications
+applications/applications_log.jsonl
+
+# OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Temporary
+*.tmp
+*.temp
+.tmp/
+temp/
+.cache/
+
+# Backup
+*.bak
+*.backup
+backup/
+
+# Node (if any frontend)
+node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Playwright
+playwright-report/
+test-results/
+*.trace.zip

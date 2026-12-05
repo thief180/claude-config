@@ -1,0 +1,68 @@
+{# Carousel Template - Perfume Marketing #}
+{% set disclosure = "#ad" %}
+{% set fragrance = fragrance_data %}
+{% set hook = hook_data %}
+{% set slides = carousel_slides %}
+{% set pillar = content_pillar %}
+
+📚 **CAROUSEL: {{ fragrance.name }} by {{ fragrance.brand }}**
+
+**Format:** 4:5 (1080x1350) • **Slides:** {{ slides | length }} • **Pillar:** {{ pillar | capitalize }}
+
+---
+
+{% for slide in slides %}
+**Slide {{ loop.index }} — {{ slide.title }}**
+   🎨 **Visual:** {{ slide.visual_description }}
+   📝 **Headline:** {{ slide.headline }}
+   📄 **Body:** {{ slide.body }}
+   {% if slide.data_point %}📊 **Data:** {{ slide.data_point }}{% endif %}
+   {% if slide.tip %}💡 **Pro Tip:** {{ slide.tip }}{% endif %}
+{% endfor %}
+
+---
+
+**SLIDE-BY-SLIDE BREAKDOWN:**
+
+1️⃣ **Cover** — {{ slides[0].headline if slides else fragrance.name }}
+   {{ disclosure }} bottom-right • Brand logo bottom-left
+
+2️⃣ **The Hook** — {{ slides[1].headline if slides|length > 1 else "Why this fragrance?" }}
+   {{ slides[1].body if slides|length > 1 else fragrance.description[:200] }}
+
+3️⃣ **Olfactory Pyramid** — Visual breakdown
+   🌿 Top: {{ fragrance.top_notes | join(" • ") }}
+   🌸 Heart: {{ fragrance.heart_notes | join(" • ") }}
+   🌲 Base: {{ fragrance.base_notes | join(" • ") }}
+
+4️⃣ **{{ "Science" if pillar == "educational" else "The Moment" if pillar == "lifestyle" else "Community" if pillar == "ugc" else "The Offer" }}** — {{ slides[3].headline if slides|length > 3 else "Deep dive" }}
+   {{ slides[3].body if slides|length > 3 else "Key insight here" }}
+
+{% if slides|length > 4 %}
+5️⃣ **Layering / Occasion / Proof** — {{ slides[4].headline }}
+   {{ slides[4].body }}
+{% endif %}
+
+{% if slides|length > 5 %}
+6️⃣ **Did You Know?** — {{ slides[5].headline }}
+   {{ slides[5].body }}
+{% endif %}
+
+**Last Slide — CTA**
+   🔗 {{ slides[-1].headline if slides|length > 6 else "Save for your next scent journey" }}
+   {{ slides[-1].body if slides|length > 6 else "Link in bio to explore " ~ fragrance.name }}
+   {{ disclosure }} • #saveforshare
+
+---
+
+**CAPTION:**
+
+{{ hook.text }}
+
+Swipe through to discover {{ fragrance.name }} — a {{ fragrance.family.lower() }} fragrance that {{ fragrance.marketing_angles[0] if fragrance.marketing_angles else "captures the essence of " ~ fragrance.family.lower() }}. 🌿
+
+{{ disclosure }} {% if is_own_brand %}#ownbrand{% else %}#sponsored{% endif %}
+
+{{ hashtags | join(" ") }}
+
+#{{ fragrance.brand | lower | replace(" ", "") }} #{{ fragrance.name | lower | replace(" ", "") }} #perfumecarousel #fragranceeducation #{{ fragrance.family | lower }} #perfumelovers #saveforshare #linkinbio

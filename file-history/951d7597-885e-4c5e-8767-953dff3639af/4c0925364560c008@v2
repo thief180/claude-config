@@ -1,0 +1,763 @@
+import { useState, useMemo } from 'react';
+import {
+  FileText, CheckCircle, XCircle, AlertCircle, Clock, Download, Upload,
+  Filter, Search, ChevronDown, ChevronRight, Edit2, Trash2, Eye,
+  Tag, Shield, Copy, MoreHorizontal, RotateCcw, Calendar,
+  Archive, RefreshCw,
+} from 'lucide-react';
+import { useComplianceStore } from '../complianceStore';
+import type { CollectedEvidence, ComplianceControl, ComplianceFramework, EvidenceRequirement } from '../types';
+
+export function EvidenceManagement() {
+  const {
+    evidence,
+    controls,
+    frameworks,
+    addEvidence,
+    updateEvidence,
+    deleteEvidence,
+    verifyEvidence,
+    addAuditEntry,
+  } = useComplianceStore();
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'all' | CollectedEvidence['type']>('all');
+  const [verifiedFilter, setVerifiedFilter] = useState<'all' | 'verified' | 'unverified'>('all');
+  const [frameworkFilter, setFrameworkFilter] = useState<string>('all');
+  const [expiryFilter, setExpiryFilter] = useState<'all' | 'expired' | 'expiring' | 'valid'>('all');
+  const [sortField, setSortField] = useState<'collectedAt' | 'type' | 'verified' | 'expiresAt'>('collectedAt');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [selectedEvidence, setSelectedEvidence] = useState<CollectedEvidence | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [showEditModal, setShowEditModal] = useState<CollectedEvidence | null>(null);
+
+  const evidenceWithDetails = useMemo(() => {
+    return evidence.map(ev => {
+      const control = controls.find(c => c.id === ev.controlId);
+      const framework = control ? frameworks.find(f => f.id === control.frameworkId) : null;
+      const requirement = control?.evidenceRequired.find(r => r.id === ev.requirementId);
+      return { ...ev, control, framework, requirement };
+    });
+  }, [evidence, controls, frameworks]);
+
+  const filteredEvidence = useMemo(() => {
+    const now = new Date();
+    const thirtyDays = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    return evidenceWithDetails
+      .filter(ev => {
+        if (searchTerm) {
+          const searchLower = searchTerm.toLowerCase();
+          if (!ev.id.toLowerCase().includes(searchLower) &&
+              !ev.title.toLowerCase().includes(searchLower) &&
+              !ev.description.toLowerCase().includes(searchLower) &&
+              !ev.control?.title.toLowerCase().includes(searchLower)) {
+            return false;
+          }
+        }
+        if (typeFilter !== 'all' && ev.type !== typeFilter) return false;
+        if (verifiedFilter !== 'all') {
+          if (verifiedFilter === 'verified' && !ev.verified) return false;
+          if (verifiedFilter === 'unverified' && ev.verified) return false;
+        }
+        if (frameworkFilter !== 'all' && ev.framework?.id !== frameworkFilter) return false;
+        if (expiryFilter !== 'all' && ev.expiresAt) {
+          const expiry = new Date(ev.expiresAt);
+          if (expiryFilter === 'expired' && expiry >= now) return false;
+          if (expiryFilter === 'expiring' && (expiry < now || expiry > thirtyDays)) return false;
+          if (expiryFilter === 'valid' && expiry < thirtyDays) return false;
+        } else if (expiryFilter !== 'all' && !ev.expiresAt) {
+          if (expiryFilter === 'expired' || expiryFilter === 'expiring') return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        let aVal: any = a[sortField];
+        let bVal: any = b[sortField];
+
+        if (sortField === 'collectedAt' || sortField === 'expiresAt') {
+          aVal = aVal ? new Date(aVal).getTime() : 0;
+          bVal = bVal ? new Date(bVal).getTime() : 0;
+        } else if (sortField === 'verified') {
+          aVal = aVal ? 1 : 0;
+          bVal = bVal ? 1 : 0;
+        }
+
+        if (aVal == null && bVal == null) return 0;
+        if (aVal == null) return 1;
+        if (bVal == null) return -1;
+
+        const comparison = aVal < bVal ? -1 : aVal > bVal ? 1 : 0;
+        return sortDirection === 'asc' ? comparison : -comparison;
+      });
+  }, [evidenceWithDetails, searchTerm, typeFilter, verifiedFilter, frameworkFilter, expiryFilter, sortField, sortDirection]);
+
+  const totalPages = Math.ceil(filteredEvidence.length / pageSize);
+  const start = (currentPage - 1) * pageSize;
+  const paginatedEvidence = filteredEvidence.slice(start, start + pageSize);
+
+  const handleSort = (field: typeof sortField) => {
+    if (sortField === field) {
+      setSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortField(field);
+      setSortDirection('desc');
+    }
+  };
+
+  const getSortIcon = (field: typeof sortField) => {
+    if (sortField !== field) return <ChevronDown className="w-4 h-4 text-slate-400" />;
+    return sortDirection === 'asc' ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />;
+  };
+
+  const typeColors: Record<string, string> = {
+    document: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
+    screenshot: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400',
+    config: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+    log: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+    policy: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-400',
+    procedure: 'bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-400',
+    test_result: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400',
+    attestation: 'bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-400',
+  };
+
+  const handleVerify = (ev: CollectedEvidence) => {
+    verifyEvidence(ev.id, 'Current User');
+    addAuditEntry({
+      eventType: 'evidence_verified',
+      actor: 'Current User',
+      actorType: 'user',
+      resourceType: 'evidence',
+      resourceId: ev.id,
+      action: 'evidence_verified',
+      details: { controlId: ev.controlId, type: ev.type },
+    });
+  };
+
+  const handleDelete = (ev: CollectedEvidence) => {
+    if (confirm('Are you sure you want to delete this evidence?')) {
+      deleteEvidence(ev.id);
+      addAuditEntry({
+        eventType: 'evidence_collected',
+        actor: 'Current User',
+        actorType: 'user',
+        resourceType: 'evidence',
+        resourceId: ev.id,
+        action: 'evidence_deleted',
+        details: { controlId: ev.controlId, type: ev.type },
+      });
+    }
+  };
+
+  const handleEdit = (ev: CollectedEvidence) => {
+    setShowEditModal(ev);
+  };
+
+  return (
+    <div className="flex flex-col h-full" role="region" aria-label="Evidence Management">
+      {/* Header */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <FileText className="w-6 h-6 text-primary-600" aria-hidden="true" />
+              Evidence Management
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Manage collected evidence across all compliance frameworks
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button className="btn-secondary flex items-center gap-2">
+              <Download className="w-4 h-4" aria-hidden="true" />
+              Export
+            </button>
+            <button className="btn-secondary flex items-center gap-2">
+              <Upload className="w-4 h-4" aria-hidden="true" />
+              Bulk Upload
+            </button>
+            <button onClick={() => setShowAddModal(true)} className="btn-primary flex items-center gap-2">
+              <FileText className="w-4 h-4" aria-hidden="true" />
+              Add Evidence
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Stats */}
+        <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <StatCard
+            title="Total Evidence"
+            value={evidence.length}
+            icon={<FileText className="w-5 h-5" />}
+            color="blue"
+          />
+          <StatCard
+            title="Verified"
+            value={evidence.filter(e => e.verified).length}
+            icon={<CheckCircle className="w-5 h-5" />}
+            color="green"
+          />
+          <StatCard
+            title="Unverified"
+            value={evidence.filter(e => !e.verified).length}
+            icon={<AlertCircle className="w-5 h-5" />}
+            color="amber"
+          />
+          <StatCard
+            title="Expired"
+            value={evidence.filter(e => e.expiresAt && new Date(e.expiresAt) < new Date()).length}
+            icon={<XCircle className="w-5 h-5" />}
+            color="red"
+          />
+          <StatCard
+            title="Expiring Soon"
+            value={evidence.filter(e => e.expiresAt && new Date(e.expiresAt) < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) && new Date(e.expiresAt) >= new Date()).length}
+            icon={<Clock className="w-5 h-5" />}
+            color="orange"
+          />
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search evidence..."
+              className="input pl-10 pr-3 py-2"
+              aria-label="Search evidence"
+            />
+          </div>
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by type"
+          >
+            <option value="all">All Types</option>
+            <option value="document">Document</option>
+            <option value="screenshot">Screenshot</option>
+            <option value="config">Configuration</option>
+            <option value="log">Log</option>
+            <option value="policy">Policy</option>
+            <option value="procedure">Procedure</option>
+            <option value="test_result">Test Result</option>
+            <option value="attestation">Attestation</option>
+          </select>
+          <select
+            value={verifiedFilter}
+            onChange={(e) => setVerifiedFilter(e.target.value as typeof verifiedFilter)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by verification"
+          >
+            <option value="all">All</option>
+            <option value="verified">Verified</option>
+            <option value="unverified">Unverified</option>
+          </select>
+          <select
+            value={expiryFilter}
+            onChange={(e) => setExpiryFilter(e.target.value as typeof expiryFilter)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by expiry"
+          >
+            <option value="all">All Expiry</option>
+            <option value="valid">Valid</option>
+            <option value="expiring">Expiring Soon</option>
+            <option value="expired">Expired</option>
+          </select>
+          <select
+            value={frameworkFilter}
+            onChange={(e) => setFrameworkFilter(e.target.value)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by framework"
+          >
+            <option value="all">All Frameworks</option>
+            {frameworks.map(fw => (
+              <option key={fw.id} value={fw.id}>{fw.name}</option>
+            ))}
+          </select>
+        </div>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+          Showing {paginatedEvidence.length} of {filteredEvidence.length} evidence items
+        </p>
+      </div>
+
+      {/* Evidence Table */}
+      <div className="flex-1 overflow-auto">
+        {filteredEvidence.length === 0 ? (
+          <div className="flex-1 flex items-center justify-center p-8">
+            <div className="text-center">
+              <FileText className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-4" aria-hidden="true" />
+              <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">No evidence found</h3>
+              <p className="text-slate-500 dark:text-slate-400">Add evidence or adjust your filters</p>
+            </div>
+          </div>
+        ) : (
+          <table className="w-full text-sm" role="grid" aria-label="Collected evidence">
+            <thead className="sticky top-0 bg-white dark:bg-dark-card border-b border-slate-200 dark:border-dark-border z-10">
+              <tr>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400">
+                  <button onClick={() => handleSort('title')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    Title
+                    {getSortIcon('title')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-24">
+                  <button onClick={() => handleSort('type')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    Type
+                    {getSortIcon('type')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-28">
+                  <button onClick={() => handleSort('verified')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    <Shield className="w-4 h-4" aria-hidden="true" />
+                    Verified
+                    {getSortIcon('verified')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  <button onClick={() => handleSort('collectedAt')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    <Calendar className="w-4 h-4" aria-hidden="true" />
+                    Collected
+                    {getSortIcon('collectedAt')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  <button onClick={() => handleSort('expiresAt')} className="flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
+                    <Clock className="w-4 h-4" aria-hidden="true" />
+                    Expires
+                    {getSortIcon('expiresAt')}
+                  </button>
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  Control
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  Framework
+                </th>
+                <th scope="col" className="px-3 py-2 text-left font-medium text-slate-500 dark:text-slate-400 w-32">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-dark-border">
+              {paginatedEvidence.map(ev => (
+                <tr key={ev.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors" role="row">
+                  <td className="px-3 py-2">
+                    <div className="font-medium text-slate-900 dark:text-white truncate max-w-[300px]">{ev.title}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">{ev.id}</div>
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${typeColors[ev.type]}`}>
+                      {ev.type.replace('_', ' ')}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    {ev.verified ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">
+                        <CheckCircle className="w-3 h-3" />
+                        Verified
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => handleVerify(ev)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 hover:bg-amber-200"
+                      >
+                        <Shield className="w-3 h-3" />
+                        Verify
+                      </button>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-400">
+                    {new Date(ev.collectedAt).toLocaleDateString()}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    {ev.expiresAt ? (
+                      <span className={new Date(ev.expiresAt) < new Date() ? 'text-red-600 dark:text-red-400' : new Date(ev.expiresAt) < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) ? 'text-amber-600 dark:text-amber-400' : 'text-slate-600 dark:text-slate-400'}>
+                        {new Date(ev.expiresAt).toLocaleDateString()}
+                        {new Date(ev.expiresAt) < new Date() && ' (Expired)'}
+                        {new Date(ev.expiresAt) < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) && new Date(ev.expiresAt) >= new Date() && ' (Expiring)'}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">No expiry</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-400 truncate max-w-[150px]">
+                    {ev.control?.title || ev.controlId}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap text-slate-600 dark:text-slate-400 truncate max-w-[150px]">
+                    {ev.framework?.name || 'Unknown'}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    <div className="flex items-center justify-end gap-1">
+                      <button onClick={() => setSelectedEvidence(ev)} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="View details">
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button onClick={() => handleEdit(ev)} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Edit">
+                        <Edit2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button onClick={() => navigator.clipboard.writeText(ev.filePath || '')} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Copy file path">
+                        <Copy className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button onClick={() => handleDelete(ev)} className="p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-red-600" aria-label="Delete">
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Pagination */}
+      {totalPages > 1 && (
+        <nav className="p-4 border-t border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between" aria-label="Pagination">
+          <div className="text-sm text-slate-600 dark:text-slate-400">
+            Page {currentPage} of {totalPages} · {filteredEvidence.length} items
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={pageSize}
+              onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+              className="input py-1 px-2 text-sm w-auto"
+              aria-label="Page size"
+            >
+              {[10, 20, 50, 100].map(size => (
+                <option key={size} value={size}>{size} per page</option>
+              ))}
+            </select>
+            <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))} disabled={currentPage === 1} className="btn-secondary p-2" aria-label="Previous page">
+              <ChevronDown className="w-4 h-4 rotate-90" aria-hidden="true" />
+            </button>
+            <button onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages} className="btn-secondary p-2" aria-label="Next page">
+              <ChevronDown className="w-4 h-4 -rotate-90" aria-hidden="true" />
+            </button>
+          </div>
+        </nav>
+      )}
+
+      {/* Add Evidence Modal */}
+      {showAddModal && (
+        <EvidenceFormModal
+          onClose={() => setShowAddModal(false)}
+          onSubmit={(data) => {
+            const newEvidence: CollectedEvidence = {
+              id: `ev-${Date.now()}`,
+              requirementId: data.requirementId || '',
+              controlId: data.controlId,
+              title: data.title,
+              description: data.description,
+              type: data.type,
+              filePath: data.filePath,
+              content: data.content,
+              collectedAt: new Date().toISOString(),
+              collectedBy: 'Current User',
+              source: 'Manual Entry',
+              hash: `hash-${Date.now()}`,
+              metadata: {},
+              verified: false,
+              expiresAt: data.expiresAt,
+            };
+            addEvidence(newEvidence);
+            addAuditEntry({
+              eventType: 'evidence_collected',
+              actor: 'Current User',
+              actorType: 'user',
+              resourceType: 'evidence',
+              resourceId: newEvidence.id,
+              action: 'evidence_added',
+              details: { controlId: data.controlId, type: data.type },
+            });
+            setShowAddModal(false);
+          }}
+          controls={controls}
+          frameworks={frameworks}
+        />
+      )}
+
+      {/* Edit Evidence Modal */}
+      {showEditModal && (
+        <EvidenceFormModal
+          initialData={showEditModal}
+          onClose={() => setShowEditModal(null)}
+          onSubmit={(data) => {
+            updateEvidence(showEditModal.id, data);
+            addAuditEntry({
+              eventType: 'evidence_collected',
+              actor: 'Current User',
+              actorType: 'user',
+              resourceType: 'evidence',
+              resourceId: showEditModal.id,
+              action: 'evidence_updated',
+              details: { controlId: showEditModal.controlId, type: data.type },
+            });
+            setShowEditModal(null);
+          }}
+          controls={controls}
+          frameworks={frameworks}
+        />
+      )}
+
+      {/* Evidence Detail Modal */}
+      {selectedEvidence && (
+        <EvidenceDetailModal
+          evidence={selectedEvidence}
+          onClose={() => setSelectedEvidence(null)}
+          onVerify={() => handleVerify(selectedEvidence)}
+          onEdit={() => { setShowEditModal(selectedEvidence); setSelectedEvidence(null); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function StatCard({ title, value, icon, color }: { title: string; value: number; icon: React.ReactNode; color: string }) {
+  const colors = {
+    blue: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
+    green: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
+    amber: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
+    red: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
+    orange: 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400',
+  };
+
+  return (
+    <div className={`p-3 rounded-lg ${colors[color as keyof typeof colors] || colors.blue}`}>
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wider">{title}</p>
+          <p className="text-2xl font-bold mt-1">{value}</p>
+        </div>
+        <div className="p-2 bg-white/50 dark:bg-slate-800/50 rounded-lg">{icon}</div>
+      </div>
+    </div>
+  );
+}
+
+function EvidenceFormModal({
+  initialData,
+  onClose,
+  onSubmit,
+  controls,
+  frameworks,
+}: {
+  initialData?: CollectedEvidence;
+  onClose: () => void;
+  onSubmit: (data: any) => void;
+  controls: ComplianceControl[];
+  frameworks: ComplianceFramework[];
+}) {
+  const [title, setTitle] = useState(initialData?.title || '');
+  const [description, setDescription] = useState(initialData?.description || '');
+  const [type, setType] = useState<CollectedEvidence['type']>(initialData?.type || 'document');
+  const [controlId, setControlId] = useState(initialData?.controlId || '');
+  const [requirementId, setRequirementId] = useState(initialData?.requirementId || '');
+  const [filePath, setFilePath] = useState(initialData?.filePath || '');
+  const [content, setContent] = useState(initialData?.content || '');
+  const [expiresAt, setExpiresAt] = useState(initialData?.expiresAt || '');
+  const [frameworkId, setFrameworkId] = useState('');
+
+  const filteredControls = controls.filter(c => !frameworkId || c.frameworkId === frameworkId);
+  const requirements = filteredControls.find(c => c.id === controlId)?.evidenceRequired || [];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="evidence-form-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="evidence-form-title" className="text-lg font-semibold text-slate-900 dark:text-white">
+            {initialData ? 'Edit Evidence' : 'Add Evidence'}
+          </h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Framework</label>
+            <select value={frameworkId} onChange={(e) => { setFrameworkId(e.target.value); setControlId(''); setRequirementId(''); }} className="input">
+              <option value="">Select Framework</option>
+              {frameworks.map(fw => <option key={fw.id} value={fw.id}>{fw.name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Control <span className="text-red-500">*</span></label>
+            <select value={controlId} onChange={(e) => { setControlId(e.target.value); setRequirementId(''); }} className="input" required>
+              <option value="">Select Control</option>
+              {filteredControls.map(c => <option key={c.id} value={c.id}>{c.id}: {c.title}</option>)}
+            </select>
+          </div>
+          {requirements.length > 0 && (
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Requirement (optional)</label>
+              <select value={requirementId} onChange={(e) => setRequirementId(e.target.value)} className="input">
+                <option value="">Select Requirement</option>
+                {requirements.map(r => <option key={r.id} value={r.id}>{r.description}</option>)}
+              </select>
+            </div>
+          )}
+          <div>
+            <label htmlFor="evidence-title" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Title <span className="text-red-500">*</span></label>
+            <input id="evidence-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} className="input" required />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Type</label>
+            <select value={type} onChange={(e) => setType(e.target.value as CollectedEvidence['type'])} className="input">
+              <option value="document">Document</option>
+              <option value="screenshot">Screenshot</option>
+              <option value="config">Configuration</option>
+              <option value="log">Log</option>
+              <option value="policy">Policy</option>
+              <option value="procedure">Procedure</option>
+              <option value="test_result">Test Result</option>
+              <option value="attestation">Attestation</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} className="input min-h-[80px]" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">File Path (optional)</label>
+            <input type="text" value={filePath} onChange={(e) => setFilePath(e.target.value)} className="input font-mono text-sm" placeholder="/path/to/file.pdf" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Content (optional)</label>
+            <textarea value={content} onChange={(e) => setContent(e.target.value)} className="input min-h-[80px] font-mono text-sm" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Expires At (optional)</label>
+            <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className="input" />
+          </div>
+        </div>
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary">Cancel</button>
+          <button onClick={() => onSubmit({ title, description, type, controlId, requirementId, filePath, content, expiresAt })} disabled={!title.trim() || !controlId} className="btn-primary">
+            {initialData ? 'Update' : 'Add'} Evidence
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EvidenceDetailModal({
+  evidence,
+  onClose,
+  onVerify,
+  onEdit,
+}: {
+  evidence: CollectedEvidence & { control?: ComplianceControl; framework?: any; requirement?: EvidenceRequirement };
+  onClose: () => void;
+  onVerify: () => void;
+  onEdit: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="evidence-detail-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="evidence-detail-title" className="text-lg font-semibold text-slate-900 dark:text-white">Evidence Details</h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto space-y-4">
+          <div className="grid grid-cols-2 gap-4 text-sm">
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Evidence ID:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2 truncate block">{evidence.id}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Type:</span>
+              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ml-2 ${{
+                document: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400',
+                screenshot: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400',
+                config: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+                log: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+                policy: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-400',
+                procedure: 'bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-400',
+                test_result: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400',
+                attestation: 'bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-400',
+              }[evidence.type]}`}>
+                {evidence.type.replace('_', ' ')}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Control:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2 truncate block">{evidence.control?.title || evidence.controlId}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Framework:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2 truncate block">{evidence.framework?.name || 'Unknown'}</span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Verified:</span>
+              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ml-2 ${evidence.verified ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400'}`}>
+                {evidence.verified ? 'Yes' : 'No'}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Collected:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2">{new Date(evidence.collectedAt).toLocaleString()}</span>
+            </div>
+            {evidence.expiresAt && (
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Expires:</span>
+                <span className={`font-mono text-slate-900 dark:text-white ml-2 ${new Date(evidence.expiresAt) < new Date() ? 'text-red-600' : new Date(evidence.expiresAt) < new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) ? 'text-amber-600' : ''}`}>
+                  {new Date(evidence.expiresAt).toLocaleDateString()}
+                  {new Date(evidence.expiresAt) < new Date() && ' (Expired)'}
+                </span>
+              </div>
+            )}
+            <div>
+              <span className="text-slate-500 dark:text-slate-400">Collected By:</span>
+              <span className="font-mono text-slate-900 dark:text-white ml-2">{evidence.collectedBy}</span>
+            </div>
+          </div>
+
+          <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+            <h4 className="font-medium text-slate-900 dark:text-white mb-2">Description</h4>
+            <p className="text-sm text-slate-700 dark:text-slate-300">{evidence.description}</p>
+          </div>
+
+          {evidence.filePath && (
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+              <h4 className="font-medium text-slate-900 dark:text-white mb-2">File Path</h4>
+              <p className="text-sm font-mono text-slate-700 dark:text-slate-300 truncate">{evidence.filePath}</p>
+            </div>
+          )}
+
+          {evidence.content && (
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+              <h4 className="font-medium text-slate-900 dark:text-white mb-2">Content</h4>
+              <pre className="text-xs font-mono text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded overflow-x-auto max-h-60 overflow-y-auto">
+                {evidence.content}
+              </pre>
+            </div>
+          )}
+        </div>
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary">Close</button>
+          {!evidence.verified && (
+            <button onClick={onVerify} className="btn-primary flex items-center gap-2">
+              <Shield className="w-4 h-4" aria-hidden="true" />
+              Verify
+            </button>
+          )}
+          <button onClick={onEdit} className="btn-secondary flex items-center gap-2">
+            <Edit2 className="w-4 h-4" aria-hidden="true" />
+            Edit
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,25 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@kbeauty/auth';
+import { prisma } from '@kbeauty/database';
+
+export async function GET(request: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const count = await prisma.inventory.count({
+      where: {
+        available: { lte: prisma.raw('"minStockLevel"') },
+        product: { trackInventory: true },
+      },
+    });
+
+    return NextResponse.json(count);
+  } catch (error) {
+    console.error('Low stock count error:', error);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}

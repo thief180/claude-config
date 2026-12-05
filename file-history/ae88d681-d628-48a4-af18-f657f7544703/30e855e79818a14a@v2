@@ -1,0 +1,486 @@
+"""
+Matching Engine - calculates match scores between CV and Job Descriptions.
+"""
+import re
+from dataclasses import dataclass, field
+from typing import Any
+from collections import Counter
+import math
+
+
+@dataclass
+class MatchBreakdown:
+    """Detailed breakdown of match score components."""
+    hard_skills: float = 0.0
+    experience: float = 0.0
+    education: float = 0.0
+    soft_skills: float = 0.0
+    semantic: float = 0.0
+    keyword_density: float = 0.0
+
+    def to_dict(self) -> dict:
+        return {
+            'hard_skills': round(self.hard_skills, 1),
+            'experience': round(self.experience, 1),
+            'education': round(self.education, 1),
+            'soft_skills': round(self.soft_skills, 1),
+            'semantic': round(self.semantic, 1),
+            'keyword_density': round(self.keyword_density, 1)
+        }
+
+
+@dataclass
+class MatchResult:
+    """Result of matching CV to job."""
+    overall_score: float
+    breakdown: MatchBreakdown
+    matched_skills: list[str] = field(default_factory=list)
+    missing_skills: list[str] = field(default_factory=list)
+    matched_keywords: list[str] = field(default_factory=list)
+    missing_keywords: list[str] = field(default_factory=list)
+    experience_match: bool = False
+    education_match: bool = False
+
+
+class MatchingEngine:
+    """Calculate match score between CV and Job Description."""
+
+    # Weights for each component (must sum to 100)
+    WEIGHTS = {
+        'hard_skills': 40,
+        'experience': 25,
+        'education': 10,
+        'soft_skills': 10,
+        'semantic': 15,
+        'keyword_density': 0  # Included in semantic
+    }
+
+    def __init__(self, cv_data: dict):
+        self.cv_data = cv_data
+        self.cv_skills = set(s.lower() for s in cv_data.get('skills', []))
+        self.cv_experience = cv_data.get('experience', [])
+        self.cv_education = cv_data.get('education', [])
+        self.cv_text = cv_data.get('raw_text', '').lower()
+
+        # Build skill variations for better matching
+        self.cv_skill_variations = self._build_skill_variations(self.cv_skills)
+
+    def _build_skill_variations(self, skills: set[str]) -> dict[str, set[str]]:
+        """Build variations of skills for fuzzy matching."""
+        variations = {}
+        for skill in skills:
+            vars_set = {skill}
+            # Add common variations
+            if '.' in skill:
+                vars_set.add(skill.replace('.', ''))
+            if '-' in skill:
+                vars_set.add(skill.replace('-', ''))
+                vars_set.add(skill.replace('-', ' '))
+            if ' ' in skill:
+                vars_set.add(skill.replace(' ', ''))
+                vars_set.add(skill.replace(' ', '-'))
+            # Add common abbreviations
+            abbrevs = {
+                'javascript': {'js', 'js/node'},
+                'typescript': {'ts'},
+                'python': {'py'},
+                'react': {'reactjs', 'react.js'},
+                'vue': {'vuejs', 'vue.js'},
+                'angular': {'angularjs'},
+                'node.js': {'nodejs', 'node'},
+                'express': {'expressjs'},
+                'django': {'djangoframework'},
+                'flask': {'flaskframework'},
+                'postgresql': {'postgres', 'psql'},
+                'kubernetes': {'k8s'},
+                'amazon web services': {'aws'},
+                'google cloud platform': {'gcp'},
+                'microsoft azure': {'azure'},
+                'continuous integration': {'ci'},
+                'continuous deployment': {'cd'},
+                'machine learning': {'ml'},
+                'artificial intelligence': {'ai'},
+                'natural language processing': {'nlp'},
+                'computer vision': {'cv'},
+            }
+            for full, abbrev_set in abbrevs.items():
+                if skill == full or skill in abbrev_set:
+                    vars_set.update(abbrev_set)
+                    vars_set.add(full)
+            variations[skill] = vars_set
+        return variations
+
+    def calculate_match(self, job) -> MatchResult:
+        """Calculate match score for a job."""
+        # Extract job requirements
+        job_skills = self._extract_job_skills(job)
+        job_keywords = self._extract_job_keywords(job)
+        job_experience = self._extract_job_experience(job)
+        job_education = self._extract_job_education(job)
+        job_soft_skills = self._extract_job_soft_skills(job)
+
+        # Calculate each component
+        hard_skills_score, matched_skills, missing_skills = self._match_hard_skills(job_skills)
+        experience_score, exp_match = self._match_experience(job_experience)
+        education_score, edu_match = self._match_education(job_education)
+        soft_skills_score = self._match_soft_skills(job_soft_skills)
+        semantic_score, matched_kw, missing_kw = self._match_semantic(job)
+
+        # Calculate weighted overall score
+        overall = (
+            hard_skills_score * self.WEIGHTS['hard_skills'] +
+            experience_score * self.WEIGHTS['experience'] +
+            education_score * self.WEIGHTS['education'] +
+            soft_skills_score * self.WEIGHTS['soft_skills'] +
+            semantic_score * self.WEIGHTS['semantic']
+        ) / 100.0
+
+        breakdown = MatchBreakdown(
+            hard_skills=hard_skills_score,
+            experience=experience_score,
+            education=education_score,
+            soft_skills=soft_skills_score,
+            semantic=semantic_score,
+            keyword_density=semantic_score  # Approximate
+        )
+
+        return MatchResult(
+            overall_score=round(overall, 1),
+            breakdown=breakdown,
+            matched_skills=matched_skills,
+            missing_skills=missing_skills,
+            matched_keywords=matched_kw,
+            missing_keywords=missing_kw,
+            experience_match=exp_match,
+            education_match=edu_match
+        )
+
+    def _extract_job_skills(self, job) -> list[str]:
+        """Extract hard skills from job."""
+        skills = []
+
+        # From requirements
+        for req in job.requirements:
+            req_lower = req.lower()
+            # Find known skills in requirement
+            for cv_skill, variations in self.cv_skill_variations.items():
+                for var in variations:
+                    if var in req_lower:
+                        skills.append(cv_skill)
+                        break
+
+        # From description
+        desc = (job.description or '').lower()
+        for cv_skill, variations in self.cv_skill_variations.items():
+            for var in variations:
+                if var in desc:
+                    if cv_skill not in skills:
+                        skills.append(cv_skill)
+                    break
+
+        # From raw_data if available
+        if hasattr(job, 'raw_data') and job.raw_data:
+            jd_skills = job.raw_data.get('skills', [])
+            if isinstance(jd_skills, list):
+                for s in jd_skills:
+                    s_lower = s.lower()
+                    for cv_skill, variations in self.cv_skill_variations.items():
+                        if s_lower in variations or cv_skill in s_lower:
+                            if cv_skill not in skills:
+                                skills.append(cv_skill)
+
+        return list(set(skills))
+
+    def _extract_job_keywords(self, job) -> list[str]:
+        """Extract important keywords from job."""
+        text = f"{job.title} {job.description} {' '.join(job.requirements)}".lower()
+
+        # Common tech keywords
+        tech_keywords = [
+            'api', 'rest', 'graphql', 'microservices', 'architecture', 'scalable',
+            'performance', 'optimization', 'testing', 'tdd', 'ci/cd', 'devops',
+            'agile', 'scrum', 'kanban', 'leadership', 'mentoring', 'code review',
+            'design patterns', 'clean code', 'refactoring', 'debugging', 'monitoring',
+            'logging', 'security', 'authentication', 'authorization', 'oauth', 'jwt',
+            'database', 'sql', 'nosql', 'orm', 'migration', 'deployment', 'docker',
+            'kubernetes', 'aws', 'azure', 'gcp', 'linux', 'bash', 'git', 'github',
+            'gitlab', 'jira', 'confluence', 'documentation', 'communication'
+        ]
+
+        found = []
+        for kw in tech_keywords:
+            if kw in text:
+                found.append(kw)
+
+        return found
+
+    def _extract_job_experience(self, job) -> dict:
+        """Extract experience requirements from job."""
+        exp = {
+            'years_min': 0,
+            'years_max': 10,
+            'level': '',
+            'seniority': ''
+        }
+
+        text = f"{job.title} {job.description} {' '.join(job.requirements)}".lower()
+
+        # Years of experience
+        year_patterns = [
+            r'(\d+)\+?\s*(?:years?|años?)\s*(?:of\s*)?(?:experience|experiencia)',
+            r'(?:experience|experiencia)\s*(?:of\s*)?(\d+)\+?\s*(?:years?|años?)',
+            r'(\d+)\s*[-–]\s*(\d+)\s*(?:years?|años?)'
+        ]
+
+        for pattern in year_patterns:
+            match = re.search(pattern, text)
+            if match:
+                if len(match.groups()) == 2:
+                    exp['years_min'] = int(match.group(1))
+                    exp['years_max'] = int(match.group(2))
+                else:
+                    exp['years_min'] = int(match.group(1))
+                break
+
+        # Seniority
+        seniority_keywords = {
+            'junior': ['junior', 'jr', 'entry', 'entry-level', 'trainee', 'intern'],
+            'mid': ['mid', 'mid-level', 'intermediate', 'regular'],
+            'senior': ['senior', 'sr', 'lead', 'principal', 'staff', 'expert'],
+            'executive': ['director', 'vp', 'vice president', 'head of', 'chief', 'cto', 'cpo']
+        }
+
+        for level, keywords in seniority_keywords.items():
+            if any(kw in text for kw in keywords):
+                exp['seniority'] = level
+                break
+
+        return exp
+
+    def _extract_job_education(self, job) -> list[str]:
+        """Extract education requirements from job."""
+        education = []
+        text = f"{job.description} {' '.join(job.requirements)}".lower()
+
+        edu_keywords = [
+            'bachelor', 'licenciatura', 'grado', 'degree',
+            'master', 'máster', 'maestría', 'msc', 'mba',
+            'phd', 'doctorado', 'doctorate',
+            'computer science', 'computer engineering', 'software engineering',
+            'ciencias de la computación', 'ingeniería informática', 'ingeniería de software',
+            'information technology', 'tecnología de la información',
+            'mathematics', 'matemáticas', 'physics', 'física',
+            'electrical engineering', 'ingeniería eléctrica'
+        ]
+
+        for kw in edu_keywords:
+            if kw in text:
+                education.append(kw)
+
+        return education
+
+    def _extract_job_soft_skills(self, job) -> list[str]:
+        """Extract soft skills from job."""
+        soft_skills = []
+        text = f"{job.description} {' '.join(job.requirements)}".lower()
+
+        soft_keywords = [
+            'communication', 'comunicación', 'teamwork', 'trabajo en equipo',
+            'leadership', 'liderazgo', 'problem solving', 'resolución de problemas',
+            'adaptability', 'adaptabilidad', 'time management', 'gestión del tiempo',
+            'collaboration', 'colaboración', 'mentoring', 'mentoring',
+            'critical thinking', 'pensamiento crítico', 'creativity', 'creatividad',
+            'organization', 'organización', 'proactive', 'proactividad',
+            'ownership', 'responsabilidad', 'accountability', 'rendición de cuentas'
+        ]
+
+        for kw in soft_keywords:
+            if kw in text:
+                soft_skills.append(kw)
+
+        return soft_skills
+
+    def _match_hard_skills(self, job_skills: list[str]) -> tuple[float, list[str], list[str]]:
+        """Match hard skills."""
+        if not job_skills:
+            return 100.0, [], []
+
+        matched = []
+        missing = []
+
+        for job_skill in job_skills:
+            job_skill_lower = job_skill.lower()
+            found = False
+
+            # Check against CV skills with variations
+            for cv_skill, variations in self.cv_skill_variations.items():
+                if job_skill_lower in variations or any(v in job_skill_lower for v in variations):
+                    matched.append(cv_skill)
+                    found = True
+                    break
+
+            if not found:
+                missing.append(job_skill)
+
+        score = (len(matched) / len(job_skills)) * 100 if job_skills else 100
+        return score, matched, missing
+
+    def _match_experience(self, job_exp: dict) -> tuple[float, bool]:
+        """Match experience level."""
+        required_years = job_exp.get('years_min', 0)
+        required_seniority = job_exp.get('seniority', '')
+
+        # Calculate CV years of experience
+        cv_years = 0
+        for exp in self.cv_experience:
+            if exp.get('start_date') and exp.get('end_date'):
+                try:
+                    start = int(exp['start_date'][:4])
+                    end_str = exp['end_date'].lower()
+                    if 'present' in end_str or 'actualidad' in end_str:
+                        end = 2025
+                    else:
+                        end = int(end_str[:4])
+                    cv_years += max(0, end - start)
+                except:
+                    pass
+
+        # Also check for seniority in CV
+        cv_seniority = ''
+        for exp in self.cv_experience:
+            role = exp.get('role', '').lower()
+            if any(kw in role for kw in ['senior', 'lead', 'principal', 'staff']):
+                cv_seniority = 'senior'
+                break
+            elif any(kw in role for kw in ['junior', 'jr', 'trainee', 'intern']):
+                cv_seniority = 'junior'
+
+        # Score based on years
+        if required_years == 0:
+            years_score = 100
+        elif cv_years >= required_years:
+            years_score = 100
+        elif cv_years >= required_years * 0.7:
+            years_score = 80
+        elif cv_years >= required_years * 0.5:
+            years_score = 60
+        else:
+            years_score = 30
+
+        # Score based on seniority
+        seniority_score = 100
+        if required_seniority and cv_seniority:
+            seniority_levels = ['junior', 'mid', 'senior', 'executive']
+            req_idx = seniority_levels.index(required_seniority) if required_seniority in seniority_levels else 1
+            cv_idx = seniority_levels.index(cv_seniority) if cv_seniority in seniority_levels else 1
+
+            if cv_idx >= req_idx:
+                seniority_score = 100
+            elif cv_idx == req_idx - 1:
+                seniority_score = 70
+            else:
+                seniority_score = 40
+        elif required_seniority:
+            seniority_score = 50  # Unknown CV seniority
+
+        combined_score = (years_score + seniority_score) / 2
+        match = cv_years >= required_years * 0.7
+
+        return combined_score, match
+
+    def _match_education(self, job_education: list[str]) -> tuple[float, bool]:
+        """Match education requirements."""
+        if not job_education:
+            return 100.0, True
+
+        cv_edu_text = ' '.join([
+            f"{e.get('institution', '')} {e.get('degree', '')} {' '.join(e.get('details', []))}"
+            for e in self.cv_education
+        ]).lower()
+
+        matched = 0
+        for req in job_education:
+            if req.lower() in cv_edu_text:
+                matched += 1
+
+        score = (matched / len(job_education)) * 100
+        match = matched > 0
+
+        return score, match
+
+    def _match_soft_skills(self, job_soft_skills: list[str]) -> float:
+        """Match soft skills."""
+        if not job_soft_skills:
+            return 100.0
+
+        cv_text = self.cv_text
+
+        matched = 0
+        for skill in job_soft_skills:
+            if skill.lower() in cv_text:
+                matched += 1
+
+        return (matched / len(job_soft_skills)) * 100
+
+    def _match_semantic(self, job) -> tuple[float, list[str], list[str]]:
+        """Semantic matching using keyword overlap."""
+        job_text = f"{job.title} {job.description} {' '.join(job.requirements)}".lower()
+
+        # Extract meaningful words from job (remove stop words)
+        stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'must', 'can', 'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them', 'my', 'your', 'his', 'her', 'its', 'our', 'their', 'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'y', 'o', 'pero', 'en', 'de', 'del', 'al', 'por', 'para', 'con', 'sin', 'sobre', 'bajo', 'entre', 'hacia', 'desde', 'hasta', 'que', 'quien', 'cual', 'cuales', 'como', 'donde', 'cuando', 'porque', 'asi', 'si', 'no', 'es', 'son', 'era', 'eran', 'fue', 'fueron', 'ha', 'han', 'he', 'hemos', 'habia', 'habian', 'tener', 'tiene', 'tienen'}
+
+        job_words = set(re.findall(r'\b\w{3,}\b', job_text)) - stop_words
+        cv_words = set(re.findall(r'\b\w{3,}\b', self.cv_text)) - stop_words
+
+        # Weight by frequency in job
+        job_word_freq = Counter(re.findall(r'\b\w{3,}\b', job_text))
+
+        matched_keywords = []
+        missing_keywords = []
+        total_weight = 0
+        matched_weight = 0
+
+        for word in job_words:
+            weight = job_word_freq[word]
+            total_weight += weight
+            if word in cv_words:
+                matched_weight += weight
+                matched_keywords.append(word)
+            else:
+                missing_keywords.append(word)
+
+        score = (matched_weight / total_weight * 100) if total_weight > 0 else 100
+
+        # Sort by frequency
+        matched_keywords.sort(key=lambda w: job_word_freq[w], reverse=True)
+        missing_keywords.sort(key=lambda w: job_word_freq[w], reverse=True)
+
+        return score, matched_keywords[:20], missing_keywords[:20]
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    if len(sys.argv) > 2:
+        cv_path = sys.argv[1]
+        job_path = sys.argv[2]
+
+        from core.cv.parser import CVParser
+        parser = CVParser()
+        cv_data = parser.parse(cv_path)
+
+        engine = MatchingEngine(cv_data)
+
+        # Load job (simplified)
+        with open(job_path) as f:
+            job_data = json.load(f)
+
+        from core.models import Job
+        job = Job.from_dict(job_data)
+
+        result = engine.calculate_match(job)
+        print(f"Overall Score: {result.overall_score}%")
+        print(f"Breakdown: {result.breakdown.to_dict()}")
+        print(f"Matched Skills: {result.matched_skills}")
+        print(f"Missing Skills: {result.missing_skills}")

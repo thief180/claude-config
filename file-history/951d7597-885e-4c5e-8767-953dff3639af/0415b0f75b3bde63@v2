@@ -1,0 +1,1105 @@
+//! Local hardening Linux: eBPF kprobe/uprobe, LSM, auditd integration
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+
+/// Linux hardening manager
+pub struct LinuxHardeningManager {
+    config: LinuxConfig,
+    ebpf_programs: Arc<RwLock<HashMap<String, EbpfProgram>>>,
+    auditd_rules: Arc<RwLock<Vec<AuditdRule>>>,
+    container_tracker: Arc<RwLock<ContainerTracker>>,
+    syscall_monitor: Arc<RwLock<SyscallMonitor>>,
+    alerts: Arc<RwLock<Vec<LinuxAlert>>>,
+}
+
+/// eBPF program
+#[derive(Debug, Clone)]
+struct EbpfProgram {
+    name: String,
+    program_type: EbpfProgramType,
+    attach_type: EbpfAttachType,
+    target: String,
+    loaded: bool,
+    loaded_at: Option<SystemTime>,
+    stats: EbpfProgramStats,
+}
+
+/// eBPF program types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EbpfProgramType {
+    Kprobe,
+    Uprobe,
+    Tracepoint,
+    Lsm,
+    CgroupSkb,
+    CgroupSock,
+    SockOps,
+    SkSkb,
+    SkMsg,
+    Xdp,
+    Tc,
+}
+
+/// eBPF attach types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EbpfAttachType {
+    Kprobe,
+    Kretprobe,
+    Uprobe,
+    Uretprobe,
+    Tracepoint,
+    Lsm,
+    CgroupInetIngress,
+    CgroupInetEgress,
+    CgroupInetSockCreate,
+    CgroupSockOps,
+    SkSkbStreamParser,
+    SkSkbStreamVerdict,
+}
+
+/// eBPF program statistics
+#[derive(Debug, Clone, Default)]
+struct EbpfProgramStats {
+    runs: u64,
+    drops: u64,
+    errors: u64,
+    avg_runtime_ns: u64,
+}
+
+/// Auditd rule
+#[derive(Debug, Clone)]
+struct AuditdRule {
+    rule: String,
+    key: String,
+    action: AuditdAction,
+    fields: Vec<AuditdField>,
+    enabled: bool,
+    added_at: SystemTime,
+}
+
+/// Auditd actions
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AuditdAction {
+    Always,
+    Never,
+}
+
+/// Auditd fields to capture
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AuditdField {
+    Arch,
+    Syscall,
+    Success,
+    Exit,
+    Pid,
+    Ppid,
+    Uid,
+    Euid,
+    Gid,
+    Egid,
+    Comm,
+    Exe,
+    Args,
+    Env,
+    Cwd,
+    CapEffective,
+    CapInheritable,
+    CapPermitted,
+    Seccomp,
+    Auid,
+    Ses,
+    Terminal,
+    Res,
+}
+
+/// Container tracker
+#[derive(Debug, Clone, Default)]
+struct ContainerTracker {
+    containers: HashMap<String, ContainerInfo>,
+    cgroup_hierarchy: HashMap<String, Vec<String>>,
+}
+
+/// Container information
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContainerInfo {
+    pub container_id: String,
+    pub name: String,
+    pub runtime: ContainerRuntime,
+    pub image: String,
+    pub pid: u32,
+    pub cgroup_path: String,
+    pub namespaces: ContainerNamespaces,
+    pub network_mode: String,
+    pub started_at: SystemTime,
+    pub labels: HashMap<String, String>,
+}
+
+/// Container runtimes
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ContainerRuntime {
+    Docker,
+    Containerd,
+    Crio,
+    Podman,
+    Kata,
+    Gvisor,
+    Unknown,
+}
+
+/// Container namespaces
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContainerNamespaces {
+    pub pid: u32,
+    pub net: u32,
+    pub mnt: u32,
+    pub uts: u32,
+    pub ipc: u32,
+    pub user: u32,
+    pub cgroup: u32,
+}
+
+/// Syscall monitor
+#[derive(Debug, Clone)]
+struct SyscallMonitor {
+    monitored_syscalls: HashSet<i64>,
+    syscall_stats: HashMap<i64, SyscallStats>,
+    anomalies: Vec<SyscallAnomaly>,
+}
+
+/// Syscall statistics
+#[derive(Debug, Clone, Default)]
+struct SyscallStats {
+    count: u64,
+    errors: u64,
+    unique_pids: HashSet<u32>,
+    unique_comms: HashSet<String>,
+    last_seen: Option<SystemTime>,
+}
+
+/// Syscall anomaly
+#[derive(Debug, Clone)]
+struct SyscallAnomaly {
+    syscall: i64,
+    pid: u32,
+    comm: String,
+    anomaly_type: SyscallAnomalyType,
+    timestamp: SystemTime,
+    details: String,
+}
+
+/// Syscall anomaly types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SyscallAnomalyType {
+    UnexpectedSyscall,
+    HighFrequency,
+    ErrorSpike,
+    NewBinary,
+    PrivilegeEscalation,
+    ContainerEscape,
+    PtraceAttach,
+    MemfdCreate,
+    ProcessInjection,
+}
+
+/// Linux hardening configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinuxConfig {
+    pub enabled: bool,
+    pub ebpf: EbpfConfig,
+    pub auditd: AuditdConfig,
+    pub container_awareness: ContainerAwarenessConfig,
+    pub kernel_compat: KernelCompatConfig,
+    pub response_actions: Vec<ResponseAction>,
+}
+
+impl Default for LinuxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ebpf: EbpfConfig::default(),
+            auditd: AuditdConfig::default(),
+            container_awareness: ContainerAwarenessConfig::default(),
+            kernel_compat: KernelCompatConfig::default(),
+            response_actions: vec![ResponseAction::Alert],
+        }
+    }
+}
+
+/// eBPF configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EbpfConfig {
+    pub enabled: bool,
+    pub programs: Vec<EbpfProgramConfig>,
+    pub core: bool,
+    pub btf: bool,
+    pub min_kernel_version: String,
+    pub verifier_log_level: u32,
+}
+
+impl Default for EbpfConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            core: true,
+            btf: true,
+            min_kernel_version: "5.10".to_string(),
+            verifier_log_level: 1,
+            programs: vec![
+                // Kprobe for execve
+                EbpfProgramConfig {
+                    name: "execve_monitor".to_string(),
+                    program_type: EbpfProgramType::Kprobe,
+                    attach_type: EbpfAttachType::Kprobe,
+                    target: "sys_execve".to_string(),
+                    code: include_str!("ebpf/execve_monitor.bpf.c").to_string(),
+                },
+                // Kretprobe for execve return
+                EbpfProgramConfig {
+                    name: "execve_ret_monitor".to_string(),
+                    program_type: EbpfProgramType::Kprobe,
+                    attach_type: EbpfAttachType::Kretprobe,
+                    target: "sys_execve".to_string(),
+                    code: include_str!("ebpf/execve_ret_monitor.bpf.c").to_string(),
+                },
+                // Uprobe for ptrace
+                EbpfProgramConfig {
+                    name: "ptrace_monitor".to_string(),
+                    program_type: EbpfProgramType::Uprobe,
+                    attach_type: EbpfAttachType::Uprobe,
+                    target: "ptrace".to_string(),
+                    code: include_str!("ebpf/ptrace_monitor.bpf.c").to_string(),
+                },
+                // Uprobe for memfd_create
+                EbpfProgramConfig {
+                    name: "memfd_create_monitor".to_string(),
+                    program_type: EbpfProgramType::Uprobe,
+                    attach_type: EbpfAttachType::Uprobe,
+                    target: "memfd_create".to_string(),
+                    code: include_str!("ebpf/memfd_create_monitor.bpf.c").to_string(),
+                },
+                // LSM hook for file operations
+                EbpfProgramConfig {
+                    name: "lsm_file_hook".to_string(),
+                    program_type: EbpfProgramType::Lsm,
+                    attach_type: EbpfAttachType::Lsm,
+                    target: "file_mprotect".to_string(),
+                    code: include_str!("ebpf/lsm_file_hook.bpf.c").to_string(),
+                },
+                // cgroup skb for network monitoring
+                EbpfProgramConfig {
+                    name: "cgroup_network_monitor".to_string(),
+                    program_type: EbpfProgramType::CgroupSkb,
+                    attach_type: EbpfAttachType::CgroupInetEgress,
+                    target: "".to_string(),
+                    code: include_str!("ebpf/cgroup_network_monitor.bpf.c").to_string(),
+                },
+            ],
+        }
+    }
+}
+
+/// eBPF program configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EbpfProgramConfig {
+    pub name: String,
+    pub program_type: EbpfProgramType,
+    pub attach_type: EbpfAttachType,
+    pub target: String,
+    pub code: String,
+}
+
+/// Auditd configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditdConfig {
+    pub enabled: bool,
+    pub rules: Vec<AuditdRuleConfig>,
+    pub daemon_config: AuditdDaemonConfig,
+    pub log_format: AuditdLogFormat,
+    pub buffer_size: u32,
+    pub failure_mode: AuditdFailureMode,
+    pub max_log_file: u32,
+    pub num_logs: u32,
+}
+
+impl Default for AuditdConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            log_format: AuditdLogFormat::Raw,
+            buffer_size: 8192,
+            failure_mode: AuditdFailureMode::Syslog,
+            max_log_file: 100,
+            num_logs: 10,
+            daemon_config: AuditdDaemonConfig::default(),
+            rules: vec![
+                // Process execution
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S execve -k execve".to_string(),
+                    key: "execve".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![
+                        AuditdField::Arch, AuditdField::Syscall, AuditdField::Success,
+                        AuditdField::Pid, AuditdField::Ppid, AuditdField::Uid,
+                        AuditdField::Comm, AuditdField::Exe, AuditdField::Args,
+                    ],
+                },
+                // File access
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S open,openat,openat2 -F exit=-EACCES -k access_denied".to_string(),
+                    key: "access_denied".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![AuditdField::Arch, AuditdField::Syscall, AuditdField::Exit, AuditdField::Pid, AuditdField::Comm, AuditdField::Exe],
+                },
+                // Privilege escalation
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid,setresuid,setresgid -k priv_esc".to_string(),
+                    key: "priv_esc".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![AuditdField::Arch, AuditdField::Syscall, AuditdField::Success, AuditdField::Pid, AuditdField::Uid, AuditdField::Comm],
+                },
+                // Capability changes
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S capset -k cap_change".to_string(),
+                    key: "cap_change".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![AuditdField::Arch, AuditdField::Syscall, AuditdField::Success, AuditdField::Pid, AuditdField::CapEffective, AuditdField::CapPermitted],
+                },
+                // Module loading
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S init_module,delete_module,finit_module -k module_load".to_string(),
+                    key: "module_load".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![AuditdField::Arch, AuditdField::Syscall, AuditdField::Success, AuditdField::Pid, AuditdField::Comm, AuditdField::Exe],
+                },
+                // Network
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S socket,bind,connect,accept,listen -k network".to_string(),
+                    key: "network".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![AuditdField::Arch, AuditdField::Syscall, AuditdField::Success, AuditdField::Pid, AuditdField::Comm],
+                },
+                // Ptrace
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S ptrace -k ptrace".to_string(),
+                    key: "ptrace".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![AuditdField::Arch, AuditdField::Syscall, AuditdField::Success, AuditdField::Pid, AuditdField::Comm, AuditdField::Args],
+                },
+                // Memfd
+                AuditdRuleConfig {
+                    rule: "-a always,exit -F arch=b64 -S memfd_create -k memfd".to_string(),
+                    key: "memfd".to_string(),
+                    action: AuditdAction::Always,
+                    fields: vec![AuditdField::Arch, AuditdField::Syscall, AuditdField::Success, AuditdField::Pid, AuditdField::Comm, AuditdField::Args],
+                },
+            ],
+        }
+    }
+}
+
+/// Auditd rule configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditdRuleConfig {
+    pub rule: String,
+    pub key: String,
+    pub action: AuditdAction,
+    pub fields: Vec<AuditdField>,
+}
+
+/// Auditd daemon configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditdDaemonConfig {
+    pub log_file: String,
+    pub log_format: AuditdLogFormat,
+    pub log_group: String,
+    pub priority_boost: i32,
+    pub flush: AuditdFlushMode,
+    pub freq: u32,
+    pub max_log_file: u32,
+    pub num_logs: u32,
+    pub disp_qos: String,
+    pub dispatcher: String,
+    pub name_format: String,
+    pub name: String,
+}
+
+impl Default for AuditdDaemonConfig {
+    fn default() -> Self {
+        Self {
+            log_file: "/var/log/audit/audit.log".to_string(),
+            log_format: AuditdLogFormat::Raw,
+            log_group: "root".to_string(),
+            priority_boost: 4,
+            flush: AuditdFlushMode::Incremental,
+            freq: 20,
+            max_log_file: 100,
+            num_logs: 10,
+            disp_qos: "lossy".to_string(),
+            dispatcher: "/sbin/audispd".to_string(),
+            name_format: "hostname".to_string(),
+            name: "".to_string(),
+        }
+    }
+}
+
+/// Auditd log formats
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AuditdLogFormat {
+    Raw,
+    Enriched,
+}
+
+/// Auditd flush modes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AuditdFlushMode {
+    None,
+    Incremental,
+    Data,
+    Sync,
+}
+
+/// Auditd failure modes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AuditdFailureMode {
+    Ignore,
+    Syslog,
+    Exec,
+    Halt,
+    Single,
+}
+
+/// Container awareness configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContainerAwarenessConfig {
+    pub enabled: bool,
+    pub runtimes: Vec<ContainerRuntime>,
+    pub cgroup_root: String,
+    pub track_namespaces: bool,
+    pub track_network: bool,
+    pub runtime_detection: bool,
+    pub namespace_correlation: bool,
+}
+
+impl Default for ContainerAwarenessConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            runtimes: vec![
+                ContainerRuntime::Docker,
+                ContainerRuntime::Containerd,
+                ContainerRuntime::Crio,
+                ContainerRuntime::Podman,
+            ],
+            cgroup_root: "/sys/fs/cgroup".to_string(),
+            track_namespaces: true,
+            track_network: true,
+            runtime_detection: true,
+            namespace_correlation: true,
+        }
+    }
+}
+
+/// Kernel compatibility configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KernelCompatConfig {
+    pub min_version: String,
+    pub required_features: Vec<KernelFeature>,
+    pub core_required: bool,
+    pub btf_required: bool,
+    pub probe_kernel_symbols: bool,
+}
+
+impl Default for KernelCompatConfig {
+    fn default() -> Self {
+        Self {
+            min_version: "5.10".to_string(),
+            core_required: true,
+            btf_required: true,
+            probe_kernel_symbols: true,
+            required_features: vec![
+                KernelFeature::Btf,
+                KernelFeature::Core,
+                KernelFeature::Lsm,
+                KernelFeature::CgroupV2,
+                KernelFeature::PidNamespaces,
+                KernelFeature::UserNamespaces,
+            ],
+        }
+    }
+}
+
+/// Kernel features
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum KernelFeature {
+    Btf,
+    Core,
+    Lsm,
+    CgroupV2,
+    PidNamespaces,
+    UserNamespaces,
+    CgroupBpf,
+    BpfRingbuf,
+    BpfTimer,
+    BpfKfunc,
+}
+
+/// Response actions
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ResponseAction {
+    Alert,
+    Kill,
+    Quarantine,
+    ContainerPause,
+    NetworkBlock,
+    LogOnly,
+}
+
+/// Linux alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinuxAlert {
+    pub alert_type: LinuxAlertType,
+    pub source: String,
+    pub pid: Option<u32>,
+    pub comm: Option<String>,
+    pub container_id: Option<String>,
+    pub details: String,
+    pub timestamp: SystemTime,
+    pub confidence: f32,
+    pub mitre_technique: Option<String>,
+    pub response_action: ResponseAction,
+    pub syscall: Option<i64>,
+    pub args: Option<Vec<String>>,
+}
+
+/// Linux alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum LinuxAlertType {
+    ExecveAnomaly,
+    PtraceAttach,
+    MemfdCreate,
+    ProcessInjection,
+    PrivilegeEscalation,
+    CapabilityChange,
+    ModuleLoad,
+    ContainerEscape,
+    NamespaceManipulation,
+    SeccompViolation,
+    KernelExploit,
+    EbpfProgramError,
+    AuditdRuleTriggered,
+    AuditdDaemonError,
+    ContainerAnomaly,
+    SyscallAnomaly,
+}
+
+impl LinuxHardeningManager {
+    /// Create a new Linux hardening manager
+    pub fn new(config: LinuxConfig) -> Self {
+        info!("Initializing Linux Hardening manager");
+        Self {
+            config,
+            ebpf_programs: Arc::new(RwLock::new(HashMap::new())),
+            auditd_rules: Arc::new(RwLock::new(Vec::new())),
+            container_tracker: Arc::new(RwLock::new(ContainerTracker::default())),
+            syscall_monitor: Arc::new(RwLock::new(SyscallMonitor {
+                monitored_syscalls: HashSet::new(),
+                syscall_stats: HashMap::new(),
+                anomalies: Vec::new(),
+            })),
+            alerts: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    /// Initialize eBPF programs
+    pub async fn init_ebpf(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.ebpf.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing eBPF programs");
+
+        // Check kernel compatibility
+        self.check_kernel_compat().await?;
+
+        for program_config in &self.config.ebpf.programs {
+            let program = self.load_ebpf_program(program_config).await?;
+            self.ebpf_programs.write().await.insert(program.name.clone(), program);
+        }
+
+        // Initialize syscall monitor
+        self.init_syscall_monitor().await?;
+
+        Ok(())
+    }
+
+    /// Check kernel compatibility
+    async fn check_kernel_compat(&self) -> Result<()> {
+        // In real implementation: read /proc/version, check BTF, CO-RE support
+        info!("Checking kernel compatibility: min {}", self.config.kernel_compat.min_version);
+
+        // Check BTF
+        if self.config.kernel_compat.btf_required {
+            if !std::path::Path::new("/sys/kernel/btf/vmlinux").exists() {
+                warn!("BTF not available at /sys/kernel/btf/vmlinux");
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Load eBPF program
+    async fn load_ebpf_program(&self, config: &EbpfProgramConfig) -> Result<EbpfProgram> {
+        info!("Loading eBPF program: {} ({:?})", config.name, config.program_type);
+
+        // In real implementation:
+        // 1. Parse BTF
+        // 2. Compile/load BPF bytecode
+        // 3. Attach to target (kprobe, uprobe, tracepoint, LSM, etc.)
+        // 4. Set up ring buffer / perf event array for events
+
+        let program = EbpfProgram {
+            name: config.name.clone(),
+            program_type: config.program_type.clone(),
+            attach_type: config.attach_type.clone(),
+            target: config.target.clone(),
+            loaded: true,
+            loaded_at: Some(SystemTime::now()),
+            stats: EbpfProgramStats::default(),
+        };
+
+        Ok(program)
+    }
+
+    /// Initialize syscall monitor
+    async fn init_syscall_monitor(&self) -> Result<()> {
+        let mut monitor = self.syscall_monitor.write().await;
+
+        // Syscalls to monitor
+        let monitored = [
+            59,  // execve
+            101, // ptrace
+            319, // memfd_create
+            322, // finit_module
+            165, // capset
+            105, // setuid
+            115, // setgid
+        ];
+
+        monitor.monitored_syscalls = monitored.into_iter().collect();
+
+        Ok(())
+    }
+
+    /// Initialize auditd
+    pub async fn init_auditd(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.auditd.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing auditd rules");
+
+        for rule_config in &self.config.auditd.rules {
+            let rule = AuditdRule {
+                rule: rule_config.rule.clone(),
+                key: rule_config.key.clone(),
+                action: rule_config.action.clone(),
+                fields: rule_config.fields.clone(),
+                enabled: true,
+                added_at: SystemTime::now(),
+            };
+
+            // In real implementation: send rule to auditd via auditctl
+            self.auditd_rules.write().await.push(rule);
+        }
+
+        // Configure auditd daemon
+        self.configure_auditd_daemon().await?;
+
+        Ok(())
+    }
+
+    /// Configure auditd daemon
+    async fn configure_auditd_daemon(&self) -> Result<()> {
+        let daemon_config = &self.config.auditd.daemon_config;
+
+        // In real implementation: write to /etc/audit/auditd.conf
+        info!("Configuring auditd daemon: log_file={}", daemon_config.log_file);
+
+        Ok(())
+    }
+
+    /// Initialize container awareness
+    pub async fn init_container_awareness(&mut self) -> Result<()> {
+        if !self.config.enabled || !self.config.container_awareness.enabled {
+            return Ok(());
+        }
+
+        info!("Initializing container awareness");
+
+        // Discover containers
+        self.discover_containers().await?;
+
+        // Spawn container monitor
+        self.spawn_container_monitor().await?;
+
+        Ok(())
+    }
+
+    /// Discover running containers
+    async fn discover_containers(&self) -> Result<()> {
+        let mut tracker = self.container_tracker.write().await;
+
+        // In real implementation:
+        // 1. Scan cgroup hierarchy
+        // 2. Query container runtimes (Docker API, containerd CRI, CRI-O)
+        // 3. Parse /proc/<pid>/ns/* for namespace info
+        // 4. Correlate with cgroups
+
+        info!("Discovering containers...");
+
+        Ok(())
+    }
+
+    /// Spawn container monitor
+    async fn spawn_container_monitor(&self) {
+        // In real implementation: watch for container create/destroy events
+        // via cgroup notifications, inotify on /var/run/docker.sock, etc.
+    }
+
+    /// Process eBPF event
+    pub async fn process_ebpf_event(
+        &self,
+        program_name: &str,
+        event_data: &[u8],
+    ) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        match program_name {
+            "execve_monitor" | "execve_ret_monitor" => {
+                alerts.extend(self.process_execve_event(event_data).await?);
+            }
+            "ptrace_monitor" => {
+                alerts.extend(self.process_ptrace_event(event_data).await?);
+            }
+            "memfd_create_monitor" => {
+                alerts.extend(self.process_memfd_event(event_data).await?);
+            }
+            "lsm_file_hook" => {
+                alerts.extend(self.process_lsm_event(event_data).await?);
+            }
+            "cgroup_network_monitor" => {
+                alerts.extend(self.process_network_event(event_data).await?);
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process execve event
+    async fn process_execve_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        // In real implementation: parse execve event from eBPF
+        // struct execve_event { u32 pid; u32 ppid; char comm[16]; char filename[256]; char args[1024]; }
+
+        // Example anomaly detection
+        // - Unexpected binary execution
+        // - Shell from non-shell parent
+        // - Execution from /tmp, /dev/shm, etc.
+
+        Ok(alerts)
+    }
+
+    /// Process ptrace event
+    async fn process_ptrace_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        // Detect ptrace attach to sensitive processes
+        // - Attach to sshd, systemd, containers
+
+        alerts.push(self.create_alert(
+            LinuxAlertType::PtraceAttach,
+            "ebpf".to_string(),
+            Some(1234),
+            Some("gdb".to_string()),
+            None,
+            "ptrace attach detected to sensitive process",
+            0.8,
+            "T1055.008".to_string(), // Process Injection: Ptrace
+        ).await);
+
+        Ok(alerts)
+    }
+
+    /// Process memfd_create event
+    async fn process_memfd_create_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        // memfd_create with MFD_EXEC or executable flag
+        // Used for fileless malware execution
+
+        alerts.push(self.create_alert(
+            LinuxAlertType::MemfdCreate,
+            "ebpf".to_string(),
+            Some(1234),
+            Some("malware".to_string()),
+            None,
+            "memfd_create with executable flag - fileless execution",
+            0.9,
+            "T1027.004".to_string(), // Obfuscated/Stored Files: Compile After Delivery
+        ).await);
+
+        Ok(alerts)
+    }
+
+    /// Process LSM event
+    async fn process_lsm_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        // LSM hooks for file protection, capability checks
+
+        Ok(alerts)
+    }
+
+    /// Process network event
+    async fn process_network_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        // Container network monitoring
+
+        Ok(alerts)
+    }
+
+    /// Process auditd event
+    pub async fn process_auditd_event(
+        &self,
+        event_type: &str,
+        fields: HashMap<String, String>,
+    ) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        match event_type {
+            "SYSCALL" => {
+                alerts.extend(self.process_auditd_syscall(&fields).await?);
+            }
+            "PATH" => {
+                // File path info
+            }
+            "PROCTITLE" => {
+                // Full command line
+            }
+            "USER_LOGIN" | "USER_AUTH" => {
+                // Authentication events
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process auditd syscall event
+    async fn process_auditd_syscall(&self, fields: &HashMap<String, String>) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        if let Some(syscall_str) = fields.get("syscall") {
+            if let Ok(syscall) = syscall_str.parse::<i64>() {
+                // Update stats
+                let mut monitor = self.syscall_monitor.write().await;
+                let stats = monitor.syscall_stats.entry(syscall).or_default();
+                stats.count += 1;
+                if fields.get("success") == Some("no".to_string()) {
+                    stats.errors += 1;
+                }
+                if let Some(pid_str) = fields.get("pid") {
+                    if let Ok(pid) = pid_str.parse::<u32>() {
+                        stats.unique_pids.insert(pid);
+                    }
+                }
+                if let Some(comm) = fields.get("comm") {
+                    stats.unique_comms.insert(comm.clone());
+                }
+                stats.last_seen = Some(SystemTime::now());
+
+                // Check for anomalies
+                alerts.extend(self.check_syscall_anomaly(syscall, fields).await?);
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Check syscall anomaly
+    async fn check_syscall_anomaly(
+        &self,
+        syscall: i64,
+        fields: &HashMap<String, String>,
+    ) -> Result<Vec<LinuxAlert>> {
+        let mut alerts = Vec::new();
+
+        match syscall {
+            59 => { // execve
+                // Check for suspicious execution
+                if let Some(exe) = fields.get("exe") {
+                    if exe.starts_with("/tmp/") || exe.starts_with("/dev/shm/") || exe.starts_with("/var/tmp/") {
+                        alerts.push(self.create_alert(
+                            LinuxAlertType::ExecveAnomaly,
+                            "auditd".to_string(),
+                            fields.get("pid").and_then(|s| s.parse().ok()),
+                            fields.get("comm").cloned(),
+                            None,
+                            &format!("Execution from suspicious path: {}", exe),
+                            0.85,
+                            "T1059".to_string(), // Command and Scripting Interpreter
+                        ).await);
+                    }
+                }
+            }
+            101 => { // ptrace
+                alerts.push(self.create_alert(
+                    LinuxAlertType::PtraceAttach,
+                    "auditd".to_string(),
+                    fields.get("pid").and_then(|s| s.parse().ok()),
+                    fields.get("comm").cloned(),
+                    None,
+                    "ptrace syscall detected",
+                    0.8,
+                    "T1055.008".to_string(),
+                ).await);
+            }
+            319 => { // memfd_create
+                alerts.push(self.create_alert(
+                    LinuxAlertType::MemfdCreate,
+                    "auditd".to_string(),
+                    fields.get("pid").and_then(|s| s.parse().ok()),
+                    fields.get("comm").cloned(),
+                    None,
+                    "memfd_create syscall detected",
+                    0.9,
+                    "T1027.004".to_string(),
+                ).await);
+            }
+            165 => { // capset
+                alerts.push(self.create_alert(
+                    LinuxAlertType::CapabilityChange,
+                    "auditd".to_string(),
+                    fields.get("pid").and_then(|s| s.parse().ok()),
+                    fields.get("comm").cloned(),
+                    None,
+                    "Capability set changed",
+                    0.75,
+                    "T1548.001".to_string(), // Abuse Elevation Control Mechanism: Setuid and Setgid
+                ).await);
+            }
+            _ => {}
+        }
+
+        Ok(alerts)
+    }
+
+    /// Create Linux alert
+    async fn create_alert(
+        &self,
+        alert_type: LinuxAlertType,
+        source: String,
+        pid: Option<u32>,
+        comm: Option<String>,
+        container_id: Option<String>,
+        details: &str,
+        confidence: f32,
+        mitre_technique: String,
+    ) -> LinuxAlert {
+        let alert = LinuxAlert {
+            alert_type,
+            source,
+            pid,
+            comm,
+            container_id,
+            details: details.to_string(),
+            timestamp: SystemTime::now(),
+            confidence,
+            mitre_technique: Some(mitre_technique),
+            response_action: self.config.response_actions.first().cloned().unwrap_or(ResponseAction::Alert),
+            syscall: None,
+            args: None,
+        };
+
+        self.alerts.write().await.push(alert.clone());
+        alert
+    }
+
+    /// Get alerts
+    pub async fn get_alerts(&self) -> Vec<LinuxAlert> {
+        self.alerts.read().await.clone()
+    }
+
+    /// Clear alerts
+    pub async fn clear_alerts(&self) {
+        self.alerts.write().await.clear();
+    }
+
+    /// Get container info
+    pub async fn get_containers(&self) -> HashMap<String, ContainerInfo> {
+        self.container_tracker.read().await.containers.clone()
+    }
+
+    /// Get eBPF program stats
+    pub async fn get_ebpf_stats(&self) -> HashMap<String, EbpfProgramStats> {
+        let programs = self.ebpf_programs.read().await;
+        programs.iter().map(|(k, v)| (k.clone(), v.stats.clone())).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_linux_manager_creation() {
+        let config = LinuxConfig::default();
+        let manager = LinuxHardeningManager::new(config);
+        assert!(manager.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_ebpf_config_default() {
+        let config = EbpfConfig::default();
+        assert!(config.enabled);
+        assert!(config.core);
+        assert!(config.btf);
+        assert_eq!(config.programs.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn test_auditd_config_default() {
+        let config = AuditdConfig::default();
+        assert!(config.enabled);
+        assert!(!config.rules.is_empty());
+        assert!(config.rules.iter().any(|r| r.key == "execve"));
+        assert!(config.rules.iter().any(|r| r.key == "ptrace"));
+        assert!(config.rules.iter().any(|r| r.key == "memfd"));
+    }
+
+    #[tokio::test]
+    async fn test_container_awareness_default() {
+        let config = ContainerAwarenessConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.runtimes.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn test_kernel_compat_default() {
+        let config = KernelCompatConfig::default();
+        assert_eq!(config.min_version, "5.10");
+        assert!(config.core_required);
+        assert!(config.btf_required);
+        assert_eq!(config.required_features.len(), 6);
+    }
+}

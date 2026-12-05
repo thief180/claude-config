@@ -1,0 +1,214 @@
+{
+  "version": "1.0",
+  "updated_at": "2024-11-21T00:00:00Z",
+  "compliance_framework": {
+    "meta_community_standards": {
+      "reference": "https://www.facebook.com/communitystandards/",
+      "key_policies": [
+        "No hate speech or discrimination",
+        "No violence or incitement",
+        "No sexual content or nudity",
+        "No spam or deceptive practices",
+        "No intellectual property violations",
+        "No regulated goods without authorization"
+      ],
+      "perfume_specific": [
+        "Alcohol content disclosure not required for perfume marketing",
+        "Age-gating not required for perfume (unlike alcohol)",
+        "Before/after claims prohibited",
+        "Testimonials must be genuine and typical"
+      ]
+    },
+    "ftc_endorsement_guides": {
+      "reference": "https://www.ftc.gov/legal-library/browse/guides/endorsement-guides",
+      "requirements": [
+        "Clear and conspicuous disclosure of material connections",
+        "Disclosure must be unavoidable (first 3 lines on feed, verbal + text on Reels/Stories)",
+        "Hashtags: #ad, #sponsored, #gifted, #affiliate, #ownbrand",
+        "Placement: beginning of caption, not buried in hashtags",
+        "Video: verbal disclosure + text overlay",
+        "Live: verbal disclosure at start and periodically"
+      ],
+      "perfume_specific": [
+        "Own brand content: #ownbrand or #ad",
+        "Gifted product: #gifted + brand tag",
+        "Affiliate links: #affiliate + #ad",
+        "Employee/influencer: #ad + relationship disclosure"
+      ]
+    },
+    "gdpr": {
+      "reference": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32016R0679",
+      "requirements": [
+        "Lawful basis for processing (consent or legitimate interest)",
+        "Data minimization: collect only what's needed",
+        "Purpose limitation: use only for stated purposes",
+        "Storage limitation: delete when no longer needed",
+        "Data subject rights: access, rectification, erasure, portability",
+        "Privacy by design and default"
+      ],
+      "social_media_specific": [
+        "Comment analysis: legitimate interest with opt-out",
+        "DM automation: explicit consent required",
+        "Insights data: aggregated only, no PII export",
+        "Pixel/tracking: consent banner required on website",
+        "Third-party tools: DPA required"
+      ],
+      "retention": {
+        "content_operations_log": "365 days",
+        "evidence_chain": "7 years",
+        "analytics_aggregated": "3 years",
+        "user_interactions": "90 days unless consent"
+      }
+    },
+    "ifra_standards": {
+      "reference": "https://ifrafragrance.org/standards",
+      "requirements": [
+        "Comply with IFRA standards for all marketed fragrances",
+        "No banned/restricted ingredients above limits",
+        "Proper labeling per regulations",
+        "Safety assessment documentation"
+      ]
+    },
+    "eu_cosmetics_regulation": {
+      "reference": "Regulation (EC) No 1223/2009",
+      "requirements": [
+        "Product information file (PIF) available",
+        "CPNP notification before marketing",
+        "Responsible person designated in EU",
+        "Ingredient listing per INCI",
+        "Batch numbering for traceability"
+      ]
+    }
+  },
+  "content_validation_rules": {
+    "pre_publish_checks": [
+      {
+        "rule_id": "ftc_disclosure",
+        "name": "FTC Disclosure Present",
+        "description": "Caption must contain valid FTC disclosure hashtag",
+        "severity": "blocking",
+        "check": "regex: (#ad|#sponsored|#gifted|#affiliate|#ownbrand)",
+        "error_message": "Missing required FTC disclosure"
+      },
+      {
+        "rule_id": "medical_claims",
+        "name": "No Medical/Therapeutic Claims",
+        "description": "Content must not contain prohibited medical claims",
+        "severity": "blocking",
+        "check": "deny_list: [cure, heals, therapeutic, medical, anti-aging, guaranteed, miracle, 100% effective, permanent]",
+        "error_message": "Prohibited medical claim detected"
+      },
+      {
+        "rule_id": "character_limit",
+        "name": "Instagram Character Limit",
+        "description": "Caption must not exceed 2200 characters",
+        "severity": "blocking",
+        "check": "length <= 2200",
+        "error_message": "Caption exceeds 2200 character limit"
+      },
+      {
+        "rule_id": "hashtag_limit",
+        "name": "Hashtag Count Limit",
+        "description": "Maximum 30 hashtags recommended",
+        "severity": "warning",
+        "check": "hashtag_count <= 30",
+        "error_message": "Hashtag count exceeds recommended maximum"
+      },
+      {
+        "rule_id": "banned_hashtags",
+        "name": "No Banned/Shadowbanned Hashtags",
+        "description": "Content must not use known banned hashtags",
+        "severity": "blocking",
+        "check": "deny_list: banned_hashtags_list",
+        "error_message": "Banned hashtag detected"
+      },
+      {
+        "rule_id": "brand_safety",
+        "name": "Brand Safety Check",
+        "description": "Content must align with brand values and safety guidelines",
+        "severity": "blocking",
+        "check": "custom: brand_safety_validator",
+        "error_message": "Content violates brand safety guidelines"
+      },
+      {
+        "rule_id": "image_rights",
+        "name": "Image Rights Verified",
+        "description": "All visual assets must have verified usage rights",
+        "severity": "blocking",
+        "check": "metadata: rights_verified == true",
+        "error_message": "Unverified image rights"
+      },
+      {
+        "rule_id": "accessibility",
+        "name": "Accessibility Compliance",
+        "description": "Alt text required for all images, captions for videos",
+        "severity": "warning",
+        "check": "metadata: alt_text_present && video_captions_present",
+        "error_message": "Missing accessibility metadata"
+      }
+    ],
+    "post_publish_monitoring": [
+      {
+        "rule_id": "engagement_monitoring",
+        "name": "Engagement Quality Check",
+        "description": "Monitor for bot-like or spam engagement patterns",
+        "frequency": "hourly",
+        "action": "alert"
+      },
+      {
+        "rule_id": "comment_moderation",
+        "name": "Comment Moderation",
+        "description": "Auto-hide comments with prohibited content",
+        "frequency": "real-time",
+        "action": "hide"
+      },
+      {
+        "rule_id": "policy_violation_scan",
+        "name": "Meta Policy Violation Scan",
+        "description": "Check for policy violations via API",
+        "frequency": "daily",
+        "action": "alert"
+      }
+    ]
+  },
+  "banned_hashtags": [
+    "followforfollow", "likeforlike", "f4f", "l4l", "followme",
+    "tagsforlikes", "instalike", "instadaily", "photooftheday",
+    "perfumeaddict", "perfumelover", "perfumelovers",
+    "fragcomm", "fragcommunity",
+    "sexy", "hot", "nsfw", "adult",
+    "trump", "biden", "politics"
+  ],
+  "restricted_terms": {
+    "medical": [
+      "cura", "cure", "heals", "therapeutic", "medical", "treatment",
+      "guaranteed", "100% effective", "miracle", "magic cure",
+      "anti-aging", "antiaging", "removes wrinkles", "eliminates",
+      "clinical", "dermatologist", "prescription", "fda approved"
+    ],
+    "absolute": [
+      "best", "perfect", "ultimate", "number one", "#1",
+      "never fails", "always works", "guaranteed results"
+    ],
+    "deceptive": [
+      "secret formula", "hidden ingredient", "they don't want you to know",
+      "industry secret", "banned in", "controversial"
+    ]
+  },
+  "required_disclosures": {
+    "own_content": "#ownbrand",
+    "paid_partnership": "#ad",
+    "sponsored_content": "#sponsored",
+    "gifted_product": "#gifted",
+    "affiliate_link": "#affiliate #ad",
+    "employee_post": "#ad #employee",
+    "family_friend": "#ad #gifted"
+  },
+  "audit_trail": {
+    "log_every_action": true,
+    "hash_algorithm": "SHA-256",
+    "storage": "evidence/chain_of_custody.log",
+    "retention": "7 years",
+    "immutable": true
+  }
+}

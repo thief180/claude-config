@@ -1,0 +1,2876 @@
+gnored during dead code analysis
+
+warning: unused import: `anyhow::Result`
+ --> crates/control-plane/src/types.rs:3:5
+  |
+3 | use anyhow::Result;
+  |     ^^^^^^^^^^^^^^
+
+warning: variants `Available`, `CacInProgress`, `RadarDetected`, and `ChannelUnavailable` are never constructed
+   --> crates/wifi/src/monitor.rs:144:5
+    |
+141 | enum DfsState {
+    |      -------- variants in this enum
+...
+144 |     Available,
+    |     ^^^^^^^^^
+145 |     CacInProgress { started_at: Instant, duration_ms: u32 },
+    |     ^^^^^^^^^^^^^
+146 |     RadarDetected { channel: u32, timestamp: SystemTime },
+    |     ^^^^^^^^^^^^^
+147 |     ChannelUnavailable { channel: u32, until: SystemTime },
+    |     ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `DfsState` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `max_tx_power_dbm`, `current_tx_power_dbm`, and `power_constraint` are never read
+   --> crates/wifi/src/monitor.rs:153:5
+    |
+152 | struct TpcInfo {
+    |        ------- fields in this struct
+153 |     max_tx_power_dbm: i32,
+    |     ^^^^^^^^^^^^^^^^
+154 |     current_tx_power_dbm: i32,
+    |     ^^^^^^^^^^^^^^^^^^^^
+155 |     power_constraint: u8,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `TpcInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+   --> crates/wifi/src/monitor.rs:161:5
+    |
+159 | struct ChannelHopper {
+    |        ------------- fields in this struct
+160 |     handle: tokio::task::JoinHandle<()>,
+161 |     channels: Vec<ChannelHopEntry>,
+    |     ^^^^^^^^
+162 |     dwell_time: Duration,
+    |     ^^^^^^^^^^
+163 |     current_index: usize,
+    |     ^^^^^^^^^^^^^
+164 |     regulatory: RegulatoryDomain,
+    |     ^^^^^^^^^^
+165 |     interface: String,
+    |     ^^^^^^^^^
+166 |     dfs_channels: Vec<u32>,
+    |     ^^^^^^^^^^^^
+167 |     tpc_enabled: bool,
+    |     ^^^^^^^^^^^
+
+warning: fields `flags` and `max_tx_power` are never read
+   --> crates/wifi/src/monitor.rs:175:5
+    |
+172 | pub struct ChannelHopEntry {
+    |            --------------- fields in this struct
+...
+175 |     flags: u32,
+    |     ^^^^^
+176 |     max_tx_power: i32,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `ChannelHopEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `index` and `name` are never read
+  --> crates/wifi/src/monitor.rs:36:24
+   |
+36 |         GetInterface { index: Option<u32>, name: Option<String> },
+   |         ------------   ^^^^^               ^^^^
+   |         |
+   |         fields in this variant
+   |
+   = note: `Nl80211Message` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `wiphy` and `name` are never read
+  --> crates/wifi/src/monitor.rs:37:20
+   |
+37 |         GetWiphy { wiphy: Option<u32>, name: Option<String> },
+   |         --------   ^^^^^               ^^^^
+   |         |
+   |         fields in this variant
+   |
+   = note: `Nl80211Message` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `index`, `name`, and `type_` are never read
+  --> crates/wifi/src/monitor.rs:38:24
+   |
+38 |         SetInterface { index: Option<u32>, name: Option<String>, type_: Nl80211Iftype },
+   |         ------------   ^^^^^               ^^^^                  ^^^^^
+   |         |
+   |         fields in this variant
+   |
+   = note: `Nl80211Message` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `wiphy`, `channel`, and `channel_type` are never read
+  --> crates/wifi/src/monitor.rs:39:22
+   |
+39 |         SetChannel { wiphy: u32, channel: u32, channel_type: ChannelType },
+   |         ----------   ^^^^^       ^^^^^^^       ^^^^^^^^^^^^
+   |         |
+   |         fields in this variant
+   |
+   = note: `Nl80211Message` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: variants `NewInterface` and `NewWiphy` are never constructed
+  --> crates/wifi/src/monitor.rs:40:9
+   |
+35 |     pub enum Nl80211Message {
+   |              -------------- variants in this enum
+...
+40 |         NewInterface { ifindex: i32, ifname: String, wiphy: u32 },
+   |         ^^^^^^^^^^^^
+41 |         NewWiphy { wiphy: u32, wiphy_name: Option<String>, bands: Vec<WiphyBand> },
+   |         ^^^^^^^^
+   |
+   = note: `Nl80211Message` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `ssid`, `first_seen`, `capabilities`, and `vendor_ies` are never read
+  --> crates/wifi/src/rogue_ap.rs:27:5
+   |
+25 | struct ApInfo {
+   |        ------ fields in this struct
+26 |     bssid: String,
+27 |     ssid: String,
+   |     ^^^^
+...
+30 |     first_seen: SystemTime,
+   |     ^^^^^^^^^^
+31 |     last_seen: SystemTime,
+32 |     capabilities: ApCapabilities,
+   |     ^^^^^^^^^^^^
+33 |     vendor_ies: Vec<u8>,
+   |     ^^^^^^^^^^
+   |
+   = note: `ApInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+  --> crates/wifi/src/rogue_ap.rs:46:5
+   |
+39 | struct ApCapabilities {
+   |        -------------- fields in this struct
+...
+46 |     radio_measurement: bool,
+   |     ^^^^^^^^^^^^^^^^^
+47 |     dsss_ofdm: bool,
+   |     ^^^^^^^^^
+48 |     delayed_block_ack: bool,
+   |     ^^^^^^^^^^^^^^^^^
+49 |     immediate_block_ack: bool,
+   |     ^^^^^^^^^^^^^^^^^^^
+50 |     ht_capabilities: bool,
+   |     ^^^^^^^^^^^^^^^
+51 |     vht_capabilities: bool,
+   |     ^^^^^^^^^^^^^^^^
+52 |     he_capabilities: bool,
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `ApCapabilities` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `client_mac`, `ap_bssid`, `ssid`, and `associated_at` are never read
+  --> crates/wifi/src/rogue_ap.rs:58:5
+   |
+57 | struct ClientAssociation {
+   |        ----------------- fields in this struct
+58 |     client_mac: String,
+   |     ^^^^^^^^^^
+59 |     ap_bssid: String,
+   |     ^^^^^^^^
+60 |     ssid: String,
+   |     ^^^^
+61 |     associated_at: SystemTime,
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `ClientAssociation` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `burst_count` and `last_burst` are never read
+  --> crates/wifi/src/rogue_ap.rs:81:5
+   |
+79 | struct FrameRateTracker {
+   |        ---------------- fields in this struct
+80 |     frames: VecDeque<SystemTime>,
+81 |     burst_count: u32,
+   |     ^^^^^^^^^^^
+82 |     last_burst: Option<SystemTime>,
+   |     ^^^^^^^^^^
+   |
+   = note: `FrameRateTracker` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+  --> crates/wifi/src/pmkid_sae.rs:25:5
+   |
+24 | struct PmkidEntry {
+   |        ---------- fields in this struct
+25 |     pmkid: [u8; 16],
+   |     ^^^^^
+26 |     bssid: String,
+   |     ^^^^^
+27 |     ssid: String,
+   |     ^^^^
+28 |     captured_at: SystemTime,
+   |     ^^^^^^^^^^^
+29 |     source_mac: String,
+   |     ^^^^^^^^^^
+30 |     target_mac: String,
+   |     ^^^^^^^^^^
+31 |     association_id: Option<u16>,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `PmkidEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `initiator_mac` and `responder_mac` are never read
+  --> crates/wifi/src/pmkid_sae.rs:37:5
+   |
+36 | struct SaeSession {
+   |        ---------- fields in this struct
+37 |     initiator_mac: String,
+   |     ^^^^^^^^^^^^^
+38 |     responder_mac: String,
+   |     ^^^^^^^^^^^^^
+   |
+   = note: `SaeSession` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `bssid`, `client_mac`, and `started_at` are never read
+  --> crates/wifi/src/pmkid_sae.rs:55:5
+   |
+54 | struct HandshakeEntry {
+   |        -------------- fields in this struct
+55 |     bssid: String,
+   |     ^^^^^
+56 |     client_mac: String,
+   |     ^^^^^^^^^^
+...
+64 |     started_at: SystemTime,
+   |     ^^^^^^^^^^
+   |
+   = note: `HandshakeEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: variant `EncapsulatedAsf` is never constructed
+   --> crates/wifi/src/pmkid_sae.rs:532:5
+    |
+526 | enum EapolFrameType {
+    |      -------------- variant in this enum
+...
+532 |     EncapsulatedAsf,
+    |     ^^^^^^^^^^^^^^^
+    |
+    = note: `EapolFrameType` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: fields `algorithm` and `status` are never read
+   --> crates/wifi/src/pmkid_sae.rs:538:5
+    |
+537 | struct SaeAuthFrame {
+    |        ------------ fields in this struct
+538 |     algorithm: u16,
+    |     ^^^^^^^^^
+539 |     sequence: u16,
+540 |     status: u16,
+    |     ^^^^^^
+    |
+    = note: `SaeAuthFrame` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: variable does not need to be mutable
+   --> crates/local-hardening/src/windows.rs:786:13
+    |
+786 |         let mut alerts = Vec::new();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: fields `mac`, `first_seen`, `device_type`, `os_fingerprint`, and `sequence_numbers` are never read
+  --> crates/wifi/src/fingerprinting.rs:26:5
+   |
+25 | struct ClientProfile {
+   |        ------------- fields in this struct
+26 |     mac: String,
+   |     ^^^
+27 |     hashed_mac: Option<String>,
+28 |     first_seen: SystemTime,
+   |     ^^^^^^^^^^
+...
+33 |     device_type: Option<DeviceType>,
+   |     ^^^^^^^^^^^
+34 |     os_fingerprint: Option<String>,
+   |     ^^^^^^^^^^^^^^
+35 |     mac_randomized: bool,
+36 |     sequence_numbers: Vec<u16>,
+   |     ^^^^^^^^^^^^^^^^
+   |
+   = note: `ClientProfile` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `oui` and `data` are never read
+  --> crates/wifi/src/fingerprinting.rs:48:5
+   |
+47 | struct VendorIE {
+   |        -------- fields in this struct
+48 |     oui: [u8; 3],
+   |     ^^^
+49 |     data: Vec<u8>,
+   |     ^^^^
+   |
+   = note: `VendorIE` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: variable does not need to be mutable
+   --> crates/local-hardening/src/windows.rs:807:13
+    |
+807 |         let mut alerts = Vec::new();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: multiple fields are never read
+  --> crates/wifi/src/fingerprinting.rs:58:5
+   |
+54 | struct ClientCapabilities {
+   |        ------------------ fields in this struct
+...
+58 |     wmm: bool,
+   |     ^^^
+59 |     power_save: bool,
+   |     ^^^^^^^^^^
+60 |     rx_stbc: u8,
+   |     ^^^^^^^
+61 |     tx_stbc: bool,
+   |     ^^^^^^^
+62 |     max_amsdu: u8,
+   |     ^^^^^^^^^
+63 |     max_ampdu: u8,
+   |     ^^^^^^^^^
+64 |     supported_channels: Vec<u32>,
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `ClientCapabilities` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: variable does not need to be mutable
+   --> crates/local-hardening/src/windows.rs:822:13
+    |
+822 |         let mut alerts = Vec::new();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: multiple fields are never read
+  --> crates/wifi/src/fingerprinting.rs:70:5
+   |
+69 | struct HtCapabilities {
+   |        -------------- fields in this struct
+70 |     ldpc: bool,
+   |     ^^^^
+71 |     channel_width: bool,
+   |     ^^^^^^^^^^^^^
+72 |     sm_power_save: u8,
+   |     ^^^^^^^^^^^^^
+73 |     greenfield: bool,
+   |     ^^^^^^^^^^
+74 |     short_gi_20: bool,
+   |     ^^^^^^^^^^^
+75 |     short_gi_40: bool,
+   |     ^^^^^^^^^^^
+76 |     tx_stbc: bool,
+   |     ^^^^^^^
+77 |     rx_stbc: u8,
+   |     ^^^^^^^
+78 |     ht_delayed_block_ack: bool,
+   |     ^^^^^^^^^^^^^^^^^^^^
+79 |     max_amsdu: bool,
+   |     ^^^^^^^^^
+80 |     dsss_cck_40: bool,
+   |     ^^^^^^^^^^^
+81 |     psmp: bool,
+   |     ^^^^
+82 |     forty_mhz_intolerant: bool,
+   |     ^^^^^^^^^^^^^^^^^^^^
+83 |     lsig_txop_protection: bool,
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `HtCapabilities` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+   --> crates/wifi/src/fingerprinting.rs:89:5
+    |
+ 88 | struct VhtCapabilities {
+    |        --------------- fields in this struct
+ 89 |     max_mpdu: u16,
+    |     ^^^^^^^^
+ 90 |     supported_channel_width: u8,
+    |     ^^^^^^^^^^^^^^^^^^^^^^^
+ 91 |     rx_ldpc: bool,
+    |     ^^^^^^^
+ 92 |     short_gi_80: bool,
+    |     ^^^^^^^^^^^
+ 93 |     short_gi_160: bool,
+    |     ^^^^^^^^^^^^
+ 94 |     tx_stbc: bool,
+    |     ^^^^^^^
+ 95 |     rx_stbc: u8,
+    |     ^^^^^^^
+ 96 |     su_beamformer: bool,
+    |     ^^^^^^^^^^^^^
+ 97 |     su_beamformee: bool,
+    |     ^^^^^^^^^^^^^
+ 98 |     mu_beamformer: bool,
+    |     ^^^^^^^^^^^^^
+ 99 |     mu_beamformee: bool,
+    |     ^^^^^^^^^^^^^
+100 |     vht_txop_ps: bool,
+    |     ^^^^^^^^^^^
+101 |     htc_vht: bool,
+    |     ^^^^^^^
+102 |     max_ampdu_len: u8,
+    |     ^^^^^^^^^^^^^
+103 |     vht_link_adapt: u8,
+    |     ^^^^^^^^^^^^^^
+104 |     rx_ant_pattern: bool,
+    |     ^^^^^^^^^^^^^^
+105 |     tx_ant_pattern: bool,
+    |     ^^^^^^^^^^^^^^
+    |
+    = note: `VhtCapabilities` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `he_mac_cap`, `he_phy_cap`, `rx_mcs_nss`, `tx_mcs_nss`, and `ppe_thresholds` are never read
+   --> crates/wifi/src/fingerprinting.rs:111:5
+    |
+110 | struct HeCapabilities {
+    |        -------------- fields in this struct
+111 |     he_mac_cap: [u8; 6],
+    |     ^^^^^^^^^^
+112 |     he_phy_cap: [u8; 11],
+    |     ^^^^^^^^^^
+113 |     rx_mcs_nss: Vec<u16>,
+    |     ^^^^^^^^^^
+114 |     tx_mcs_nss: Vec<u16>,
+    |     ^^^^^^^^^^
+115 |     ppe_thresholds: Option<Vec<u8>>,
+    |     ^^^^^^^^^^^^^^
+    |
+    = note: `HeCapabilities` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `ssid`, `first_seen`, and `directed` are never read
+   --> crates/wifi/src/fingerprinting.rs:136:5
+    |
+135 | struct ProbeCacheEntry {
+    |        --------------- fields in this struct
+136 |     ssid: String,
+    |     ^^^^
+137 |     seen_count: u32,
+138 |     first_seen: SystemTime,
+    |     ^^^^^^^^^^
+...
+141 |     directed: bool,
+    |     ^^^^^^^^
+    |
+    = note: `ProbeCacheEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: unused variable: `config`
+  --> crates/telemetry/src/lib.rs:55:21
+   |
+55 |     fn init_tracing(config: &TelemetryConfig) -> Result<()> {
+   |                     ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: trait `ErasedMetric` is more private than the item `MetricsRegistry::register_custom`
+   --> crates/telemetry/src/metrics.rs:144:5
+    |
+144 |     pub fn register_custom(&mut self, name: String, metric: Box<dyn ErasedMetric>) {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `MetricsRegistry::register_custom` is reachable at visibility `pub`
+    |
+note: but trait `ErasedMetric` is only usable at visibility `pub(self)`
+   --> crates/telemetry/src/metrics.rs:30:1
+    |
+ 30 | trait ErasedMetric: Send + Sync {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: unused variable: `fleet`
+   --> crates/agents/src/framework.rs:512:13
+    |
+512 |         let fleet = self.get_fleet(fleet_id).ok_or_else(|| anyhow::anyhow!("Fleet not found"))?;
+    |             ^^^^^ help: if this is intentional, prefix it with an underscore: `_fleet`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `config` is never read
+  --> crates/telemetry/src/lib.rs:22:5
+   |
+21 | pub struct TelemetryModule {
+   |            --------------- field in this struct
+22 |     config: TelemetryConfig,
+   |     ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `config` and `exporters` are never read
+  --> crates/telemetry/src/metrics.rs:21:5
+   |
+20 | pub struct MetricsRegistry {
+   |            --------------- fields in this struct
+21 |     config: MetricsConfig,
+   |     ^^^^^^
+22 |     exporters: Arc<TelemetryExporters>,
+   |     ^^^^^^^^^
+
+warning: method `record` is never used
+  --> crates/telemetry/src/metrics.rs:31:8
+   |
+30 | trait ErasedMetric: Send + Sync {
+   |       ------------ method in this trait
+31 |     fn record(&self, value: f64, attributes: &[(String, String)]);
+   |        ^^^^^^
+
+warning: fields `config` and `exporters` are never read
+  --> crates/telemetry/src/traces.rs:31:5
+   |
+30 | pub struct TraceProvider {
+   |            ------------- fields in this struct
+31 |     config: TracesConfig,
+   |     ^^^^^^
+32 |     exporters: Arc<TelemetryExporters>,
+   |     ^^^^^^^^^
+
+warning: fields `config` and `exporters` are never read
+  --> crates/telemetry/src/logs.rs:32:5
+   |
+31 | pub struct LogProcessor {
+   |            ------------ fields in this struct
+32 |     config: LogsConfig,
+   |     ^^^^^^
+33 |     exporters: Arc<TelemetryExporters>,
+   |     ^^^^^^^^^
+
+warning: field `name` is never read
+  --> crates/telemetry/src/redaction.rs:22:5
+   |
+21 | struct CompiledRule {
+   |        ------------ field in this struct
+22 |     name: String,
+   |     ^^^^
+
+warning: field `config` is never read
+  --> crates/telemetry/src/exporters.rs:18:5
+   |
+17 | pub struct TelemetryExporters {
+   |            ------------------ field in this struct
+18 |     config: ExportersConfig,
+   |     ^^^^^^
+
+warning: unused variable: `canary_count`
+   --> crates/agents/src/framework.rs:716:13
+    |
+716 |         let canary_count = ((agents.len() as f32 * self.canary_percentage / 100.0).ceil() as usize).max(1);
+    |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_canary_count`
+
+error[E0284]: type annotations needed
+   --> crates/parsers/src/ipv4.rs:138:47
+    |
+138 |         assert_eq!(ip.src_addr, "192.168.1.1".parse().unwrap());
+    |                                               ^^^^^ cannot infer type of the type parameter `F` declared on the method `parse`
+    |
+    = note: cannot satisfy `<_ as FromStr>::Err == _`
+    = note: the type must also implement `FromStr`
+note: required by a bound in `bitflags::__private::core::str::<impl str>::parse`
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/str/mod.rs:2776:4
+help: consider specifying a concrete type for the type parameter `F`
+    |
+138 |         assert_eq!(ip.src_addr, "192.168.1.1".parse::</* Type */>().unwrap());
+    |                                                    ++++++++++++++
+
+error[E0284]: type annotations needed
+   --> crates/parsers/src/ipv6.rs:180:47
+    |
+180 |         assert_eq!(ip.src_addr, "2001:db8::1".parse().unwrap());
+    |                                               ^^^^^ cannot infer type of the type parameter `F` declared on the method `parse`
+    |
+    = note: cannot satisfy `<_ as FromStr>::Err == _`
+    = note: the type must also implement `FromStr`
+note: required by a bound in `bitflags::__private::core::str::<impl str>::parse`
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/str/mod.rs:2776:4
+help: consider specifying a concrete type for the type parameter `F`
+    |
+180 |         assert_eq!(ip.src_addr, "2001:db8::1".parse::</* Type */>().unwrap());
+    |                                                    ++++++++++++++
+
+error[E0284]: type annotations needed
+   --> crates/parsers/src/arp.rs:186:49
+    |
+186 |         assert_eq!(arp.sender_ip, "192.168.1.1".parse().unwrap());
+    |                                                 ^^^^^ cannot infer type of the type parameter `F` declared on the method `parse`
+    |
+    = note: cannot satisfy `<_ as FromStr>::Err == _`
+    = note: the type must also implement `FromStr`
+note: required by a bound in `bitflags::__private::core::str::<impl str>::parse`
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/str/mod.rs:2776:4
+help: consider specifying a concrete type for the type parameter `F`
+    |
+186 |         assert_eq!(arp.sender_ip, "192.168.1.1".parse::</* Type */>().unwrap());
+    |                                                      ++++++++++++++
+
+warning: unused variable: `cluster`
+   --> crates/agents/src/fp_tuner.rs:509:41
+    |
+509 | ...                   if let Some(cluster) = self.alert_clusters.get(&uuid) {
+    |                                   ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_cluster`
+
+warning: variable does not need to be mutable
+  --> crates/control-plane/src/recovery.rs:55:13
+   |
+55 |         let mut manager = Self {
+   |             ----^^^^^^^
+   |             |
+   |             help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `netsword-certification` (lib) generated 6 warnings (run `cargo fix --lib -p netsword-certification` to apply 6 suggestions)
+error[E0599]: no associated function or constant named `from_bytes` found for struct `macaddr::MacAddr6` in the current scope
+   --> crates/wifi/src/rogue_ap.rs:615:37
+    |
+615 |             src_mac: Some(MacAddr6::from_bytes(&[0x11,0x22,0x33,0x44,0x55,0x66]).unwrap()),
+    |                                     ^^^^^^^^^^ associated function or constant not found in `macaddr::MacAddr6`
+    |
+note: if you're trying to build a new `macaddr::MacAddr6` consider using one of the following associated functions:
+      macaddr::MacAddr6::new
+      macaddr::MacAddr6::nil
+      macaddr::MacAddr6::broadcast
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/macaddr-1.0.1/src/addr6.rs:21:5
+    |
+ 21 |     pub const fn new(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 34 |     pub const fn nil() -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 47 |     pub const fn broadcast() -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: there is a method `as_bytes` with a similar name, but with different arguments
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/macaddr-1.0.1/src/addr6.rs:151:5
+    |
+151 |     pub fn as_bytes(&self) -> &[u8] {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no associated function or constant named `from_bytes` found for struct `macaddr::MacAddr6` in the current scope
+   --> crates/wifi/src/rogue_ap.rs:616:37
+    |
+616 |             dst_mac: Some(MacAddr6::from_bytes(&[0xff,0xff,0xff,0xff,0xff,0xff]).unwrap()),
+    |                                     ^^^^^^^^^^ associated function or constant not found in `macaddr::MacAddr6`
+    |
+note: if you're trying to build a new `macaddr::MacAddr6` consider using one of the following associated functions:
+      macaddr::MacAddr6::new
+      macaddr::MacAddr6::nil
+      macaddr::MacAddr6::broadcast
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/macaddr-1.0.1/src/addr6.rs:21:5
+    |
+ 21 |     pub const fn new(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 34 |     pub const fn nil() -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 47 |     pub const fn broadcast() -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: there is a method `as_bytes` with a similar name, but with different arguments
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/macaddr-1.0.1/src/addr6.rs:151:5
+    |
+151 |     pub fn as_bytes(&self) -> &[u8] {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no associated function or constant named `from_bytes` found for struct `macaddr::MacAddr6` in the current scope
+   --> crates/wifi/src/rogue_ap.rs:617:35
+    |
+617 |             bssid: Some(MacAddr6::from_bytes(&[0x11,0x22,0x33,0x44,0x55,0x66]).unwrap()),
+    |                                   ^^^^^^^^^^ associated function or constant not found in `macaddr::MacAddr6`
+    |
+note: if you're trying to build a new `macaddr::MacAddr6` consider using one of the following associated functions:
+      macaddr::MacAddr6::new
+      macaddr::MacAddr6::nil
+      macaddr::MacAddr6::broadcast
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/macaddr-1.0.1/src/addr6.rs:21:5
+    |
+ 21 |     pub const fn new(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 34 |     pub const fn nil() -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+ 47 |     pub const fn broadcast() -> MacAddr6 {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: there is a method `as_bytes` with a similar name, but with different arguments
+   --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/macaddr-1.0.1/src/addr6.rs:151:5
+    |
+151 |     pub fn as_bytes(&self) -> &[u8] {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `window_start`
+   --> crates/agents/src/baseliner.rs:346:13
+    |
+346 |         let window_start = now - self.config.drift_detection_window;
+    |             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_window_start`
+
+warning: unused variable: `model_id`
+   --> crates/agents/src/baseliner.rs:402:33
+    |
+402 |     pub fn get_anomalies(&self, model_id: &Uuid, since: DateTime<Utc>) -> Vec<AnomalyResult> {
+    |                                 ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_model_id`
+
+warning: unused variable: `since`
+   --> crates/agents/src/baseliner.rs:402:50
+    |
+402 |     pub fn get_anomalies(&self, model_id: &Uuid, since: DateTime<Utc>) -> Vec<AnomalyResult> {
+    |                                                  ^^^^^ help: if this is intentional, prefix it with an underscore: `_since`
+
+warning: unused variable: `packets`
+   --> crates/agents/src/baseliner.rs:467:66
+    |
+467 | ...d, bytes: u64, packets: u64, timestamp: DateTime<Utc>) -> Result<()> {
+    |                   ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_packets`
+
+warning: unreachable call
+   --> crates/control-plane/src/server.rs:130:73
+    |
+130 | ...(|e| std::io::Error::new(std::io::ErrorKind::Other, e)) }
+    |         ^^^^^^^^^^^^^^^^^^^ unreachable call           - any code following this expression is unreachable
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `operation`
+   --> crates/local-hardening/src/arp_ndp.rs:206:9
+    |
+206 |         operation: ArpOperation,
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_operation`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `operation`
+   --> crates/local-hardening/src/arp_ndp.rs:242:9
+    |
+242 |         operation: ArpOperation,
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_operation`
+
+warning: unused variable: `info`
+   --> crates/local-hardening/src/arp_ndp.rs:486:46
+    |
+486 |                 NdpOption::PrefixInformation(info) => {
+    |                                              ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+warning: unused variable: `info`
+   --> crates/local-hardening/src/arp_ndp.rs:489:45
+    |
+489 |                 NdpOption::RouteInformation(info) => {
+    |                                             ^^^^ help: if this is intentional, prefix it with an underscore: `_info`
+
+error[E0599]: no method named `len` found for type `u16` in the current scope
+   --> crates/parsers/src/netbios.rs:269:33
+    |
+269 |         assert_eq!(nb.questions.len(), 1);
+    |                                 ^^^
+    |
+help: there is a method `le` with a similar name, but with different arguments
+   --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/cmp.rs:1520:4
+
+warning: variable does not need to be mutable
+   --> crates/local-hardening/src/canaries.rs:257:13
+    |
+257 |         let mut manager = Self {
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `ip`
+   --> crates/local-hardening/src/canaries.rs:510:31
+    |
+510 |     async fn enrich_ip(&self, ip: IpAddr) -> ThreatIntelEnrichment {
+    |                               ^^ help: if this is intentional, prefix it with an underscore: `_ip`
+
+warning: unused variable: `service_id`
+   --> crates/local-hardening/src/canaries.rs:378:25
+    |
+378 |                     let service_id = id.clone();
+    |                         ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_service_id`
+
+warning: unused variable: `alerts`
+   --> crates/local-hardening/src/canaries.rs:379:25
+    |
+379 |                     let alerts = self.alerts.clone();
+    |                         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_alerts`
+
+warning: unused variable: `config`
+   --> crates/local-hardening/src/canaries.rs:380:25
+    |
+380 |                     let config = service.config.clone();
+    |                         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `svc_type`
+   --> crates/local-hardening/src/canaries.rs:381:25
+    |
+381 |                     let svc_type = service.service_type.clone();
+    |                         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_svc_type`
+
+warning: unused variable: `tokens`
+   --> crates/local-hardening/src/canaries.rs:461:13
+    |
+461 |         let tokens = self.tokens.read().await;
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_tokens`
+
+warning: unused import: `ResourceRecord`
+ --> crates/parsers/tests/dns_api_test.rs:2:55
+  |
+2 | use dns_parser::{Packet, Opcode, ResponseCode, RData, ResourceRecord};
+  |                                                       ^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/local-hardening/src/dhcp.rs:121:13
+    |
+121 |         let mut inspector = Self {
+    |             ----^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unused variable: `data`
+   --> crates/local-hardening/src/dhcp.rs:347:44
+    |
+347 |                 DhcpOption::VendorSpecific(data) => {
+    |                                            ^^^^ help: if this is intentional, prefix it with an underscore: `_data`
+
+warning: unused variable: `port`
+   --> crates/local-hardening/src/dhcp.rs:280:38
+    |
+280 |     async fn check_starvation(&self, port: &str, mac: MacAddr6) -> Result<Vec<DhcpAlert>> {
+    |                                      ^^^^ help: if this is intentional, prefix it with an underscore: `_port`
+
+warning: unused variable: `mac`
+   --> crates/local-hardening/src/dhcp.rs:280:50
+    |
+280 |     async fn check_starvation(&self, port: &str, mac: MacAddr6) -> Result<Vec<DhcpAlert>> {
+    |                                                  ^^^ help: if this is intentional, prefix it with an underscore: `_mac`
+
+error[E0599]: no variant, associated function, or constant named `Query` found for enum `Opcode` in the current scope
+ --> crates/parsers/tests/dns_api_test.rs:6:21
+  |
+6 |     let _ = Opcode::Query;
+  |                     ^^^^^ variant, associated function, or constant not found in `Opcode`
+
+error[E0599]: no variant, associated function, or constant named `IQuery` found for enum `Opcode` in the current scope
+ --> crates/parsers/tests/dns_api_test.rs:7:21
+  |
+7 |     let _ = Opcode::IQuery;
+  |                     ^^^^^^ variant, associated function, or constant not found in `Opcode`
+
+error[E0599]: no variant, associated function, or constant named `Status` found for enum `Opcode` in the current scope
+ --> crates/parsers/tests/dns_api_test.rs:8:21
+  |
+8 |     let _ = Opcode::Status;
+  |                     ^^^^^^ variant, associated function, or constant not found in `Opcode`
+
+error[E0599]: no variant, associated function, or constant named `Notify` found for enum `Opcode` in the current scope
+ --> crates/parsers/tests/dns_api_test.rs:9:21
+  |
+9 |     let _ = Opcode::Notify;
+  |                     ^^^^^^ variant, associated function, or constant not found in `Opcode`
+
+error[E0599]: no variant, associated function, or constant named `Update` found for enum `Opcode` in the current scope
+  --> crates/parsers/tests/dns_api_test.rs:10:21
+   |
+10 |     let _ = Opcode::Update;
+   |                     ^^^^^^ variant, associated function, or constant not found in `Opcode`
+
+error[E0599]: no variant, associated function, or constant named `NXDomain` found for enum `ResponseCode` in the current scope
+  --> crates/parsers/tests/dns_api_test.rs:16:27
+   |
+16 |     let _ = ResponseCode::NXDomain;
+   |                           ^^^^^^^^ variant, associated function, or constant not found in `ResponseCode`
+
+error[E0599]: no variant, associated function, or constant named `YXDomain` found for enum `ResponseCode` in the current scope
+  --> crates/parsers/tests/dns_api_test.rs:19:27
+   |
+19 |     let _ = ResponseCode::YXDomain;
+   |                           ^^^^^^^^ variant, associated function, or constant not found in `ResponseCode`
+
+error[E0599]: no variant, associated function, or constant named `YXRRSet` found for enum `ResponseCode` in the current scope
+  --> crates/parsers/tests/dns_api_test.rs:20:27
+   |
+20 |     let _ = ResponseCode::YXRRSet;
+   |                           ^^^^^^^ variant, associated function, or constant not found in `ResponseCode`
+
+error[E0599]: no variant, associated function, or constant named `NXRRSet` found for enum `ResponseCode` in the current scope
+  --> crates/parsers/tests/dns_api_test.rs:21:27
+   |
+21 |     let _ = ResponseCode::NXRRSet;
+   |                           ^^^^^^^ variant, associated function, or constant not found in `ResponseCode`
+
+error[E0599]: no variant, associated function, or constant named `NotAuth` found for enum `ResponseCode` in the current scope
+  --> crates/parsers/tests/dns_api_test.rs:22:27
+   |
+22 |     let _ = ResponseCode::NotAuth;
+   |                           ^^^^^^^ variant, associated function, or constant not found in `ResponseCode`
+
+error[E0599]: no variant, associated function, or constant named `NotZone` found for enum `ResponseCode` in the current scope
+  --> crates/parsers/tests/dns_api_test.rs:23:27
+   |
+23 |     let _ = ResponseCode::NotZone;
+   |                           ^^^^^^^ variant, associated function, or constant not found in `ResponseCode`
+
+error[E0308]: mismatched types
+  --> crates/parsers/tests/dns_api_test.rs:38:36
+   |
+38 |     if let RData::A(a) = &RData::A(std::net::Ipv4Addr::new(1,2,3,4)) {
+   |                           -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `A`, found `Ipv4Addr`
+   |                           |
+   |                           arguments to this enum variant are incorrect
+   |
+note: tuple variant defined here
+  --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/dns-parser-0.8.0/src/rdata/mod.rs:48:5
+   |
+48 |     A(A),
+   |     ^
+help: try wrapping the expression in `dns_parser::rdata::A`
+   |
+38 |     if let RData::A(a) = &RData::A(dns_parser::rdata::A(std::net::Ipv4Addr::new(1,2,3,4))) {
+   |                                    +++++++++++++++++++++                                +
+
+error[E0308]: mismatched types
+  --> crates/parsers/tests/dns_api_test.rs:41:45
+   |
+41 |     if let RData::AAAA(aaaa) = &RData::AAAA(std::net::Ipv6Addr::new(1,2,3,4,5,6,7,8)) {
+   |                                 ----------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Aaaa`, found `Ipv6Addr`
+   |                                 |
+   |                                 arguments to this enum variant are incorrect
+   |
+note: tuple variant defined here
+  --> /home/thief180/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/dns-parser-0.8.0/src/rdata/mod.rs:49:5
+   |
+49 |     AAAA(Aaaa),
+   |     ^^^^
+help: try wrapping the expression in `dns_parser::rdata::Aaaa`
+   |
+41 |     if let RData::AAAA(aaaa) = &RData::AAAA(dns_parser::rdata::Aaaa(std::net::Ipv6Addr::new(1,2,3,4,5,6,7,8))) {
+   |                                             ++++++++++++++++++++++++                                        +
+
+Some errors have detailed explanations: E0308, E0599.
+For more information about an error, try `rustc --explain E0308`.
+warning: `netsword-parsers` (test "dns_api_test") generated 1 warning
+error: could not compile `netsword-parsers` (test "dns_api_test") due to 13 previous errors; 1 warning emitted
+warning: build failed, waiting for other jobs to finish...
+warning: variable does not need to be mutable
+   --> crates/control-plane/src/server.rs:330:5
+    |
+330 |     mut request: axum::http::Request<axum::body::Body>,
+    |     ----^^^^^^^
+    |     |
+    |     help: remove this `mut`
+
+warning: unused variable: `now`
+   --> crates/local-hardening/src/lateral.rs:558:13
+    |
+558 |         let now = SystemTime::now();
+    |             ^^^ help: if this is intentional, prefix it with an underscore: `_now`
+
+warning: unused variable: `domain`
+   --> crates/local-hardening/src/lateral.rs:650:50
+    |
+650 |     fn is_suspicious_ntlm(&self, username: &str, domain: &str, dest_port: u16) -> bool {
+    |                                                  ^^^^^^ help: if this is intentional, prefix it with an underscore: `_domain`
+
+For more information about this error, try `rustc --explain E0599`.
+warning: `netsword-wifi` (lib test) generated 43 warnings (43 duplicates)
+error: could not compile `netsword-wifi` (lib test) due to 3 previous errors; 43 warnings emitted
+warning: unused variable: `playbook`
+   --> crates/agents/src/playbook.rs:226:75
+    |
+226 | ...PlaybookStep, playbook: &Playbook) -> Result<StepResult> {
+    |                  ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_playbook`
+
+warning: unused variable: `action`
+   --> crates/agents/src/playbook.rs:255:169
+    |
+255 | ... execute(&self, action: &PlaybookAction, _ctx: &ExecutionContext) -> Result<ActionResult> { Ok(ActionResult ...    |                    ^^^^^^ help: if this is intentional, prefix it with an underscore: `_action`
+
+warning: unused variable: `framework_rx`
+  --> crates/agents/src/integration.rs:38:28
+   |
+38 |         let (framework_tx, framework_rx) = mpsc::unbounded_channel();
+   |                            ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_framework_rx`
+warning: unused variable: `enricher_req_rx`
+  --> crates/agents/src/integration.rs:41:24
+   |
+41 | ...icher, enricher_req_rx, enricher_res_rx) = ThreatIntelEnricher::new(Duration::from_secs(3600), 10000);
+   |           ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_enricher_req_rx`
+
+warning: unused variable: `enricher_res_rx`
+  --> crates/agents/src/integration.rs:41:41
+   |
+41 | ...eq_rx, enricher_res_rx) = ThreatIntelEnricher::new(Duration::from_secs(3600), 10000);
+   |           ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_enricher_res_rx`
+
+warning: unused variable: `fp_tuner_rx`
+  --> crates/agents/src/integration.rs:44:27
+   |
+44 |         let (fp_tuner_tx, fp_tuner_rx) = mpsc::unbounded_channel();
+   |                           ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fp_tuner_rx`
+
+warning: unused variable: `baseliner_rx`
+  --> crates/agents/src/integration.rs:47:28
+   |
+47 |         let (baseliner_tx, baseliner_rx) = mpsc::unbounded_channel();
+   |                            ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_baseliner_rx`
+warning: unused variable: `anomaly_rx`
+  --> crates/agents/src/integration.rs:48:26
+   |
+48 |         let (anomaly_tx, anomaly_rx) = mpsc::unbounded_channel();
+   |                          ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_anomaly_rx`
+
+warning: unused variable: `playbook_rx`
+  --> crates/agents/src/integration.rs:51:27
+   |
+51 |         let (playbook_tx, playbook_rx) = mpsc::unbounded_channel();
+   |                           ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_playbook_rx`
+
+warning: unused variable: `approval_rx`
+  --> crates/agents/src/integration.rs:52:27
+   |
+52 |         let (approval_tx, approval_rx) = mpsc::unbounded_channel();
+   |                           ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_approval_rx`
+
+warning: unused variable: `command_id`
+   --> crates/agents/src/integration.rs:139:37
+    |
+139 |             AgentMessage::Command { command_id, command, params } => {
+    |                                     ^^^^^^^^^^ help: try ignoring the field: `command_id: _`
+
+warning: unused variable: `response`
+   --> crates/agents/src/integration.rs:140:21
+    |
+140 |                 let response = self.execute_command(&command, params).await?;
+    |                     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_response`
+
+warning: unused variable: `params`
+   --> crates/agents/src/integration.rs:155:52
+    |
+155 |     async fn execute_command(&self, command: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+    |                                                    ^^^^^^ help: if this is intentional, prefix it with an underscore: `_params`
+
+warning: unused variable: `name`
+   --> crates/agents/src/integration.rs:242:14
+    |
+242 |         for (name, plugin, config) in self.plugins {
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+
+warning: unused variable: `tracker`
+   --> crates/local-hardening/src/linux.rs:757:13
+    |
+757 |         let mut tracker = self.container_tracker.write().await;
+    |             ^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_tracker`
+
+warning: unused variable: `data`
+   --> crates/local-hardening/src/linux.rs:808:42
+    |
+808 |     async fn process_execve_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+    |                                          ^^^^ help: if this is intentional, prefix it with an underscore: `_data`
+
+warning: unused variable: `data`
+   --> crates/local-hardening/src/linux.rs:823:42
+    |
+823 |     async fn process_ptrace_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+    |                                          ^^^^ help: if this is intentional, prefix it with an underscore: `_data`
+
+warning: unused variable: `data`
+   --> crates/local-hardening/src/linux.rs:844:48
+    |
+844 |     async fn process_memfd_create_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+    |                                                ^^^^ help: if this is intentional, prefix it with an underscore: `_data`
+
+warning: unused variable: `data`
+   --> crates/local-hardening/src/linux.rs:865:39
+    |
+865 |     async fn process_lsm_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+    |                                       ^^^^ help: if this is intentional, prefix it with an underscore: `_data`
+
+warning: unused variable: `data`
+   --> crates/local-hardening/src/linux.rs:874:43
+    |
+874 |     async fn process_network_event(&self, data: &[u8]) -> Result<Vec<LinuxAlert>> {
+    |                                           ^^^^ help: if this is intentional, prefix it with an underscore: `_data`
+warning: field `service_name` is never read
+   --> crates/agents/src/framework.rs:235:5
+    |
+234 | pub struct MdnsDiscovery {
+    |            ------------- field in this struct
+235 |     service_name: String,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `client` and `service_name` are never read
+   --> crates/agents/src/framework.rs:263:5
+    |
+262 | pub struct ConsulDiscovery {
+    |            --------------- fields in this struct
+263 |     client: consul::Client,
+    |     ^^^^^^
+264 |     service_name: String,
+    |     ^^^^^^^^^^^^
+
+warning: fields `client`, `namespace`, and `label_selector` are never read
+   --> crates/agents/src/framework.rs:298:5
+    |
+297 | pub struct KubernetesDiscovery {
+    |            ------------------- fields in this struct
+298 |     client: kube::Client,
+    |     ^^^^^^
+299 |     namespace: String,
+    |     ^^^^^^^^^
+300 |     label_selector: String,
+    |     ^^^^^^^^^^^^^^
+
+warning: field `event_sender` is never read
+   --> crates/agents/src/framework.rs:845:5
+    |
+844 | pub struct FrameworkManager {
+    |            ---------------- field in this struct
+845 |     event_sender: mpsc::UnboundedSender<RegistryEvent>,
+    |     ^^^^^^^^^^^^
+
+warning: field `request_queue` is never read
+   --> crates/agents/src/enricher.rs:112:5
+    |
+108 | pub struct ThreatIntelEnricher {
+    |            ------------------- field in this struct
+...
+112 |     request_queue: mpsc::UnboundedSender<EnrichmentRequest>,
+    |     ^^^^^^^^^^^^^
+
+warning: unused variable: `config`
+    --> crates/local-hardening/src/macos.rs:1160:45
+     |
+1160 |     async fn verify_hardened_runtime(&self, config: &HardenedRuntimeConfig) -> Result<()> {
+     |                                             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `config`
+    --> crates/local-hardening/src/macos.rs:1167:41
+     |
+1167 |     async fn verify_notarization(&self, config: &NotarizationConfig) -> Result<()> {
+     |                                         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `config`
+    --> crates/local-hardening/src/macos.rs:1182:41
+     |
+1182 |     async fn verify_entitlements(&self, config: &EntitlementsConfig) -> Result<()> {
+     |                                         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `notification`
+    --> crates/local-hardening/src/macos.rs:1290:39
+     |
+1290 |             EsEventData::Notification(notification) => {
+     |                                       ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_notification`
+
+warning: unused variable: `path`
+    --> crates/local-hardening/src/macos.rs:1497:38
+     |
+1497 |     async fn is_signed_binary(&self, path: &str) -> bool {
+     |                                      ^^^^ help: if this is intentional, prefix it with an underscore: `_path`
+
+warning: unused variable: `event`
+    --> crates/local-hardening/src/macos.rs:1503:45
+     |
+1503 |     pub async fn process_audit_event(&self, event: &bsm::AuditEvent) -> Result<Vec<MacosAlert>> {
+     |                                             ^^^^^ help: if this is intentional, prefix it with an underscore: `_event`
+
+warning: unused import: `Context`
+ --> crates/control-plane/src/rbac.rs:3:14
+  |
+3 | use anyhow::{Context, Result};
+  |              ^^^^^^^
+
+warning: unused import: `Row`
+ --> crates/control-plane/src/audit.rs:6:26
+  |
+6 | use sqlx::{Pool, Sqlite, Row};
+  |                          ^^^
+
+warning: unused import: `Row`
+ --> crates/control-plane/src/config.rs:7:26
+  |
+7 | use sqlx::{Pool, Sqlite, Row};
+  |                          ^^^
+
+warning: unused variable: `config`
+   --> crates/local-hardening/src/windows.rs:752:42
+    |
+752 |     async fn configure_privileges(&self, config: &MinimalPrivilegesConfig) -> Result<()> {
+    |                                          ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `permission`
+   --> crates/control-plane/src/rbac.rs:253:35
+    |
+253 |     fn is_valid_permission(&self, permission: Permission) -> bool {
+    |                                   ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_permission`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+Some errors have detailed explanations: E0284, E0599.
+For more information about an error, try `rustc --explain E0284`.
+warning: `netsword-parsers` (lib test) generated 20 warnings (20 duplicates)
+error: could not compile `netsword-parsers` (lib test) due to 4 previous errors; 20 warnings emitted
+warning: type `ArpEntry` is more private than the item `ArpNdpInspector::get_arp_table`
+   --> crates/local-hardening/src/arp_ndp.rs:513:5
+    |
+513 |     pub async fn get_arp_table(&self) -> HashMap<Ipv4Addr, ArpEntry> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `ArpNdpInspector::get_arp_table` is reachable at visibility `pub`
+    |
+note: but type `ArpEntry` is only usable at visibility `pub(self)`
+   --> crates/local-hardening/src/arp_ndp.rs:26:1
+    |
+ 26 | struct ArpEntry {
+    | ^^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `NdpEntry` is more private than the item `ArpNdpInspector::get_ndp_table`
+   --> crates/local-hardening/src/arp_ndp.rs:518:5
+    |
+518 |     pub async fn get_ndp_table(&self) -> HashMap<Ipv6Addr, NdpEntry> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `ArpNdpInspector::get_ndp_table` is reachable at visibility `pub`
+    |
+note: but type `NdpEntry` is only usable at visibility `pub(self)`
+   --> crates/local-hardening/src/arp_ndp.rs:38:1
+    |
+ 38 | struct NdpEntry {
+    | ^^^^^^^^^^^^^^^
+
+warning: type `CanaryToken` is more private than the item `CanaryManager::get_tokens`
+   --> crates/local-hardening/src/canaries.rs:490:5
+    |
+490 |     pub async fn get_tokens(&self) -> HashMap<String, CanaryToken> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `CanaryManager::get_tokens` is reachable at visibility `pub`
+    |
+note: but type `CanaryToken` is only usable at visibility `pub(self)`
+   --> crates/local-hardening/src/canaries.rs:25:1
+    |
+ 25 | struct CanaryToken {
+    | ^^^^^^^^^^^^^^^^^^
+
+warning: type `DhcpBinding` is more private than the item `DhcpInspector::get_bindings`
+   --> crates/local-hardening/src/dhcp.rs:429:5
+    |
+429 |     pub async fn get_bindings(&self) -> HashMap<Ipv4Addr, DhcpBinding> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `DhcpInspector::get_bindings` is reachable at visibility `pub`
+    |
+note: but type `DhcpBinding` is only usable at visibility `pub(self)`
+   --> crates/local-hardening/src/dhcp.rs:28:1
+    |
+ 28 | struct DhcpBinding {
+    | ^^^^^^^^^^^^^^^^^^
+
+warning: type `NtlmSession` is more private than the item `LateralMovementDetector::get_ntlm_sessions`
+   --> crates/local-hardening/src/lateral.rs:681:5
+    |
+681 |     pub async fn get_ntlm_sessions(&self) -> HashMap<String, NtlmSession> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `LateralMovementDetector::get_ntlm_sessions` is reachable at visibility `pub`
+    |
+note: but type `NtlmSession` is only usable at visibility `pub(self)`
+   --> crates/local-hardening/src/lateral.rs:26:1
+    |
+ 26 | struct NtlmSession {
+    | ^^^^^^^^^^^^^^^^^^
+
+warning: type `SmbSession` is more private than the item `LateralMovementDetector::get_smb_sessions`
+   --> crates/local-hardening/src/lateral.rs:686:5
+    |
+686 |     pub async fn get_smb_sessions(&self) -> HashMap<String, SmbSession> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `LateralMovementDetector::get_smb_sessions` is reachable at visibility `pub`
+    |
+note: but type `SmbSession` is only usable at visibility `pub(self)`
+   --> crates/local-hardening/src/lateral.rs:42:1
+    |
+ 42 | struct SmbSession {
+    | ^^^^^^^^^^^^^^^^^
+
+warning: type `EbpfProgramStats` is more private than the item `LinuxHardeningManager::get_ebpf_stats`
+    --> crates/local-hardening/src/linux.rs:1060:5
+     |
+1060 |     pub async fn get_ebpf_stats(&self) -> HashMap<String, EbpfProgramStats> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `LinuxHardeningManager::get_ebpf_stats` is reachable at visibility `pub`
+     |
+note: but type `EbpfProgramStats` is only usable at visibility `pub(self)`
+    --> crates/local-hardening/src/linux.rs:69:1
+     |
+  69 | struct EbpfProgramStats {
+     | ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: type `FlowInfo` is more private than the item `MacosHardeningManager::process_network_flow`
+    --> crates/local-hardening/src/macos.rs:1189:5
+     |
+1189 | /     pub async fn process_network_flow(
+1190 | |         &self,
+1191 | |         flow: &FlowInfo,
+1192 | |     ) -> Result<Vec<MacosAlert>> {
+     | |________________________________^ method `MacosHardeningManager::process_network_flow` is reachable at visibility `pub`
+     |
+note: but type `FlowInfo` is only usable at visibility `pub(self)`
+    --> crates/local-hardening/src/macos.rs:115:1
+     |
+ 115 | struct FlowInfo {
+     | ^^^^^^^^^^^^^^^
+
+warning: type `EsEvent` is more private than the item `MacosHardeningManager::process_es_event`
+    --> crates/local-hardening/src/macos.rs:1266:5
+     |
+1266 |     pub async fn process_es_event(&self, event: &EsEvent) -> Result<Vec<MacosAlert>> {
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `MacosHardeningManager::process_es_event` is reachable at visibility `pub`
+     |
+note: but type `EsEvent` is only usable at visibility `pub(self)`
+    --> crates/local-hardening/src/macos.rs:179:1
+     |
+ 179 | struct EsEvent {
+     | ^^^^^^^^^^^^^^
+
+warning: fields `windows` and `macos` are never read
+  --> crates/local-hardening/src/lib.rs:62:5
+   |
+55 | pub struct LocalHardeningManager {
+   |            --------------------- fields in this struct
+...
+62 |     windows: Option<Arc<RwLock<WindowsHardeningManager>>>,
+   |     ^^^^^^^
+63 |     macos: Option<Arc<RwLock<MacosHardeningManager>>>,
+   |     ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `first_seen` is never read
+  --> crates/local-hardening/src/arp_ndp.rs:30:5
+   |
+26 | struct ArpEntry {
+   |        -------- field in this struct
+...
+30 |     first_seen: SystemTime,
+   |     ^^^^^^^^^^
+   |
+   = note: `ArpEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `ip`, `first_seen`, and `static_entry` are never read
+  --> crates/local-hardening/src/arp_ndp.rs:39:5
+   |
+38 | struct NdpEntry {
+   |        -------- fields in this struct
+39 |     ip: Ipv6Addr,
+   |     ^^
+...
+42 |     first_seen: SystemTime,
+   |     ^^^^^^^^^^
+...
+45 |     static_entry: bool,
+   |     ^^^^^^^^^^^^
+   |
+   = note: `NdpEntry` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: struct `EbpfProgram` is never constructed
+   --> crates/local-hardening/src/arp_ndp.rs:576:16
+    |
+576 |     pub struct EbpfProgram {
+    |                ^^^^^^^^^^^
+
+warning: associated function `load_arp_ndp_xdp` is never used
+   --> crates/local-hardening/src/arp_ndp.rs:581:22
+    |
+580 |     impl EbpfProgram {
+    |     ---------------- associated function in this implementation
+581 |         pub async fn load_arp_ndp_xdp() -> Result<Self> {
+    |                      ^^^^^^^^^^^^^^^^
+
+warning: struct `EbpfContext` is never constructed
+   --> crates/local-hardening/src/arp_ndp.rs:588:16
+    |
+588 |     pub struct EbpfContext {
+    |                ^^^^^^^^^^^
+
+warning: fields `id`, `created_at`, and `metadata` are never read
+  --> crates/local-hardening/src/canaries.rs:26:5
+   |
+25 | struct CanaryToken {
+   |        ----------- fields in this struct
+26 |     id: String,
+   |     ^^
+...
+30 |     created_at: SystemTime,
+   |     ^^^^^^^^^^
+31 |     triggered_at: Option<SystemTime>,
+32 |     metadata: HashMap<String, String>,
+   |     ^^^^^^^^
+   |
+   = note: `CanaryToken` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `udp_socket` is never read
+  --> crates/local-hardening/src/canaries.rs:57:5
+   |
+52 | struct HoneyService {
+   |        ------------ field in this struct
+...
+57 |     udp_socket: Option<UdpSocket>,
+   |     ^^^^^^^^^^
+   |
+   = note: `HoneyService` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+  --> crates/local-hardening/src/dhcp.rs:29:5
+   |
+28 | struct DhcpBinding {
+   |        ----------- fields in this struct
+29 |     ip: Ipv4Addr,
+   |     ^^
+30 |     mac: MacAddr6,
+31 |     lease_start: SystemTime,
+   |     ^^^^^^^^^^^
+32 |     lease_end: SystemTime,
+   |     ^^^^^^^^^
+33 |     server_ip: Ipv4Addr,
+   |     ^^^^^^^^^
+34 |     interface: String,
+   |     ^^^^^^^^^
+35 |     port: String,
+   |     ^^^^
+36 |     verified: bool,
+   |     ^^^^^^^^
+   |
+   = note: `DhcpBinding` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: struct `EbpfProgram` is never constructed
+   --> crates/local-hardening/src/dhcp.rs:478:16
+    |
+478 |     pub struct EbpfProgram {
+    |                ^^^^^^^^^^^
+
+warning: associated function `load_dhcp_tc` is never used
+   --> crates/local-hardening/src/dhcp.rs:483:22
+    |
+482 |     impl EbpfProgram {
+    |     ---------------- associated function in this implementation
+483 |         pub async fn load_dhcp_tc() -> Result<Self> {
+    |                      ^^^^^^^^^^^^
+
+warning: struct `DhcpEbpfContext` is never constructed
+   --> crates/local-hardening/src/dhcp.rs:490:16
+    |
+490 |     pub struct DhcpEbpfContext {
+    |                ^^^^^^^^^^^^^^^
+
+warning: fields `source_port`, `dest_port`, `domain`, `challenge`, and `response` are never read
+  --> crates/local-hardening/src/lateral.rs:28:5
+   |
+26 | struct NtlmSession {
+   |        ----------- fields in this struct
+27 |     source_ip: IpAddr,
+28 |     source_port: u16,
+   |     ^^^^^^^^^^^
+29 |     dest_ip: IpAddr,
+30 |     dest_port: u16,
+   |     ^^^^^^^^^
+31 |     username: String,
+32 |     domain: String,
+   |     ^^^^^^
+33 |     ntlm_hash: Option<String>, // Only if captured
+34 |     challenge: Option<Vec<u8>>,
+   |     ^^^^^^^^^
+35 |     response: Option<Vec<u8>>,
+   |     ^^^^^^^^
+   |
+   = note: `NtlmSession` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+  --> crates/local-hardening/src/lateral.rs:43:5
+   |
+42 | struct SmbSession {
+   |        ---------- fields in this struct
+43 |     source_ip: IpAddr,
+   |     ^^^^^^^^^
+44 |     dest_ip: IpAddr,
+   |     ^^^^^^^
+45 |     username: String,
+   |     ^^^^^^^^
+46 |     share: String,
+   |     ^^^^^
+47 |     tree_id: u32,
+   |     ^^^^^^^
+48 |     session_id: u64,
+   |     ^^^^^^^^^^
+49 |     timestamp: SystemTime,
+   |     ^^^^^^^^^
+50 |     admin_share_access: bool,
+   |     ^^^^^^^^^^^^^^^^^^
+51 |     psexec_indicators: Vec<String>,
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `SmbSession` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `source_ip`, `dest_ip`, `clsid`, `prog_id`, `activation_type`, and `timestamp` are never read
+  --> crates/local-hardening/src/lateral.rs:57:5
+   |
+56 | struct DcomActivation {
+   |        -------------- fields in this struct
+57 |     source_ip: IpAddr,
+   |     ^^^^^^^^^
+58 |     dest_ip: IpAddr,
+   |     ^^^^^^^
+59 |     clsid: String,
+   |     ^^^^^
+60 |     prog_id: Option<String>,
+   |     ^^^^^^^
+61 |     activation_type: DcomActivationType,
+   |     ^^^^^^^^^^^^^^^
+62 |     timestamp: SystemTime,
+   |     ^^^^^^^^^
+   |
+   = note: `DcomActivation` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `source_ip`, `dest_ip`, `namespace`, `query`, `query_type`, and `timestamp` are never read
+  --> crates/local-hardening/src/lateral.rs:78:5
+   |
+77 | struct WmiQuery {
+   |        -------- fields in this struct
+78 |     source_ip: IpAddr,
+   |     ^^^^^^^^^
+79 |     dest_ip: IpAddr,
+   |     ^^^^^^^
+80 |     namespace: String,
+   |     ^^^^^^^^^
+81 |     query: String,
+   |     ^^^^^
+82 |     query_type: WmiQueryType,
+   |     ^^^^^^^^^^
+83 |     timestamp: SystemTime,
+   |     ^^^^^^^^^
+   |
+   = note: `WmiQuery` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+   --> crates/local-hardening/src/lateral.rs:100:5
+    |
+ 99 | struct KerberosTicket {
+    |        -------------- fields in this struct
+100 |     ticket_type: KerberosTicketType,
+    |     ^^^^^^^^^^^
+101 |     client_name: String,
+    |     ^^^^^^^^^^^
+102 |     client_realm: String,
+    |     ^^^^^^^^^^^^
+103 |     service_name: String,
+    |     ^^^^^^^^^^^^
+104 |     service_realm: String,
+    |     ^^^^^^^^^^^^^
+105 |     start_time: SystemTime,
+    |     ^^^^^^^^^^
+106 |     end_time: SystemTime,
+    |     ^^^^^^^^
+107 |     renew_till: Option<SystemTime>,
+    |     ^^^^^^^^^^
+108 |     forwarded: bool,
+    |     ^^^^^^^^^
+109 |     delegation: bool,
+    |     ^^^^^^^^^^
+110 |     encryption_type: u32,
+    |     ^^^^^^^^^^^^^^^
+    |
+    = note: `KerberosTicket` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `program_type`, `attach_type`, `target`, `loaded`, and `loaded_at` are never read
+  --> crates/local-hardening/src/linux.rs:26:5
+   |
+24 | struct EbpfProgram {
+   |        ----------- fields in this struct
+25 |     name: String,
+26 |     program_type: EbpfProgramType,
+   |     ^^^^^^^^^^^^
+27 |     attach_type: EbpfAttachType,
+   |     ^^^^^^^^^^^
+28 |     target: String,
+   |     ^^^^^^
+29 |     loaded: bool,
+   |     ^^^^^^
+30 |     loaded_at: Option<SystemTime>,
+   |     ^^^^^^^^^
+   |
+   = note: `EbpfProgram` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `runs`, `drops`, `errors`, and `avg_runtime_ns` are never read
+  --> crates/local-hardening/src/linux.rs:70:5
+   |
+69 | struct EbpfProgramStats {
+   |        ---------------- fields in this struct
+70 |     runs: u64,
+   |     ^^^^
+71 |     drops: u64,
+   |     ^^^^^
+72 |     errors: u64,
+   |     ^^^^^^
+73 |     avg_runtime_ns: u64,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `EbpfProgramStats` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `rule`, `key`, `action`, `fields`, `enabled`, and `added_at` are never read
+  --> crates/local-hardening/src/linux.rs:79:5
+   |
+78 | struct AuditdRule {
+   |        ---------- fields in this struct
+79 |     rule: String,
+   |     ^^^^
+80 |     key: String,
+   |     ^^^
+81 |     action: AuditdAction,
+   |     ^^^^^^
+82 |     fields: Vec<AuditdField>,
+   |     ^^^^^^
+83 |     enabled: bool,
+   |     ^^^^^^^
+84 |     added_at: SystemTime,
+   |     ^^^^^^^^
+   |
+   = note: `AuditdRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `cgroup_hierarchy` is never read
+   --> crates/local-hardening/src/linux.rs:126:5
+    |
+124 | struct ContainerTracker {
+    |        ---------------- field in this struct
+125 |     containers: HashMap<String, ContainerInfo>,
+126 |     cgroup_hierarchy: HashMap<String, Vec<String>>,
+    |     ^^^^^^^^^^^^^^^^
+    |
+    = note: `ContainerTracker` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `anomalies` is never read
+   --> crates/local-hardening/src/linux.rs:173:5
+    |
+170 | struct SyscallMonitor {
+    |        -------------- field in this struct
+...
+173 |     anomalies: Vec<SyscallAnomaly>,
+    |     ^^^^^^^^^
+    |
+    = note: `SyscallMonitor` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `syscall`, `pid`, `comm`, `anomaly_type`, `timestamp`, and `details` are never read
+   --> crates/local-hardening/src/linux.rs:189:5
+    |
+188 | struct SyscallAnomaly {
+    |        -------------- fields in this struct
+189 |     syscall: i64,
+    |     ^^^^^^^
+190 |     pid: u32,
+    |     ^^^
+191 |     comm: String,
+    |     ^^^^
+192 |     anomaly_type: SyscallAnomalyType,
+    |     ^^^^^^^^^^^^
+193 |     timestamp: SystemTime,
+    |     ^^^^^^^^^
+194 |     details: String,
+    |     ^^^^^^^
+    |
+    = note: `SyscallAnomaly` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `agent_security` is never read
+  --> crates/local-hardening/src/macos.rs:18:5
+   |
+13 | pub struct MacosHardeningManager {
+   |            --------------------- field in this struct
+...
+18 |     agent_security: Arc<RwLock<AgentSecurityManager>>,
+   |     ^^^^^^^^^^^^^^
+
+warning: fields `active_flows` and `stats` are never read
+  --> crates/local-hardening/src/macos.rs:29:5
+   |
+24 | struct NetworkExtensionManager {
+   |        ----------------------- fields in this struct
+...
+29 |     active_flows: HashMap<String, FlowInfo>,
+   |     ^^^^^^^^^^^^
+30 |     stats: NetworkExtensionStats,
+   |     ^^^^^
+   |
+   = note: `NetworkExtensionManager` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `bundle_id`, `enabled`, and `established_at` are never read
+  --> crates/local-hardening/src/macos.rs:36:5
+   |
+35 | struct FilterProvider {
+   |        -------------- fields in this struct
+36 |     bundle_id: String,
+   |     ^^^^^^^^^
+37 |     enabled: bool,
+   |     ^^^^^^^
+38 |     rules: Vec<FilterRule>,
+39 |     established_at: SystemTime,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `FilterProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `bundle_id`, `enabled`, `tls_inspection`, `trusted_cas`, `bypass_domains`, and `established_at` are never read
+  --> crates/local-hardening/src/macos.rs:45:5
+   |
+44 | struct FlowDivertProvider {
+   |        ------------------ fields in this struct
+45 |     bundle_id: String,
+   |     ^^^^^^^^^
+46 |     enabled: bool,
+   |     ^^^^^^^
+47 |     tls_inspection: bool,
+   |     ^^^^^^^^^^^^^^
+48 |     trusted_cas: Vec<String>,
+   |     ^^^^^^^^^^^
+49 |     bypass_domains: Vec<String>,
+   |     ^^^^^^^^^^^^^^
+50 |     established_at: SystemTime,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `FlowDivertProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `bundle_id`, `enabled`, `upstream_servers`, `blocklists`, and `established_at` are never read
+  --> crates/local-hardening/src/macos.rs:56:5
+   |
+55 | struct DnsProxyProvider {
+   |        ---------------- fields in this struct
+56 |     bundle_id: String,
+   |     ^^^^^^^^^
+57 |     enabled: bool,
+   |     ^^^^^^^
+58 |     upstream_servers: Vec<IpAddr>,
+   |     ^^^^^^^^^^^^^^^^
+59 |     blocklists: Vec<String>,
+   |     ^^^^^^^^^^
+60 |     established_at: SystemTime,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `DnsProxyProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `bundle_id`, `enabled`, `tunnel_type`, and `established_at` are never read
+  --> crates/local-hardening/src/macos.rs:66:5
+   |
+65 | struct PacketTunnelProvider {
+   |        -------------------- fields in this struct
+66 |     bundle_id: String,
+   |     ^^^^^^^^^
+67 |     enabled: bool,
+   |     ^^^^^^^
+68 |     tunnel_type: TunnelType,
+   |     ^^^^^^^^^^^
+69 |     established_at: SystemTime,
+   |     ^^^^^^^^^^^^^^
+   |
+   = note: `PacketTunnelProvider` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `flow_id`, `direction`, `start_time`, `bytes_in`, and `bytes_out` are never read
+   --> crates/local-hardening/src/macos.rs:116:5
+    |
+115 | struct FlowInfo {
+    |        -------- fields in this struct
+116 |     flow_id: String,
+    |     ^^^^^^^
+...
+124 |     direction: FilterDirection,
+    |     ^^^^^^^^^
+125 |     start_time: SystemTime,
+    |     ^^^^^^^^^^
+126 |     bytes_in: u64,
+    |     ^^^^^^^^
+127 |     bytes_out: u64,
+    |     ^^^^^^^^^
+    |
+    = note: `FlowInfo` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `flows_processed`, `packets_allowed`, `packets_dropped`, `packets_diverted`, and `errors` are never read   --> crates/local-hardening/src/macos.rs:133:5
+    |
+132 | struct NetworkExtensionStats {
+    |        --------------------- fields in this struct
+133 |     flows_processed: u64,
+    |     ^^^^^^^^^^^^^^^
+134 |     packets_allowed: u64,
+    |     ^^^^^^^^^^^^^^^
+135 |     packets_dropped: u64,
+    |     ^^^^^^^^^^^^^^^
+136 |     packets_diverted: u64,
+    |     ^^^^^^^^^^^^^^^^
+137 |     errors: u64,
+    |     ^^^^^^
+    |
+    = note: `NetworkExtensionStats` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `event_queue` and `stats` are never read
+   --> crates/local-hardening/src/macos.rs:145:5
+    |
+142 | struct EndpointSecurityManager {
+    |        ----------------------- fields in this struct
+...
+145 |     event_queue: Vec<EsEvent>,
+    |     ^^^^^^^^^^^
+146 |     muting_rules: Vec<EsMutingRule>,
+147 |     stats: EndpointSecurityStats,
+    |     ^^^^^
+    |
+    = note: `EndpointSecurityManager` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `client_id`, `authorized`, and `established_at` are never read
+   --> crates/local-hardening/src/macos.rs:153:5
+    |
+152 | struct EsClient {
+    |        -------- fields in this struct
+153 |     client_id: String,
+    |     ^^^^^^^^^
+154 |     authorized: bool,
+    |     ^^^^^^^^^^
+155 |     established_at: SystemTime,
+    |     ^^^^^^^^^^^^^^
+    |
+    = note: `EsClient` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `event_type`, `enabled`, and `muting` are never read
+   --> crates/local-hardening/src/macos.rs:161:5
+    |
+160 | struct EsSubscription {
+    |        -------------- fields in this struct
+161 |     event_type: EsEventType,
+    |     ^^^^^^^^^^
+162 |     enabled: bool,
+    |     ^^^^^^^
+163 |     muting: bool,
+    |     ^^^^^^
+    |
+    = note: `EsSubscription` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `timestamp` is never read
+   --> crates/local-hardening/src/macos.rs:181:5
+    |
+179 | struct EsEvent {
+    |        ------- field in this struct
+180 |     event_type: EsEventType,
+181 |     timestamp: SystemTime,
+    |     ^^^^^^^^^
+    |
+    = note: `EsEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: variants `Auth`, `File`, `Process`, `Network`, `Kernel`, and `Notification` are never constructed
+   --> crates/local-hardening/src/macos.rs:188:5
+    |
+187 | enum EsEventData {
+    |      ----------- variants in this enum
+188 |     Auth(EsAuthEvent),
+    |     ^^^^
+189 |     File(EsFileEvent),
+    |     ^^^^
+190 |     Process(EsProcessEvent),
+    |     ^^^^^^^
+191 |     Network(EsNetworkEvent),
+    |     ^^^^^^^
+192 |     Kernel(EsKernelEvent),
+    |     ^^^^^^
+193 |     Notification(EsNotificationEvent),
+    |     ^^^^^^^^^^^^
+    |
+    = note: `EsEventData` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `uid` is never read
+   --> crates/local-hardening/src/macos.rs:201:5
+    |
+198 | struct EsAuthEvent {
+    |        ----------- field in this struct
+...
+201 |     uid: u32,
+    |     ^^^
+    |
+    = note: `EsAuthEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `target_path`, `uid`, and `result` are never read
+   --> crates/local-hardening/src/macos.rs:235:5
+    |
+231 | struct EsFileEvent {
+    |        ----------- fields in this struct
+...
+235 |     target_path: Option<String>,
+    |     ^^^^^^^^^^^
+236 |     uid: u32,
+    |     ^^^
+237 |     result: i32,
+    |     ^^^^^^
+    |
+    = note: `EsFileEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+   --> crates/local-hardening/src/macos.rs:267:5
+    |
+264 | struct EsProcessEvent {
+    |        -------------- fields in this struct
+...
+267 |     ppid: i32,
+    |     ^^^^
+...
+270 |     env: Vec<String>,
+    |     ^^^
+271 |     uid: u32,
+    |     ^^^
+272 |     euid: u32,
+    |     ^^^^
+273 |     gid: u32,
+    |     ^^^
+274 |     egid: u32,
+    |     ^^^^
+275 |     result: i32,
+    |     ^^^^^^
+    |
+    = note: `EsProcessEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `local_addr`, `remote_addr`, `local_port`, `protocol`, `direction`, and `result` are never read
+   --> crates/local-hardening/src/macos.rs:298:5
+    |
+295 | struct EsNetworkEvent {
+    |        -------------- fields in this struct
+...
+298 |     local_addr: IpAddr,
+    |     ^^^^^^^^^^
+299 |     remote_addr: IpAddr,
+    |     ^^^^^^^^^^^
+300 |     local_port: u16,
+    |     ^^^^^^^^^^
+301 |     remote_port: u16,
+302 |     protocol: u8,
+    |     ^^^^^^^^
+303 |     direction: FilterDirection,
+    |     ^^^^^^^^^
+304 |     result: i32,
+    |     ^^^^^^
+    |
+    = note: `EsNetworkEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `data` is never read
+   --> crates/local-hardening/src/macos.rs:325:5
+    |
+322 | struct EsKernelEvent {
+    |        ------------- field in this struct
+...
+325 |     data: Vec<u8>,
+    |     ^^^^
+    |
+    = note: `EsKernelEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `message` and `severity` are never read
+   --> crates/local-hardening/src/macos.rs:340:5
+    |
+339 | struct EsNotificationEvent {
+    |        ------------------- fields in this struct
+340 |     message: String,
+    |     ^^^^^^^
+341 |     severity: EsSeverity,
+    |     ^^^^^^^^
+    |
+    = note: `EsNotificationEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `events_received`, `events_muted`, `events_processed`, `errors`, and `muting_rule_matches` are never read
+   --> crates/local-hardening/src/macos.rs:364:5
+    |
+363 | struct EndpointSecurityStats {
+    |        --------------------- fields in this struct
+364 |     events_received: u64,
+    |     ^^^^^^^^^^^^^^^
+365 |     events_muted: u64,
+    |     ^^^^^^^^^^^^
+366 |     events_processed: u64,
+    |     ^^^^^^^^^^^^^^^^
+367 |     errors: u64,
+    |     ^^^^^^
+368 |     muting_rule_matches: u64,
+    |     ^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `EndpointSecurityStats` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `log_stream` and `stats` are never read
+   --> crates/local-hardening/src/macos.rs:376:5
+    |
+373 | struct AuditManager {
+    |        ------------ fields in this struct
+...
+376 |     log_stream: Option<AuditLogStream>,
+    |     ^^^^^^^^^^
+377 |     stats: AuditStats,
+    |     ^^^^^
+    |
+    = note: `AuditManager` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `session_id`, `started_at`, and `flags` are never read
+   --> crates/local-hardening/src/macos.rs:383:5
+    |
+382 | struct AuditSession {
+    |        ------------ fields in this struct
+383 |     session_id: u32,
+    |     ^^^^^^^^^^
+384 |     started_at: SystemTime,
+    |     ^^^^^^^^^^
+385 |     flags: AuditFlags,
+    |     ^^^^^
+    |
+    = note: `AuditSession` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `file_path`, `position`, and `rotation_count` are never read
+   --> crates/local-hardening/src/macos.rs:436:5
+    |
+435 | struct AuditLogStream {
+    |        -------------- fields in this struct
+436 |     file_path: String,
+    |     ^^^^^^^^^
+437 |     position: u64,
+    |     ^^^^^^^^
+438 |     rotation_count: u32,
+    |     ^^^^^^^^^^^^^^
+    |
+    = note: `AuditLogStream` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `events_recorded`, `events_dropped`, `bytes_written`, `rotations`, and `errors` are never read
+   --> crates/local-hardening/src/macos.rs:444:5
+    |
+443 | struct AuditStats {
+    |        ---------- fields in this struct
+444 |     events_recorded: u64,
+    |     ^^^^^^^^^^^^^^^
+445 |     events_dropped: u64,
+    |     ^^^^^^^^^^^^^^
+446 |     bytes_written: u64,
+    |     ^^^^^^^^^^^^^
+447 |     rotations: u32,
+    |     ^^^^^^^^^
+448 |     errors: u64,
+    |     ^^^^^^
+    |
+    = note: `AuditStats` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `codesigning`, `hardened_runtime`, `notarization`, `sip`, and `entitlements` are never read
+   --> crates/local-hardening/src/macos.rs:454:5
+    |
+453 | struct AgentSecurityManager {
+    |        -------------------- fields in this struct
+454 |     codesigning: CodesigningConfig,
+    |     ^^^^^^^^^^^
+455 |     hardened_runtime: HardenedRuntimeConfig,
+    |     ^^^^^^^^^^^^^^^^
+456 |     notarization: NotarizationConfig,
+    |     ^^^^^^^^^^^^
+457 |     sip: SipConfig,
+    |     ^^^
+458 |     entitlements: EntitlementsConfig,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `AgentSecurityManager` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: multiple fields are never read
+  --> crates/local-hardening/src/windows.rs:25:5
+   |
+23 | struct EtwSession {
+   |        ---------- fields in this struct
+24 |     session_name: String,
+25 |     providers: Vec<EtwProvider>,
+   |     ^^^^^^^^^
+26 |     trace_flags: u64,
+   |     ^^^^^^^^^^^
+27 |     level: u8,
+   |     ^^^^^
+28 |     match_any_keyword: u64,
+   |     ^^^^^^^^^^^^^^^^^
+29 |     match_all_keyword: u64,
+   |     ^^^^^^^^^^^^^^^^^
+30 |     started_at: SystemTime,
+   |     ^^^^^^^^^^
+31 |     buffer_size: u32,
+   |     ^^^^^^^^^^^
+32 |     min_buffers: u32,
+   |     ^^^^^^^^^^^
+33 |     max_buffers: u32,
+   |     ^^^^^^^^^^^
+   |
+   = note: `EtwSession` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `callout_id` is never read
+  --> crates/local-hardening/src/windows.rs:49:5
+   |
+48 | struct WfpCallout {
+   |        ---------- field in this struct
+49 |     callout_id: u32,
+   |     ^^^^^^^^^^
+   |
+   = note: `WfpCallout` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: field `errors` is never read
+   --> crates/local-hardening/src/windows.rs:108:5
+    |
+103 | struct WfpStats {
+    |        -------- field in this struct
+...
+108 |     errors: u64,
+    |     ^^^^^^
+    |
+    = note: `WfpStats` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `callback_type`, `callback_ptr`, `enabled`, `registered_at`, and `stats` are never read
+   --> crates/local-hardening/src/windows.rs:114:5
+    |
+113 | struct KernelCallback {
+    |        -------------- fields in this struct
+114 |     callback_type: KernelCallbackType,
+    |     ^^^^^^^^^^^^^
+115 |     callback_ptr: usize, // In real impl, this would be a function pointer
+    |     ^^^^^^^^^^^^
+116 |     enabled: bool,
+    |     ^^^^^^^
+117 |     registered_at: SystemTime,
+    |     ^^^^^^^^^^^^^
+118 |     stats: KernelCallbackStats,
+    |     ^^^^^
+    |
+    = note: `KernelCallback` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: fields `invocations`, `blocks`, and `errors` are never read
+   --> crates/local-hardening/src/windows.rs:139:5
+    |
+138 | struct KernelCallbackStats {
+    |        ------------------- fields in this struct
+139 |     invocations: u64,
+    |     ^^^^^^^^^^^
+140 |     blocks: u64,
+    |     ^^^^^^
+141 |     errors: u64,
+    |     ^^^^^^
+    |
+    = note: `KernelCallbackStats` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: unused variable: `pool`
+  --> crates/control-plane/src/audit.rs:62:21
+   |
+62 |                 let pool = self.init_sqlite().await?;
+   |                     ^^^^ help: if this is intentional, prefix it with an underscore: `_pool`
+
+warning: unused variable: `buffer`
+   --> crates/control-plane/src/audit.rs:126:13
+    |
+126 |         let buffer = self.buffer.clone();
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_buffer`
+
+warning: unused variable: `config`
+   --> crates/control-plane/src/audit.rs:171:26
+    |
+171 |     async fn flush_batch(config: &AuditConfig, batch: &mut Vec<AuditLogEntry>) -> Result<()> {
+    |                          ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: unused variable: `from_id`
+   --> crates/control-plane/src/audit.rs:252:42
+    |
+252 |     pub async fn verify_integrity(&self, from_id: Option<Uuid>) -> Result<IntegrityReport> {
+    |                                          ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_from_id`
+
+warning: unused variable: `prev`
+   --> crates/control-plane/src/audit.rs:271:25
+    |
+271 |             if let Some(ref prev) = prev_hash {
+    |                         ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_prev`
+
+warning: unused variable: `pool`
+  --> crates/control-plane/src/config.rs:62:21
+   |
+62 |                 let pool = self.init_sqlite().await?;
+   |                     ^^^^ help: if this is intentional, prefix it with an underscore: `_pool`
+
+warning: unused variable: `version_entry`
+   --> crates/control-plane/src/config.rs:325:13
+    |
+325 |         let version_entry = self
+    |             ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_version_entry`
+
+warning: `netsword-wifi` (lib) generated 73 warnings (run `cargo fix --lib -p netsword-wifi` to apply 43 suggestions)
+warning: unused variable: `encryption`
+   --> crates/control-plane/src/recovery.rs:240:9
+    |
+240 |         encryption: &Option<BackupEncryptionConfig>,
+    |         ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_encryption`
+
+warning: unused variable: `encryption`
+   --> crates/control-plane/src/recovery.rs:269:9
+    |
+269 |         encryption: &BackupEncryptionConfig,
+    |         ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_encryption`
+
+warning: unused variable: `storage`
+   --> crates/control-plane/src/recovery.rs:329:49
+    |
+329 |     async fn verify_backup(archive_path: &Path, storage: &BackupStorageConfig) -> Result<bool> {
+    |                                                 ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_storage`
+
+warning: unused variable: `config`
+   --> crates/control-plane/src/recovery.rs:360:9
+    |
+360 |         config: &DisasterRecoveryConfig,
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_config`
+
+warning: value assigned to `affected_flows` is never read
+   --> crates/control-plane/src/simulation.rs:298:34
+    |
+298 |         let mut affected_flows = 0;
+    |                                  ^ this value is reassigned later and never used
+...
+315 |             affected_flows = 10;
+    |             ------------------- `affected_flows` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `affected_hosts` is never read
+   --> crates/control-plane/src/simulation.rs:299:34
+    |
+299 |         let mut affected_hosts = 0;
+    |                                  ^ this value is reassigned later and never used
+...
+314 |             affected_hosts = 1;
+    |             ------------------ `affected_hosts` is overwritten here before the previous value is read
+
+warning: unused variable: `state`
+   --> crates/control-plane/src/server.rs:329:11
+    |
+329 |     State(state): State<ServerState>,
+    |           ^^^^^ help: if this is intentional, prefix it with an underscore: `_state`
+
+warning: unused variable: `auth`
+   --> crates/control-plane/src/server.rs:339:17
+    |
+339 |     if let Some(auth) = auth_header {
+    |                 ^^^^ help: if this is intentional, prefix it with an underscore: `_auth`
+
+warning: unused variable: `state`
+   --> crates/control-plane/src/server.rs:348:11
+    |
+348 |     State(state): State<ServerState>,
+    |           ^^^^^ help: if this is intentional, prefix it with an underscore: `_state`
+
+warning: unused variable: `state`
+   --> crates/control-plane/src/server.rs:366:32
+    |
+366 | async fn readiness_check(State(state): State<ServerState>) -> impl IntoResponse {
+    |                                ^^^^^ help: if this is intentional, prefix it with an underscore: `_state`
+
+warning: unused variable: `state`
+   --> crates/control-plane/src/server.rs:373:11
+    |
+373 |     State(state): State<ServerState>,
+    |           ^^^^^ help: if this is intentional, prefix it with an underscore: `_state`
+
+warning: unused variable: `payload`
+   --> crates/control-plane/src/server.rs:374:10
+    |
+374 |     Json(payload): Json<LoginRequest>,
+    |          ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_payload`
+
+warning: unused variable: `state`
+   --> crates/control-plane/src/server.rs:386:11
+    |
+386 |     State(state): State<ServerState>,
+    |           ^^^^^ help: if this is intentional, prefix it with an underscore: `_state`
+
+warning: unused variable: `payload`
+   --> crates/control-plane/src/server.rs:387:10
+    |
+387 |     Json(payload): Json<MfaChallengeRequest>,
+    |          ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_payload`
+
+warning: unused variable: `state`
+   --> crates/control-plane/src/server.rs:396:11
+    |
+396 |     State(state): State<ServerState>,
+    |           ^^^^^ help: if this is intentional, prefix it with an underscore: `_state`
+
+warning: unused variable: `payload`
+   --> crates/control-plane/src/server.rs:397:10
+    |
+397 |     Json(payload): Json<MfaVerifyRequest>,
+    |          ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_payload`
+
+warning: unused variable: `state`
+   --> crates/control-plane/src/server.rs:490:11
+    |
+490 |     State(state): State<ServerState>,
+    |           ^^^^^ help: if this is intentional, prefix it with an underscore: `_state`
+
+warning: unused variable: `params`
+   --> crates/control-plane/src/server.rs:574:11
+    |
+574 |     Query(params): Query<HashMap<String, String>>,
+    |           ^^^^^^ help: if this is intentional, prefix it with an underscore: `_params`
+
+warning: unused variable: `params`
+   --> crates/control-plane/src/server.rs:584:11
+    |
+584 |     Query(params): Query<HashMap<String, String>>,
+    |           ^^^^^^ help: if this is intentional, prefix it with an underscore: `_params`
+
+warning: fields `socket_path` and `trust_domain` are never read
+   --> crates/control-plane/src/identity.rs:128:5
+    |
+127 | struct SpiffeClient {
+    |        ------------ fields in this struct
+128 |     socket_path: PathBuf,
+    |     ^^^^^^^^^^^
+129 |     trust_domain: String,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `pool` and `encryption_key` are never read
+  --> crates/control-plane/src/audit.rs:24:5
+   |
+22 | pub struct AuditManager {
+   |            ------------ fields in this struct
+23 |     config: AuditConfig,
+24 |     pool: Option<Pool<Sqlite>>,
+   |     ^^^^
+...
+29 |     encryption_key: Option<[u8; 32]>,
+   |     ^^^^^^^^^^^^^^
+
+warning: fields `pool` and `encryption_key` are never read
+  --> crates/control-plane/src/config.rs:24:5
+   |
+22 | pub struct ConfigManager {
+   |            ------------- fields in this struct
+23 |     config: ConfigStoreConfig,
+24 |     pool: Option<Pool<Sqlite>>,
+   |     ^^^^
+...
+28 |     encryption_key: Option<[u8; 32]>,
+   |     ^^^^^^^^^^^^^^
+
+warning: fields `identity`, `policy_engine`, and `mfa_sessions` are never read
+   --> crates/control-plane/src/server.rs:311:5
+    |
+310 | struct ServerState {
+    |        ----------- fields in this struct
+311 |     identity: Arc<IdentityManager>,
+    |     ^^^^^^^^
+312 |     rbac: Arc<RbacManager>,
+313 |     policy_engine: Arc<PolicyEngine>,
+    |     ^^^^^^^^^^^^^
+...
+321 |     mfa_sessions: Arc<DashMap<String, MfaSession>>,
+    |     ^^^^^^^^^^^^
+    |
+    = note: `ServerState` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `username` and `password` are never read
+   --> crates/control-plane/src/server.rs:811:5
+    |
+810 | struct LoginRequest {
+    |        ------------ fields in this struct
+811 |     username: String,
+    |     ^^^^^^^^
+812 |     password: String,
+    |     ^^^^^^^^
+
+warning: fields `session_id` and `method` are never read
+   --> crates/control-plane/src/server.rs:823:5
+    |
+822 | struct MfaChallengeRequest {
+    |        ------------------- fields in this struct
+823 |     session_id: String,
+    |     ^^^^^^^^^^
+824 |     method: String,
+    |     ^^^^^^
+
+warning: fields `session_id` and `code` are never read
+   --> crates/control-plane/src/server.rs:835:5
+    |
+834 | struct MfaVerifyRequest {
+    |        ---------------- fields in this struct
+835 |     session_id: String,
+    |     ^^^^^^^^^^
+836 |     code: String,
+    |     ^^^^
+
+warning: `netsword-telemetry` (lib) generated 19 warnings (run `cargo fix --lib -p netsword-telemetry` to apply 10 suggestions)
+warning: `netsword-local-hardening` (lib) generated 120 warnings (run `cargo fix --lib -p netsword-local-hardening` to apply 58 suggestions)
+warning: `netsword-agents` (lib) generated 61 warnings (run `cargo fix --lib -p netsword-agents` to apply 54 suggestions)
+warning: `netsword-control-plane` (lib) generated 62 warnings (run `cargo fix --lib -p netsword-control-plane` to apply 49 suggestions)
+warning: unused dependency `argon2`
+  --> crates/agents/Cargo.toml:51:1
+   |
+51 | argon2 = "0.5"
+   | ^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `argon2`
+warning: unused dependency `async-nats`
+  --> crates/agents/Cargo.toml:35:1
+   |
+35 | async-nats = { version = "0.36", optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `async-nats`
+warning: unused dependency `axum`
+  --> crates/agents/Cargo.toml:30:1
+   |
+30 | axum = { version = "0.7", features = ["ws", "json", "multipart"], optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `axum`
+warning: unused dependency `base32`
+  --> crates/agents/Cargo.toml:53:1
+   |
+53 | base32 = "0.5"
+   | ^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `base32`
+warning: unused dependency `clap`
+  --> crates/agents/Cargo.toml:60:1
+   |
+60 | clap = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `clap`
+warning: unused dependency `clap-verbosity-flag`
+  --> crates/agents/Cargo.toml:61:1
+   |
+61 | clap-verbosity-flag = "0.4"
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `clap-verbosity-flag`
+warning: unused dependency `colored`
+  --> crates/agents/Cargo.toml:64:1
+   |
+64 | colored = "2.0"
+   | ^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `colored`
+warning: unused dependency `config`
+  --> crates/agents/Cargo.toml:22:1
+   |
+22 | config = { version = "0.13", features = ["toml"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `config`
+warning: unused dependency `downcast-rs`
+  --> crates/agents/Cargo.toml:74:1
+   |
+74 | downcast-rs = "1.2"
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `downcast-rs`
+warning: unused dependency `figment`
+  --> crates/agents/Cargo.toml:21:1
+   |
+21 | figment = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `figment`
+warning: unused dependency `hyper-tungstenite`
+  --> crates/agents/Cargo.toml:32:1
+   |
+32 | hyper-tungstenite = { version = "0.9", optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `hyper-tungstenite`
+warning: unused dependency `indicatif`
+  --> crates/agents/Cargo.toml:62:1
+   |
+62 | indicatif = "0.17"
+   | ^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `indicatif`
+warning: unused dependency `jsonwebtoken`
+  --> crates/agents/Cargo.toml:50:1
+   |
+50 | jsonwebtoken = "9.2"
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `jsonwebtoken`
+warning: unused dependency `metrics-exporter-prometheus`
+  --> crates/agents/Cargo.toml:83:1
+   |
+83 | metrics-exporter-prometheus = "0.12"
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `metrics-exporter-prometheus`
+warning: unused dependency `mockall`
+  --> crates/agents/Cargo.toml:88:1
+   |
+88 | mockall = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `mockall`
+warning: unused dependency `prometheus`
+  --> crates/agents/Cargo.toml:81:1
+   |
+81 | prometheus = "0.13"
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `prometheus`
+warning: unused dependency `proptest`
+  --> crates/agents/Cargo.toml:89:1
+   |
+89 | proptest = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `proptest`
+warning: unused dependency `rcgen`
+  --> crates/agents/Cargo.toml:49:1
+   |
+49 | rcgen = "0.13"
+   | ^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `rcgen`
+warning: unused dependency `redis`
+  --> crates/agents/Cargo.toml:41:1
+   |
+41 | redis = { version = "0.23", features = ["tokio-comp", "connection-manager", "script"], optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `redis`
+warning: unused dependency `sqlx`
+  --> crates/agents/Cargo.toml:40:1
+   |
+40 | sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "migrate"], optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `sqlx`
+warning: unused dependency `tokio-test`
+  --> crates/agents/Cargo.toml:87:1
+   |
+87 | tokio-test = "0.4"
+   | ^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `tokio-test`
+warning: unused dependency `tonic`
+  --> crates/agents/Cargo.toml:25:1
+   |
+25 | tonic = { version = "0.10", optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `tonic`
+warning: unused dependency `tracing-subscriber`
+  --> crates/agents/Cargo.toml:16:1
+   |
+16 | tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `tracing-subscriber`
+warning: unused dependency `webpki`
+  --> crates/agents/Cargo.toml:47:1
+   |
+47 | webpki = "0.22"
+   | ^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `webpki`
+warning: unused dependency `x509-parser`
+  --> crates/agents/Cargo.toml:48:1
+   |
+48 | x509-parser = "0.17"
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `x509-parser`
+warning: `netsword-agents` (manifest) generated 25 warnings
+warning: unused dependency `async-trait`
+  --> crates/capture/Cargo.toml:22:1
+   |
+22 | async-trait = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `async-trait`
+warning: unused dependency `libbpf-rs`
+  --> crates/capture/Cargo.toml:32:1
+   |
+32 | libbpf-rs = { workspace = true, optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `libbpf-rs`
+warning: `netsword-capture` (manifest) generated 2 warnings
+warning: unused dependency `thiserror`
+  --> crates/certification/Cargo.toml:11:1
+   |
+11 | thiserror = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `thiserror`
+warning: `netsword-certification` (manifest) generated 1 warning
+warning: unused dependency `clap`
+  --> crates/config/Cargo.toml:14:1
+   |
+14 | clap = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `clap`
+warning: unused dependency `dirs`
+  --> crates/config/Cargo.toml:15:1
+   |
+15 | dirs = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `dirs`
+warning: unused dependency `serde_json`
+  --> crates/config/Cargo.toml:11:1
+   |
+11 | serde_json = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `serde_json`
+warning: `netsword-config` (manifest) generated 3 warnings
+warning: unused dependency `axum-extra`
+  --> crates/control-plane/Cargo.toml:38:1
+   |
+38 | axum-extra = { version = "0.7", features = ["typed-routing", "cookie"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `axum-extra`
+warning: unused dependency `prost-types`
+  --> crates/control-plane/Cargo.toml:45:1
+   |
+45 | prost-types = "0.13"
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `prost-types`
+warning: unused dependency `x509-parser`
+  --> crates/control-plane/Cargo.toml:25:1
+   |
+25 | x509-parser = "0.16"
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `x509-parser`
+warning: `netsword-control-plane` (manifest) generated 3 warnings
+warning: unused dependency `dashmap`
+  --> crates/detection/Cargo.toml:20:1
+   |
+20 | dashmap = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `dashmap`
+warning: unused dependency `opentelemetry_sdk`
+  --> crates/detection/Cargo.toml:30:1
+   |
+30 | opentelemetry_sdk = { workspace = true, features = ["metrics", "trace"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `opentelemetry_sdk`
+warning: unused dependency `yaml-rust2`
+  --> crates/detection/Cargo.toml:23:1
+   |
+23 | yaml-rust2 = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `yaml-rust2`
+warning: `netsword-detection` (manifest) generated 3 warnings
+warning: unused dependency `async-trait`
+  --> crates/local-hardening/Cargo.toml:41:1
+   |
+41 | async-trait = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `async-trait`
+warning: unused dependency `aya`
+  --> crates/local-hardening/Cargo.toml:27:1
+   |
+27 | aya = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `aya`
+warning: unused dependency `chrono`
+  --> crates/local-hardening/Cargo.toml:21:1
+   |
+21 | chrono = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `chrono`
+warning: unused dependency `dashmap`
+  --> crates/local-hardening/Cargo.toml:18:1
+   |
+18 | dashmap = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `dashmap`
+warning: unused dependency `ipnet`
+  --> crates/local-hardening/Cargo.toml:25:1
+   |
+25 | ipnet = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `ipnet`
+warning: unused dependency `metrics`
+  --> crates/local-hardening/Cargo.toml:39:1
+   |
+39 | metrics = "0.21"
+   | ^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `metrics`
+warning: unused dependency `netsword-parsers`
+  --> crates/local-hardening/Cargo.toml:45:1
+   |
+45 | netsword-parsers = { path = "../parsers" }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `netsword-parsers`
+warning: unused dependency `objc`
+  --> crates/local-hardening/Cargo.toml:33:1
+   |
+33 | objc = "0.2"
+   | ^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `objc`
+warning: unused dependency `sha2`
+  --> crates/local-hardening/Cargo.toml:37:1
+   |
+37 | sha2 = "0.10"
+   | ^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `sha2`
+warning: unused dependency `windows`
+  --> crates/local-hardening/Cargo.toml:30:1
+   |
+30 | windows = { version = "0.58", features = [] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `windows`
+warning: `netsword-local-hardening` (manifest) generated 10 warnings
+warning: unused dependency `etherparse`
+  --> crates/parsers/Cargo.toml:31:1
+   |
+31 | etherparse = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `etherparse`
+warning: unused dependency `nom`
+  --> crates/parsers/Cargo.toml:32:1
+   |
+32 | nom = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `nom`
+warning: unused dependency `rustls`
+  --> crates/parsers/Cargo.toml:40:1
+   |
+40 | rustls = { workspace = true, optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `rustls`
+warning: unused dependency `thiserror`
+  --> crates/parsers/Cargo.toml:28:1
+   |
+28 | thiserror = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `thiserror`
+warning: unused dependency `tracing`
+  --> crates/parsers/Cargo.toml:29:1
+   |
+29 | tracing = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `tracing`
+warning: unused dependency `webpki`
+  --> crates/parsers/Cargo.toml:41:1
+   |
+41 | webpki = { workspace = true, optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `webpki`
+warning: `netsword-parsers` (manifest) generated 6 warnings
+warning: unused dependency `aya-log`
+  --> crates/response/Cargo.toml:23:1
+   |
+23 | aya-log = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `aya-log`
+warning: unused dependency `dashmap`
+  --> crates/response/Cargo.toml:18:1
+   |
+18 | dashmap = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `dashmap`
+warning: unused dependency `iptables`
+  --> crates/response/Cargo.toml:26:1
+   |
+26 | iptables = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `iptables`
+warning: unused dependency `nftables`
+  --> crates/response/Cargo.toml:25:1
+   |
+25 | nftables = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `nftables`
+warning: `netsword-response` (manifest) generated 4 warnings
+warning: unused dependency `dashmap`
+  --> crates/telemetry/Cargo.toml:27:1
+   |
+27 | dashmap = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `dashmap`
+warning: unused dependency `opentelemetry-prometheus`
+  --> crates/telemetry/Cargo.toml:23:1
+   |
+23 | opentelemetry-prometheus = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `opentelemetry-prometheus`
+warning: unused dependency `secrecy`
+  --> crates/telemetry/Cargo.toml:31:1
+   |
+31 | secrecy = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `secrecy`
+warning: `netsword-telemetry` (manifest) generated 3 warnings
+warning: unused dependency `chrono`
+  --> crates/wifi/Cargo.toml:21:1
+   |
+21 | chrono = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `chrono`
+warning: unused dependency `ieee80211`
+  --> crates/wifi/Cargo.toml:27:1
+   |
+27 | ieee80211 = { version = "0.3", features = ["alloc"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `ieee80211`
+warning: unused dependency `metrics`
+  --> crates/wifi/Cargo.toml:33:1
+   |
+33 | metrics = "0.21"
+   | ^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `metrics`
+warning: unused dependency `nel`
+  --> crates/wifi/Cargo.toml:23:1
+   |
+23 | nel = "0.1"
+   | ^^^^^^^^^^^
+   |
+help: consider removing the dependency on `nel`
+warning: unused dependency `radiotap`
+  --> crates/wifi/Cargo.toml:25:1
+   |
+25 | radiotap = "1.3"
+   | ^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `radiotap`
+warning: unused dependency `thiserror`
+  --> crates/wifi/Cargo.toml:15:1
+   |
+15 | thiserror = { workspace = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `thiserror`
+warning: `netsword-wifi` (manifest) generated 6 warnings
+PS C:\Windows\system32> ^_^_^_^_^_

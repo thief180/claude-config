@@ -1,0 +1,254 @@
+'use client';
+
+import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { useSession } from 'next-auth/react';
+import { Calendar, Download, RefreshCw, Lock, AlertCircle } from 'lucide-react';
+import { Button } from '@kbeauty/ui-components/components/button';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@kbeauty/ui-components/components/card';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@kbeauty/ui-components/components/select';
+import { DateRange } from '@/components/ui/date-range';
+import { toast } from 'sonner';
+import { KPICards, TopProductsTable } from '@/components/analytics/kpi-cards';
+import { SalesChart } from '@/components/analytics/sales-chart';
+import { TopProducts } from '@/components/analytics/top-products';
+import { CohortChart } from '@/components/analytics/cohort-chart';
+import { useAnalyticsApi } from '@/lib/api/analytics';
+import type { AnalyticsKPIs, SalesDataPoint, TopProduct, CohortData } from '@/lib/api/client';
+
+const periodOptions = [
+  { value: '7d', label: 'Last 7 Days' },
+  { value: '30d', label: 'Last 30 Days' },
+  { value: '90d', label: 'Last 90 Days' },
+  { value: '1y', label: 'Last Year' },
+  { value: 'custom', label: 'Custom Range' },
+];
+
+export default function AnalyticsPage() {
+  const { data: session, status } = useSession();
+  const router = useRouter();
+  const analyticsApi = useAnalyticsApi();
+
+  const [period, setPeriod] = useState('30d');
+  const [dateRange, setDateRange] = useState<{ from: Date | null; to: Date | null }>({ from: null, to: null });
+  const [salesPeriod, setSalesPeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
+  const [salesMetric, setSalesMetric] = useState<'revenue' | 'orders' | 'aov'>('revenue');
+  const [topProductsPeriod, setTopProductsPeriod] = useState('30d');
+  const [topProductsSort, setTopProductsSort] = useState<'revenue' | 'units' | 'margin'>('revenue');
+  const [cohortMonths, setCohortMonths] = useState(12);
+  const [isLoading, setIsLoading] = useState(true);
+
+  const [kpis, setKpis] = useState<AnalyticsKPIs | null>(null);
+  const [salesData, setSalesData] = useState<SalesDataPoint[]>([]);
+  const [topProducts, setTopProducts] = useState<TopProduct[]>([]);
+  const [cohorts, setCohorts] = useState<CohortData[]>([]);
+
+  // Redirect to sign-in if not authenticated
+  useEffect(() => {
+    if (status === 'unauthenticated') {
+      router.push('/auth/signin?callbackUrl=/analytics');
+    }
+  }, [status, router]);
+
+  // Don't fetch data until authenticated
+  const isAuthenticated = status === 'authenticated';
+
+  const fetchData = async () => {
+    if (!isAuthenticated) return;
+
+    setIsLoading(true);
+    try {
+      const [kpisRes, salesRes, topProductsRes, cohortsRes] = await Promise.all([
+        analyticsApi.getKPIs({ period: period !== 'custom' ? period : undefined }),
+        analyticsApi.getSales({ period: salesPeriod, days: period === '7d' ? 7 : period === '30d' ? 30 : period === '90d' ? 90 : 365 }),
+        analyticsApi.getTopProducts({ period: topProductsPeriod, limit: 10 }),
+        analyticsApi.getCohorts({ months: cohortMonths }),
+      ]);
+
+      setKpis(kpisRes);
+      setSalesData(salesRes.data);
+      setTopProducts(topProductsRes.products);
+      setCohorts(cohortsRes.cohorts);
+    } catch (err) {
+      toast.error('Failed to load analytics data');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchData();
+  }, [period, salesPeriod, topProductsPeriod, cohortMonths, analyticsApi, isAuthenticated]);
+
+  const handleExport = async () => {
+    toast.info('Export functionality to be implemented');
+  };
+
+  const handleRefresh = () => {
+    fetchData();
+  };
+
+  // Show loading while checking authentication
+  if (status === 'loading') {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold">Analytics Dashboard</h1>
+            <p className="text-muted-foreground">Track your business performance</p>
+          </div>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {[1, 2, 3, 4].map(i => (
+            <Card key={i}>
+              <CardContent className="p-6">
+                <div className="animate-pulse space-y-2">
+                  <div className="h-4 w-1/4 bg-muted rounded" />
+                  <div className="h-8 w-1/2 bg-muted rounded" />
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // Show sign-in prompt if not authenticated
+  if (!isAuthenticated) {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold">Analytics Dashboard</h1>
+            <p className="text-muted-foreground">Track your business performance</p>
+          </div>
+        </div>
+        <Card className="max-w-2xl mx-auto">
+          <CardContent className="p-8 text-center">
+            <Lock className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
+            <CardTitle className="text-xl">Authentication Required</CardTitle>
+            <CardDescription className="mt-2">
+              Please sign in to view the analytics dashboard.
+            </CardDescription>
+            <Button
+              onClick={() => router.push('/auth/signin?callbackUrl=/analytics')}
+              className="mt-6"
+              size="lg"
+            >
+              <AlertCircle className="h-4 w-4 mr-2" />
+              Sign In
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Analytics Dashboard</h1>
+          <p className="text-muted-foreground">Track your business performance</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Select value={period} onValueChange={setPeriod}>
+            <SelectTrigger className="w-[160px]">
+              <SelectValue placeholder="Time Period" />
+            </SelectTrigger>
+            <SelectContent>
+              {periodOptions.map(opt => (
+                <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {period === 'custom' && (
+            <DateRange
+              value={dateRange}
+              onChange={setDateRange}
+              onApply={fetchData}
+            />
+          )}
+          <Button variant="outline" onClick={handleRefresh}>
+            <RefreshCw className="h-4 w-4 mr-2" />
+            Refresh
+          </Button>
+          <Button variant="outline" onClick={handleExport}>
+            <Download className="h-4 w-4 mr-2" />
+            Export
+          </Button>
+        </div>
+      </div>
+
+      {isLoading ? (
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {[1, 2, 3, 4].map(i => (
+            <Card key={i}>
+              <CardContent className="p-6">
+                <div className="animate-pulse space-y-2">
+                  <div className="h-4 w-1/4 bg-muted rounded" />
+                  <div className="h-8 w-1/2 bg-muted rounded" />
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      ) : kpis && (
+        <>
+          <KPICards kpis={kpis} />
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <SalesChart
+              data={salesData}
+              period={salesPeriod}
+              onPeriodChange={setSalesPeriod}
+              metric={salesMetric}
+              onMetricChange={setSalesMetric}
+            />
+            <TopProducts
+              products={topProducts}
+              period={topProductsPeriod}
+              onPeriodChange={setTopProductsPeriod}
+              sortBy={topProductsSort}
+              onSortByChange={setTopProductsSort}
+            />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <CohortChart cohorts={cohorts} months={cohortMonths} />
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-lg">Top Products Detail</CardTitle>
+                <Select value={topProductsSort} onValueChange={(v) => setTopProductsSort(v as 'revenue' | 'units' | 'margin')}>
+                  <SelectTrigger className="w-[160px]">
+                    <SelectValue placeholder="Sort by" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="revenue">Revenue</SelectItem>
+                    <SelectItem value="units">Units Sold</SelectItem>
+                    <SelectItem value="margin">Margin</SelectItem>
+                  </SelectContent>
+                </Select>
+              </CardHeader>
+              <CardContent>
+                <TopProductsTable products={topProducts} />
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-lg">Channel Performance</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="text-center py-8 text-muted-foreground">
+                <p>Channel performance comparison will be displayed here</p>
+              </div>
+            </CardContent>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}

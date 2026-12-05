@@ -1,0 +1,207 @@
+//! Fuzzing harness for telemetry
+
+use anyhow::Result;
+use libfuzzer_sys::fuzz_target;
+use netsword_telemetry::types::*;
+use netsword_telemetry::redaction::RedactionEngine;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::collections::HashMap;
+
+// Fuzz target for JSON redaction
+fuzz_target!(|data: &[u8]| {
+    if let Ok(json_str) = std::str::from_utf8(data) {
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(json_str) {
+            let config = RedactionConfig::default();
+            if let Ok(engine) = RedactionEngine::new(config) {
+                engine.redact_json(&mut value);
+            }
+        }
+    }
+});
+
+// Fuzz target for IP anonymization
+fuzz_target!(|data: &[u8]| {
+    if data.len() >= 4 {
+        let ip = Ipv4Addr::from([data[0], data[1], data[2], data[3]]);
+
+        for mode in [
+            IpAnonymizationMode::Full,
+            IpAnonymizationMode::PrefixPreserving,
+            IpAnonymizationMode::Hash,
+            IpAnonymizationMode::None,
+        ] {
+            let mut config = RedactionConfig::default();
+            config.ip_anonymization = mode;
+            config.preserve_prefix_length = 24;
+
+            if let Ok(mut engine) = RedactionEngine::new(config) {
+                let _ = engine.anonymize_ip(IpAddr::V4(ip));
+            }
+        }
+    }
+});
+
+// Fuzz target for IPv6 anonymization
+fuzz_target!(|data: &[u8]| {
+    if data.len() >= 16 {
+        let segments = [
+            u16::from_be_bytes([data[0], data[1]]),
+            u16::from_be_bytes([data[2], data[3]]),
+            u16::from_be_bytes([data[4], data[5]]),
+            u16::from_be_bytes([data[6], data[7]]),
+            u16::from_be_bytes([data[8], data[9]]),
+            u16::from_be_bytes([data[10], data[11]]),
+            u16::from_be_bytes([data[12], data[13]]),
+            u16::from_be_bytes([data[14], data[15]]),
+        ];
+        let ip = Ipv6Addr::from(segments);
+
+        let mut config = RedactionConfig::default();
+        config.ip_anonymization = IpAnonymizationMode::PrefixPreserving;
+        config.preserve_prefix_length = 64;
+
+        if let Ok(mut engine) = RedactionEngine::new(config) {
+            let _ = engine.anonymize_ip(IpAddr::V6(ip));
+        }
+    }
+});
+
+// Fuzz target for string redaction
+fuzz_target!(|data: &[u8]| {
+    if let Ok(input) = std::str::from_utf8(data) {
+        let config = RedactionConfig::default();
+        if let Ok(engine) = RedactionEngine::new(config) {
+            let _ = engine.redact_string(input, "message");
+        }
+    }
+});
+
+// Fuzz target for metric attributes
+fuzz_target!(|data: &[u8]| {
+    let mut attrs: Vec<(String, String)> = Vec::new();
+
+    // Parse key-value pairs from fuzz data
+    let mut i = 0;
+    while i + 3 < data.len() {
+        let key_len = data[i] as usize % 10 + 1;
+        let val_len = data[i + 1] as usize % 20 + 1;
+        i += 2;
+
+        if i + key_len + val_len <= data.len() {
+            let key = String::from_utf8_lossy(&data[i..i + key_len]).to_string();
+            let val = String::from_utf8_lossy(&data[i + key_len..i + key_len + val_len]).to_string();
+            attrs.push((key, val));
+            i += key_len + val_len;
+        } else {
+            break;
+        }
+    }
+
+    let config = RedactionConfig::default();
+    if let Ok(engine) = RedactionEngine::new(config) {
+        engine.redact_metric_attributes(&mut attrs);
+    }
+});
+
+// Fuzz target for span attributes
+fuzz_target!(|data: &[u8]| {
+    let mut attrs = HashMap::new();
+
+    let mut i = 0;
+    while i + 3 < data.len() {
+        let key_len = data[i] as usize % 10 + 1;
+        let val_len = data[i + 1] as usize % 20 + 1;
+        i += 2;
+
+        if i + key_len + val_len <= data.len() {
+            let key = String::from_utf8_lossy(&data[i..i + key_len]).to_string();
+            let val = String::from_utf8_lossy(&data[i + key_len..i + key_len + val_len]).to_string();
+            attrs.insert(key, val);
+            i += key_len + val_len;
+        } else {
+            break;
+        }
+    }
+
+    let config = RedactionConfig::default();
+    if let Ok(engine) = RedactionEngine::new(config) {
+        engine.redact_span_attributes(&mut attrs);
+    }
+});
+
+// Fuzz target for NetworkAttributes serialization
+fuzz_target!(|data: &[u8]| {
+    if data.len() >= 20 {
+        let attrs = NetworkAttributes {
+            src_ip: Some(IpAddr::V4(Ipv4Addr::from([
+                data[0], data[1], data[2], data[3],
+            ]))),
+            dst_ip: Some(IpAddr::V4(Ipv4Addr::from([
+                data[4], data[5], data[6], data[7],
+            ]))),
+            src_port: Some(u16::from_be_bytes([data[8], data[9]])),
+            dst_port: Some(u16::from_be_bytes([data[10], data[11]])),
+            protocol: Some(data[12]),
+            flow_id: Some("test".to_string()),
+            direction: Some("inbound".to_string()),
+            bytes: Some(u64::from_be_bytes([
+                data[13], data[14], data[15], data[16],
+                data[17], data[18], data[19], data[20],
+            ])),
+            packets: Some(u64::from_be_bytes([0, 0, 0, 0, 0, 0, 0, 10])),
+            duration_ms: Some(u64::from_be_bytes([0, 0, 0, 0, 0, 0, 1, 0])),
+        };
+
+        let _ = serde_json::to_string(&attrs);
+    }
+});
+
+// Fuzz target for DetectionAttributes serialization
+fuzz_target!(|data: &[u8]| {
+    let attrs = DetectionAttributes {
+        rule_id: format!("rule-{}", data[0]),
+        rule_type: "sigma".to_string(),
+        severity: match data[1] % 5 {
+            0 => "info",
+            1 => "low",
+            2 => "medium",
+            3 => "high",
+            _ => "critical",
+        }.to_string(),
+        mitre_techniques: vec!["T1021".to_string()],
+        action_taken: Some("block".to_string()),
+        action_status: Some("completed".to_string()),
+    };
+
+    let _ = serde_json::to_string(&attrs);
+});
+
+// Fuzz target for TelemetryAttributes serialization
+fuzz_target!(|data: &[u8]| {
+    let attrs = TelemetryAttributes {
+        service_name: "netsword".to_string(),
+        service_version: "0.1.0".to_string(),
+        deployment_environment: "test".to_string(),
+        host_name: "test-host".to_string(),
+        host_ip: Some(IpAddr::V4(Ipv4Addr::from([127, 0, 0, 1]))),
+        process_id: std::process::id(),
+        process_name: "netsword".to_string(),
+        custom: HashMap::new(),
+    };
+
+    let _ = serde_json::to_string(&attrs);
+});
+
+// Fuzz target for OTLP config
+fuzz_target!(|data: &[u8]| {
+    let config = OtlpConfig {
+        endpoint: String::from_utf8_lossy(data).to_string(),
+        protocol: OtlpProtocol::Grpc,
+        headers: HashMap::new(),
+        timeout_seconds: 10,
+        compression: OtlpCompression::Gzip,
+        tls: None,
+    };
+
+    let _ = serde_json::to_string(&config);
+});

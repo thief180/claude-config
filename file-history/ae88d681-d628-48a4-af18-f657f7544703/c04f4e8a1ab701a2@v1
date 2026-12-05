@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""
+Fix CV versions in pending_review.jsonl based on what PDFs exist in tailored/
+"""
+import json
+from pathlib import Path
+
+TAILORED_DIR = Path(__file__).parent.parent / "tailored"
+PENDING_REVIEW = Path(__file__).parent.parent / "matching" / "pending_review.jsonl"
+
+# Determine best CV version for each job based on existing PDFs
+cv_files = list(TAILORED_DIR.glob("cv_*.pdf"))
+job_versions = {}
+for cv_file in cv_files:
+    # cv_4304522545_v2_impact.pdf -> job_id=4304522545, version=v2_impact
+    stem = cv_file.stem  # cv_4304522545_v2_impact
+    parts = stem.split("_")
+    if len(parts) >= 4:
+        job_id = parts[1]
+        version = "_".join(parts[2:])  # v2_impact, v3_hybrid, etc.
+        if job_id not in job_versions:
+            job_versions[job_id] = []
+        job_versions[job_id].append(version)
+
+# Prefer v2_impact > v3_hybrid > v1_technical for jobs with multiple versions
+version_priority = {"v2_impact": 3, "v3_hybrid": 2, "v1_technical": 1}
+
+best_versions = {}
+for job_id, versions in job_versions.items():
+    best = max(versions, key=lambda v: version_priority.get(v, 0))
+    best_versions[job_id] = best
+
+print("Best CV versions found:")
+for job_id, version in sorted(best_versions.items()):
+    print(f"  {job_id}: {version}")
+
+# Read and update pending_review.jsonl
+updated_lines = []
+with PENDING_REVIEW.open("r", encoding="utf-8") as f:
+    for line in f:
+        job = json.loads(line)
+        job_id = job.get("job_id", "")
+        if job_id in best_versions:
+            old_version = job.get("cv_version", "v1_technical")
+            new_version = best_versions[job_id]
+            job["cv_version"] = new_version
+            print(f"  Updated {job_id}: {old_version} -> {new_version}")
+        else:
+            print(f"  WARNING: No CV PDF found for {job_id} ({job.get('title', '')})")
+        updated_lines.append(json.dumps(job))
+
+# Write back
+with PENDING_REVIEW.open("w", encoding="utf-8") as f:
+    f.write("\n".join(updated_lines) + "\n")
+
+print(f"\nUpdated {len(updated_lines)} jobs in pending_review.jsonl")

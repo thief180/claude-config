@@ -1,0 +1,448 @@
+"""
+Pydantic models for Instagram Graph API and Facebook Marketing API
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime
+from enum import Enum
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class MediaType(str, Enum):
+    """Instagram media types"""
+    IMAGE = "IMAGE"
+    VIDEO = "VIDEO"
+    CAROUSEL_ALBUM = "CAROUSEL_ALBUM"
+    REELS = "REELS"
+    STORIES = "STORIES"
+
+
+class MediaStatus(str, Enum):
+    """Media publishing status"""
+    DRAFT = "DRAFT"
+    PUBLISHED = "PUBLISHED"
+    FAILED = "FAILED"
+    EXPIRED = "EXPIRED"
+
+
+class InsightMetric(str, Enum):
+    """Instagram insight metrics"""
+    IMPRESSIONS = "impressions"
+    REACH = "reach"
+    ENGAGEMENT = "engagement"
+    SAVES = "saved"
+    SHARES = "shares"
+    COMMENTS = "comments"
+    LIKES = "likes"
+    VIDEO_VIEWS = "video_views"
+    VIDEO_PLAYS = "video_plays"
+    PROFILE_VIEWS = "profile_views"
+    WEBSITE_CLICKS = "website_clicks"
+    FOLLOWS = "follows"
+    EMAIL_CONTACTS = "email_contacts"
+    PHONE_CALL_CLICKS = "phone_call_clicks"
+    TEXT_MESSAGE_CLICKS = "text_message_clicks"
+    GET_DIRECTIONS_CLICKS = "get_directions_clicks"
+
+
+class InsightPeriod(str, Enum):
+    """Insight time periods"""
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    LIFETIME = "lifetime"
+
+
+class CommentType(str, Enum):
+    """Comment types"""
+    COMMENT = "comment"
+    REPLY = "reply"
+
+
+class HashtagStatus(str, Enum):
+    """Hashtag search status"""
+    ACTIVE = "active"
+    BANNED = "banned"
+    LIMITED = "limited"
+
+
+class CampaignObjective(str, Enum):
+    """Facebook ad campaign objectives"""
+    BRAND_AWARENESS = "BRAND_AWARENESS"
+    REACH = "REACH"
+    TRAFFIC = "TRAFFIC"
+    ENGAGEMENT = "ENGAGEMENT"
+    APP_INSTALLS = "APP_INSTALLS"
+    VIDEO_VIEWS = "VIDEO_VIEWS"
+    LEAD_GENERATION = "LEAD_GENERATION"
+    MESSAGES = "MESSAGES"
+    CONVERSIONS = "CONVERSIONS"
+    CATALOG_SALES = "CATALOG_SALES"
+    STORE_TRAFFIC = "STORE_TRAFFIC"
+
+
+class AdSetOptimizationGoal(str, Enum):
+    """Ad set optimization goals"""
+    REACH = "REACH"
+    IMPRESSIONS = "IMPRESSIONS"
+    LINK_CLICKS = "LINK_CLICKS"
+    LANDING_PAGE_VIEWS = "LANDING_PAGE_VIEWS"
+    POST_ENGAGEMENT = "POST_ENGAGEMENT"
+    PAGE_LIKES = "PAGE_LIKES"
+    EVENT_RESPONSES = "EVENT_RESPONSES"
+    APP_INSTALLS = "APP_INSTALLS"
+    VIDEO_VIEWS = "VIDEO_VIEWS"
+    LEAD_GENERATION = "LEAD_GENERATION"
+    CONVERSIONS = "CONVERSIONS"
+    VALUE = "VALUE"
+
+
+class AudienceType(str, Enum):
+    """Audience types"""
+    CUSTOM = "CUSTOM"
+    LOOKALIKE = "LOOKALIKE"
+    SAVED = "SAVED"
+
+
+class WebhookEventType(str, Enum):
+    """Instagram webhook event types"""
+    COMMENTS = "comments"
+    MENTIONS = "mentions"
+    STORY_REPLIES = "story_replies"
+    MESSAGES = "messages"
+
+
+class BaseEntity(BaseModel):
+    """Base model with common fields"""
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+    def model_dump_json_safe(self) -> str:
+        """Serialize to JSON with datetime handling"""
+        return self.model_dump_json(exclude_none=True)
+
+    def compute_hash(self) -> str:
+        """Compute SHA-256 hash of model for chain of custody"""
+        data = json.dumps(self.model_dump(mode="json", exclude_none=True), sort_keys=True).encode()
+        return hashlib.sha256(data).hexdigest()
+
+
+class User(BaseEntity):
+    """Instagram/Facebook user"""
+    username: str
+    name: str | None = None
+    profile_picture_url: str | None = None
+    followers_count: int = 0
+    follows_count: int = 0
+    media_count: int = 0
+    biography: str | None = None
+    website: str | None = None
+    is_business_account: bool = False
+    is_verified: bool = False
+    connected_instagram_account_id: str | None = None
+    connected_facebook_page_id: str | None = None
+
+
+class Media(BaseEntity):
+    """Instagram media (post, reel, story, carousel)"""
+    media_type: MediaType
+    media_url: str | None = None
+    thumbnail_url: str | None = None
+    permalink: str | None = None
+    caption: str | None = None
+    timestamp: datetime | None = None
+    status: MediaStatus = MediaStatus.DRAFT
+    is_comment_enabled: bool = True
+    like_count: int = 0
+    comments_count: int = 0
+    save_count: int = 0
+    share_count: int = 0
+    video_view_count: int = 0
+    reach: int = 0
+    impressions: int = 0
+    engagement: int = 0
+    children: list[Media] = Field(default_factory=list)  # For carousel albums
+    hashtags: list[str] = Field(default_factory=list)
+    mentions: list[str] = Field(default_factory=list)
+    location_id: str | None = None
+    location_name: str | None = None
+    product_tags: list[dict[str, Any]] = Field(default_factory=list)
+    campaign_id: str | None = None
+    pillar: str | None = None
+    fragrance_id: str | None = None
+    objective_kpi: str | None = None
+    ftc_disclosure: str | None = None  # #ad, #sponsored, #gifted
+
+    @field_validator("hashtags", mode="before")
+    @classmethod
+    def normalize_hashtags(cls, v: list[str] | str | None) -> list[str]:
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [h.strip().lstrip("#") for h in v.split() if h.strip().startswith("#")]
+        return [h.strip().lstrip("#") for h in v if h.strip()]
+
+    @model_validator(mode="after")
+    def validate_ftc_disclosure(self) -> Media:
+        if self.caption and self.campaign_id and not self.ftc_disclosure:
+            # Auto-detect if promotional content needs disclosure
+            promotional_keywords = ["shop", "buy", "discount", "code", "link in bio", "swipe up"]
+            if any(kw in self.caption.lower() for kw in promotional_keywords):
+                self.ftc_disclosure = "#ad"
+        return self
+
+
+class Insight(BaseEntity):
+    """Instagram insight metric"""
+    media_id: str | None = None
+    metric: InsightMetric
+    period: InsightPeriod
+    value: int | float
+    breakdown: dict[str, Any] = Field(default_factory=dict)  # age, gender, country, etc.
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+
+
+class Comment(BaseEntity):
+    """Instagram comment or reply"""
+    media_id: str
+    parent_id: str | None = None  # For replies
+    user: User
+    text: str
+    type: CommentType = CommentType.COMMENT
+    like_count: int = 0
+    hidden: bool = False
+    replied: bool = False
+    reply_text: str | None = None
+    sentiment: str | None = None  # positive, negative, neutral
+
+
+class Hashtag(BaseEntity):
+    """Instagram hashtag"""
+    name: str
+    media_count: int = 0
+    status: HashtagStatus = HashtagStatus.ACTIVE
+    related_tags: list[str] = Field(default_factory=list)
+    top_media: list[Media] = Field(default_factory=list)
+    recent_media: list[Media] = Field(default_factory=list)
+
+
+class StoryMention(BaseEntity):
+    """Story mention"""
+    media_id: str
+    mentioned_user: User
+    mention_type: Literal["text", "sticker"] = "text"
+
+
+class StoryReply(BaseEntity):
+    """Story reply"""
+    story_id: str
+    user: User
+    text: str
+    replied: bool = False
+    reply_text: str | None = None
+
+
+class WebhookEvent(BaseEntity):
+    """Instagram webhook event"""
+    event_type: WebhookEventType
+    object_id: str  # media_id, comment_id, etc.
+    object_type: str  # media, comment, story
+    data: dict[str, Any]
+    raw_payload: dict[str, Any]
+
+
+class TokenData(BaseModel):
+    """OAuth token data"""
+    access_token: str
+    token_type: str = "Bearer"
+    expires_in: int | None = None
+    refresh_token: str | None = None
+    scope: str | None = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+    @property
+    def is_expired(self) -> bool:
+        if self.expires_in is None:
+            return False
+        expiry = self.created_at.timestamp() + self.expires_in
+        return datetime.utcnow().timestamp() >= expiry - 60  # 60s buffer
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "access_token": self.access_token,
+            "token_type": self.token_type,
+            "expires_in": self.expires_in,
+            "refresh_token": self.refresh_token,
+            "scope": self.scope,
+            "created_at": self.created_at.isoformat(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TokenData:
+        created_at = datetime.fromisoformat(data["created_at"]) if "created_at" in data else datetime.utcnow()
+        return cls(
+            access_token=data["access_token"],
+            token_type=data.get("token_type", "Bearer"),
+            expires_in=data.get("expires_in"),
+            refresh_token=data.get("refresh_token"),
+            scope=data.get("scope"),
+            created_at=created_at,
+        )
+
+
+class RateLimitInfo(BaseModel):
+    """API rate limit information"""
+    limit: int
+    remaining: int
+    reset_time: datetime
+    used: int = 0
+
+    @property
+    def is_exhausted(self) -> bool:
+        return self.remaining <= 0
+
+    @property
+    def reset_seconds(self) -> float:
+        return max(0, (self.reset_time - datetime.utcnow()).total_seconds())
+
+
+class FacebookAdAccount(BaseEntity):
+    """Facebook Ad Account"""
+    account_id: str
+    name: str
+    currency: str = "USD"
+    timezone: str = "UTC"
+    business_id: str | None = None
+    amount_spent: float = 0.0
+    balance: float = 0.0
+    spending_limit: float | None = None
+
+
+class FacebookCampaign(BaseEntity):
+    """Facebook Ad Campaign"""
+    account_id: str
+    name: str
+    objective: CampaignObjective
+    status: Literal["ACTIVE", "PAUSED", "DELETED", "ARCHIVED"] = "PAUSED"
+    daily_budget: float | None = None
+    lifetime_budget: float | None = None
+    bid_strategy: Literal["LOWEST_COST_WITHOUT_CAP", "LOWEST_COST_WITH_BID_CAP", "TARGET_COST"] = "LOWEST_COST_WITHOUT_CAP"
+    start_time: datetime | None = None
+    stop_time: datetime | None = None
+    special_ad_categories: list[str] = Field(default_factory=list)
+
+
+class FacebookAdSet(BaseEntity):
+    """Facebook Ad Set"""
+    campaign_id: str
+    name: str
+    status: Literal["ACTIVE", "PAUSED", "DELETED", "ARCHIVED"] = "PAUSED"
+    optimization_goal: AdSetOptimizationGoal
+    billing_event: Literal["IMPRESSIONS", "LINK_CLICKS", "ACTIONS"] = "IMPRESSIONS"
+    bid_amount: float | None = None
+    daily_budget: float | None = None
+    lifetime_budget: float | None = None
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    targeting: dict[str, Any] = Field(default_factory=dict)
+    audience_id: str | None = None
+    audience_type: AudienceType | None = None
+
+
+class FacebookAd(BaseEntity):
+    """Facebook Ad"""
+    adset_id: str
+    name: str
+    status: Literal["ACTIVE", "PAUSED", "DELETED", "ARCHIVED"] = "PAUSED"
+    creative: dict[str, Any]
+    preview_url: str | None = None
+
+
+class FacebookInsight(BaseEntity):
+    """Facebook Ads Insight"""
+    object_id: str  # campaign, adset, or ad id
+    object_type: Literal["campaign", "adset", "ad"]
+    date_start: datetime
+    date_stop: datetime
+    impressions: int = 0
+    reach: int = 0
+    spend: float = 0.0
+    clicks: int = 0
+    cpc: float = 0.0
+    cpm: float = 0.0
+    ctr: float = 0.0
+    conversions: float = 0.0
+    cost_per_conversion: float = 0.0
+    video_plays: int = 0
+    video_p25_watched: int = 0
+    video_p50_watched: int = 0
+    video_p75_watched: int = 0
+    video_p100_watched: int = 0
+
+
+class Audience(BaseEntity):
+    """Facebook Custom/Lookalike Audience"""
+    name: str
+    type: AudienceType
+    description: str | None = None
+    source_type: str | None = None  # website, app, customer_list, engagement, etc.
+    retention_days: int | None = None
+    rule: dict[str, Any] | None = None
+    lookalike_source_id: str | None = None
+    lookalike_ratio: float | None = None
+    country: str | None = None
+    approximate_count: int = 0
+
+
+# Utility functions for evidence logging
+def log_evidence(entity: BaseEntity, operation: str, evidence_dir: str = "evidence/raw") -> str:
+    """
+    Log entity to evidence directory for chain of custody.
+    Returns the evidence file path.
+    """
+    import os
+    os.makedirs(evidence_dir, exist_ok=True)
+
+    timestamp = datetime.utcnow().isoformat().replace(":", "-")
+    filename = f"{entity.__class__.__name__}_{entity.id}_{operation}_{timestamp}.json"
+    filepath = os.path.join(evidence_dir, filename)
+
+    evidence = {
+        "entity_type": entity.__class__.__name__,
+        "entity_id": entity.id,
+        "operation": operation,
+        "timestamp": timestamp,
+        "hash": entity.compute_hash(),
+        "data": entity.model_dump(mode="json"),
+    }
+
+    with open(filepath, "w") as f:
+        json.dump(evidence, f, indent=2, default=str)
+
+    # Append to chain of custody log
+    chain_file = os.path.join("evidence", "chain_of_custody.log")
+    os.makedirs(os.path.dirname(chain_file), exist_ok=True)
+    with open(chain_file, "a") as f:
+        f.write(f"{timestamp} | {operation} | {entity.__class__.__name__} | {entity.id} | {evidence['hash']}\n")
+
+    return filepath
+
+
+# JSON Schema exports for validation
+def get_media_schema() -> dict[str, Any]:
+    return Media.model_json_schema()
+
+
+def get_insight_schema() -> dict[str, Any]:
+    return Insight.model_json_schema()
+
+
+def get_comment_schema() -> dict[str, Any]:
+    return Comment.model_json_schema()

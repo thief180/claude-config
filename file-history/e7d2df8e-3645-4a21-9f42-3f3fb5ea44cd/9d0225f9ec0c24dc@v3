@@ -1,0 +1,132 @@
+import NextAuth, { NextAuthOptions } from 'next-auth';
+import CredentialsProvider from 'next-auth/providers/credentials';
+import { getServerSession } from 'next-auth';
+
+// Use INTERNAL_API_URL for server-side calls (resolves to api-gateway:3000 in Docker)
+// Use NEXT_PUBLIC_API_URL for client-side calls (resolves to localhost:3000 in browser)
+const INTERNAL_API_URL = process.env.INTERNAL_API_URL || 'http://api-gateway:3000';
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
+
+export const authOptions: NextAuthOptions = {
+  providers: [
+    CredentialsProvider({
+      name: 'credentials',
+      credentials: {
+        email: { label: 'Email', type: 'email' },
+        password: { label: 'Password', type: 'password' },
+      },
+      async authorize(credentials) {
+        console.log('[NextAuth] authorize called with:', { email: credentials?.email });
+
+        if (!credentials?.email || !credentials?.password) {
+          console.log('[NextAuth] Missing credentials');
+          throw new Error('Email and password are required');
+        }
+
+        // Call API Gateway for authentication (use internal URL for server-side)
+        console.log('[NextAuth] Calling API Gateway:', `${INTERNAL_API_URL}/api/v1/auth/login`);
+        const response = await fetch(`${INTERNAL_API_URL}/api/v1/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: credentials.email,
+            password: credentials.password,
+          }),
+        });
+
+        console.log('[NextAuth] API Gateway response status:', response.status);
+        const data = await response.json();
+        console.log('[NextAuth] API Gateway response data:', JSON.stringify(data, null, 2));
+
+        if (!response.ok) {
+          console.log('[NextAuth] API Gateway error:', data.error?.message);
+          throw new Error(data.error?.message || 'Invalid credentials');
+        }
+
+        // Return user data from API response (must match NextAuth User type)
+        const user = {
+          id: data.user.id,
+          email: data.user.email,
+          name: `${data.user.firstName} ${data.user.lastName}`,
+          role: data.user.role,
+          isActive: true,
+          accessToken: data.accessToken,
+          refreshToken: data.refreshToken,
+        };
+        console.log('[NextAuth] Returning user:', user);
+        return user;
+      },
+    }),
+  ],
+  callbacks: {
+    async jwt({ token, user }) {
+      if (user) {
+        token.id = user.id;
+        token.role = user.role;
+        token.accessToken = user.accessToken;
+        token.refreshToken = user.refreshToken;
+      }
+      return token;
+    },
+    async session({ session, token }) {
+      if (token) {
+        session.user.id = token.id;
+        session.user.role = token.role;
+        session.accessToken = token.accessToken;
+        session.refreshToken = token.refreshToken;
+      }
+      return session;
+    },
+  },
+  pages: {
+    signIn: '/auth/signin',
+    error: '/auth/error',
+  },
+  session: {
+    strategy: 'jwt',
+    maxAge: 30 * 24 * 60 * 60, // 30 days
+  },
+  secret: process.env.NEXTAUTH_SECRET,
+  cookies: {
+    sessionToken: {
+      name: 'next-auth.session-token',
+      options: {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        secure: process.env.NODE_ENV === 'production',
+        domain: undefined,
+      },
+    },
+    // csrfToken: false removed to enable CSRF protection for credentials provider
+  },
+};
+
+const handler = NextAuth(authOptions);
+export { handler as GET, handler as POST };
+
+// API Client for making authenticated requests (server-side)
+export async function apiFetch<T>(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const session = await getServerSession(authOptions);
+  const accessToken = session?.accessToken;
+
+  const response = await fetch(`${INTERNAL_API_URL}${endpoint}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
+      ...options.headers,
+    },
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(data.error?.message || 'API request failed');
+  }
+
+  return data;
+}

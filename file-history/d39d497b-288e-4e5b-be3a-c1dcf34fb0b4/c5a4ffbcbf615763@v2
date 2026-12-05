@@ -1,0 +1,579 @@
+//! Configuration management with versioning and drift detection
+
+use anyhow::{Context, Result};
+use dashmap::DashMap;
+use figment::{Figment, providers::{Env, Format, Toml}};
+use serde::{Deserialize, Serialize};
+use sqlx::{Pool, Sqlite, Row};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::{RwLock, Mutex};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::types::{
+    ConfigEncryptionConfig, ConfigStoreBackend, ConfigStoreConfig, ConfigVersion,
+    DriftDetectionConfig,
+};
+
+/// Configuration manager with versioning and drift detection
+pub struct ConfigManager {
+    config: ConfigStoreConfig,
+    pool: Option<Pool<Sqlite>>,
+    current_config: Arc<RwLock<HashMap<String, serde_json::Value>>>,
+    versions: Arc<DashMap<u64, ConfigVersion>>,
+    drift_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    encryption_key: Option<[u8; 32]>,
+}
+
+impl ConfigManager {
+    /// Create a new configuration manager
+    pub async fn new(config: &ConfigStoreConfig) -> Result<Self> {
+        info!("Initializing configuration manager");
+
+        let manager = Self {
+            config: config.clone(),
+            pool: None,
+            current_config: Arc::new(RwLock::new(HashMap::new())),
+            versions: Arc::new(DashMap::new()),
+            drift_handle: Mutex::new(None),
+            encryption_key: None,
+        };
+
+        if config.versioning {
+            manager.initialize_storage().await?;
+            manager.load_current_config().await?;
+        }
+
+        if config.drift_detection.enabled {
+            manager.start_drift_detection().await;
+        }
+
+        info!("Configuration manager initialized");
+        Ok(manager)
+    }
+
+    /// Initialize storage backend
+    async fn initialize_storage(&self) -> Result<()> {
+        match self.config.backend {
+            ConfigStoreBackend::Sqlite => {
+                let pool = self.init_sqlite().await?;
+                // In a real implementation, store pool
+            }
+            ConfigStoreBackend::Postgres => {
+                anyhow::bail!("Postgres backend not yet implemented");
+            }
+            ConfigStoreBackend::Etcd => {
+                anyhow::bail!("Etcd backend not yet implemented");
+            }
+            ConfigStoreBackend::Consul => {
+                anyhow::bail!("Consul backend not yet implemented");
+            }
+            ConfigStoreBackend::File => {
+                anyhow::bail!("File backend not yet implemented");
+            }
+        }
+        Ok(())
+    }
+
+    /// Initialize SQLite database
+    async fn init_sqlite(&self) -> Result<Pool<Sqlite>> {
+        let db_url = &self.config.database_url;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(db_url)
+            .await
+            .context("Failed to connect to SQLite database")?;
+
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS config_versions (
+                version INTEGER PRIMARY KEY,
+                config TEXT NOT NULL,
+                author TEXT NOT NULL,
+                description TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                deployed INTEGER NOT NULL DEFAULT 0,
+                deployed_at INTEGER,
+                hash TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_config_deployed ON config_versions(deployed);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .context("Failed to create config tables")?;
+
+        Ok(pool)
+    }
+
+    /// Load current configuration from storage
+    async fn load_current_config(&self) -> Result<()> {
+        // In a real implementation, load from database
+        // For now, initialize empty
+        let mut current = self.current_config.write().await;
+        current.insert("initialized".to_string(), serde_json::json!(true));
+        Ok(())
+    }
+
+    /// Start drift detection
+    async fn start_drift_detection(&self) {
+        let config = self.config.drift_detection.clone();
+        let current_config = self.current_config.clone();
+        let versions = self.versions.clone();
+
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(config.interval);
+
+            loop {
+                interval.tick().await;
+
+                if let Err(e) = Self::detect_drift(&config, &current_config, &versions).await {
+                    warn!("Drift detection failed: {}", e);
+                }
+            }
+        });
+
+        *self.drift_handle.lock().await = Some(handle);
+        info!("Drift detection started");
+    }
+
+    /// Detect configuration drift
+    async fn detect_drift(
+        config: &DriftDetectionConfig,
+        current_config: &Arc<RwLock<HashMap<String, serde_json::Value>>>,
+        versions: &Arc<DashMap<u64, ConfigVersion>>,
+    ) -> Result<()> {
+        let current = current_config.read().await;
+
+        // Get latest deployed version
+        let latest_version = versions
+            .iter()
+            .filter(|v| v.deployed)
+            .max_by_key(|v| v.version);
+
+        if let Some(latest) = latest_version {
+            let deployed_config = &latest.config;
+
+            // Compare configs
+            let drift = Self::compare_configs(&current, deployed_config);
+
+            if !drift.is_empty() {
+                warn!("Configuration drift detected: {} differences", drift.len());
+
+                if config.notify_on_drift {
+                    // TODO: Send notification
+                    info!("Drift notification would be sent here");
+                }
+
+                if config.auto_remediate {
+                    // TODO: Auto-remediate by redeploying latest config
+                    info!("Auto-remediation would be triggered here");
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Compare two configurations
+    fn compare_configs(
+        current: &HashMap<String, serde_json::Value>,
+        deployed: &serde_json::Value,
+    ) -> Vec<ConfigDiff> {
+        let mut diffs = Vec::new();
+
+        if let Some(deployed_map) = deployed.as_object() {
+            for (key, deployed_value) in deployed_map {
+                match current.get(key) {
+                    Some(current_value) => {
+                        if current_value != deployed_value {
+                            diffs.push(ConfigDiff {
+                                key: key.clone(),
+                                current: current_value.clone(),
+                                deployed: deployed_value.clone(),
+                                diff_type: DiffType::Modified,
+                            });
+                        }
+                    }
+                    None => {
+                        diffs.push(ConfigDiff {
+                            key: key.clone(),
+                            current: serde_json::Value::Null,
+                            deployed: deployed_value.clone(),
+                            diff_type: DiffType::Missing,
+                        });
+                    }
+                }
+            }
+
+            // Check for extra keys in current
+            for (key, current_value) in current {
+                if !deployed_map.contains_key(key) {
+                    diffs.push(ConfigDiff {
+                        key: key.clone(),
+                        current: current_value.clone(),
+                        deployed: serde_json::Value::Null,
+                        diff_type: DiffType::Extra,
+                    });
+                }
+            }
+        }
+
+        diffs
+    }
+
+    /// Get current configuration
+    pub async fn get_config(&self) -> HashMap<String, serde_json::Value> {
+        self.current_config.read().await.clone()
+    }
+
+    /// Get a specific config value
+    pub async fn get_value(&self, key: &str) -> Option<serde_json::Value> {
+        self.current_config.read().await.get(key).cloned()
+    }
+
+    /// Set a config value (creates new version if versioning enabled)
+    pub async fn set_value(
+        &self,
+        key: &str,
+        value: serde_json::Value,
+        author: Uuid,
+        description: &str,
+    ) -> Result<u64> {
+        let mut current = self.current_config.write().await;
+        current.insert(key.to_string(), value.clone());
+
+        if self.config.versioning {
+            self.create_version(author, description).await
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// Set multiple config values
+    pub async fn set_values(
+        &self,
+        values: HashMap<String, serde_json::Value>,
+        author: Uuid,
+        description: &str,
+    ) -> Result<u64> {
+        let mut current = self.current_config.write().await;
+        for (key, value) in values {
+            current.insert(key, value);
+        }
+
+        if self.config.versioning {
+            self.create_version(author, description).await
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// Create a new configuration version
+    async fn create_version(&self, author: Uuid, description: &str) -> Result<u64> {
+        let current = self.current_config.read().await;
+        let config_json = serde_json::to_value(&*current)?;
+
+        let version = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+
+        let hash = self.compute_hash(&config_json);
+
+        let config_version = ConfigVersion {
+            version,
+            config: config_json,
+            author,
+            description: description.to_string(),
+            created_at: SystemTime::now(),
+            deployed: false,
+            deployed_at: None,
+            hash,
+        };
+
+        self.versions.insert(version, config_version);
+        info!("Created configuration version {}", version);
+        Ok(version)
+    }
+
+    /// Deploy a specific version
+    pub async fn deploy_version(&self, version: u64) -> Result<()> {
+        let mut version_entry = self
+            .versions
+            .get_mut(&version)
+            .context("Version not found")?;
+
+        // Update current config
+        let mut current = self.current_config.write().await;
+        *current = serde_json::from_value(version_entry.config.clone())?;
+
+        // Mark as deployed
+        version_entry.deployed = true;
+        version_entry.deployed_at = Some(SystemTime::now());
+
+        // In a real implementation, also update database
+        info!("Deployed configuration version {}", version);
+        Ok(())
+    }
+
+    /// Rollback to a previous version
+    pub async fn rollback(&self, version: u64, author: Uuid) -> Result<u64> {
+        let version_entry = self
+            .versions
+            .get(&version)
+            .context("Version not found")?;
+
+        // Create new version based on old one
+        let new_version = self
+            .create_version(
+                author,
+                &format!("Rollback to version {}", version),
+            )
+            .await?;
+
+        // Deploy it
+        self.deploy_version(new_version).await?;
+
+        info!("Rolled back to version {} (new version {})", version, new_version);
+        Ok(new_version)
+    }
+
+    /// Get all versions
+    pub fn list_versions(&self) -> Vec<ConfigVersion> {
+        self.versions.iter().map(|v| v.value().clone()).collect()
+    }
+
+    /// Get a specific version
+    pub fn get_version(&self, version: u64) -> Option<ConfigVersion> {
+        self.versions.get(&version).map(|v| v.value().clone())
+    }
+
+    /// Get latest deployed version
+    pub fn get_latest_deployed(&self) -> Option<ConfigVersion> {
+        self.versions
+            .iter()
+            .filter(|v| v.deployed)
+            .max_by_key(|v| v.version)
+            .map(|v| v.value().clone())
+    }
+
+    /// Load configuration from file (figment)
+    pub fn load_from_file(&self, path: &PathBuf) -> Result<HashMap<String, serde_json::Value>> {
+        let figment = Figment::new()
+            .merge(Toml::file(path))
+            .merge(Env::prefixed("NETSWORD_"));
+
+        let config: HashMap<String, serde_json::Value> = figment.extract()?;
+        Ok(config)
+    }
+
+    /// Save configuration to file
+    pub async fn save_to_file(&self, path: &PathBuf) -> Result<()> {
+        let current = self.current_config.read().await;
+        let toml = toml::to_string_pretty(&*current)?;
+        tokio::fs::write(path, toml).await?;
+        Ok(())
+    }
+
+    /// Validate configuration against schema
+    pub fn validate(&self, config: &HashMap<String, serde_json::Value>) -> Result<Vec<ValidationError>> {
+        let mut errors = Vec::new();
+
+        // Check required fields
+        let required = ["server.bind_address", "identity.default_trust_domain"];
+        for field in required {
+            if !Self::has_nested_key(config, field) {
+                errors.push(ValidationError {
+                    field: field.to_string(),
+                    message: "Required field is missing".to_string(),
+                });
+            }
+        }
+
+        // Validate TLS config if present
+        if let Some(tls) = config.get("server.tls") {
+            if let Some(cert_file) = tls.get("cert_file") {
+                if cert_file.is_string() {
+                    let path = PathBuf::from(cert_file.as_str().unwrap());
+                    if !path.exists() {
+                        errors.push(ValidationError {
+                            field: "server.tls.cert_file".to_string(),
+                            message: "Certificate file does not exist".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(errors)
+    }
+
+    /// Check if nested key exists
+    fn has_nested_key(config: &HashMap<String, serde_json::Value>, key: &str) -> bool {
+        let parts: Vec<&str> = key.split('.').collect();
+        let value = serde_json::to_value(config).unwrap_or_default();
+        let empty_map = serde_json::Map::new();
+        let mut current = value.as_object().unwrap_or(&empty_map);
+
+        for (i, part) in parts.iter().enumerate() {
+            match current.get(*part) {
+                Some(value) => {
+                    if i == parts.len() - 1 {
+                        return true;
+                    }
+                    if let Some(obj) = value.as_object() {
+                        current = obj;
+                    } else {
+                        return false;
+                    }
+                }
+                None => return false,
+            }
+        }
+
+        false
+    }
+
+    /// Compute hash of configuration
+    fn compute_hash(&self, config: &serde_json::Value) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(serde_json::to_vec(config).unwrap_or_default());
+        hex::encode(hasher.finalize())
+    }
+
+    /// Export configuration
+    pub async fn export(&self, version: Option<u64>) -> Result<serde_json::Value> {
+        let config = if let Some(v) = version {
+            self.get_version(v)
+                .context("Version not found")?
+                .config
+        } else {
+            serde_json::to_value(&*self.current_config.read().await)?
+        };
+
+        Ok(serde_json::json!({
+            "exported_at": SystemTime::now(),
+            "version": version,
+            "config": config,
+        }))
+    }
+
+    /// Import configuration
+    pub async fn import(&self, data: serde_json::Value, author: Uuid, description: &str) -> Result<u64> {
+        let config = data
+            .get("config")
+            .context("Import data missing 'config' field")?;
+
+        let map: HashMap<String, serde_json::Value> = serde_json::from_value(config.clone())?;
+
+        // Validate
+        let errors = self.validate(&map)?;
+        if !errors.is_empty() {
+            anyhow::bail!("Import validation failed: {:?}", errors);
+        }
+
+        // Set values
+        self.set_values(map, author, description).await
+    }
+
+    /// Stop the config manager
+    pub async fn stop(&self) -> Result<()> {
+        info!("Stopping configuration manager");
+
+        if let Some(handle) = self.drift_handle.lock().await.take() {
+            handle.abort();
+        }
+
+        Ok(())
+    }
+}
+
+/// Configuration diff
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigDiff {
+    pub key: String,
+    pub current: serde_json::Value,
+    pub deployed: serde_json::Value,
+    pub diff_type: DiffType,
+}
+
+/// Diff type
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DiffType {
+    Modified,
+    Missing,
+    Extra,
+}
+
+/// Validation error
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ValidationError {
+    pub field: String,
+    pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn test_config_versioning() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("config.db");
+        let db_url = format!("sqlite://{}", db_path.display());
+
+        let config = ConfigStoreConfig {
+            backend: ConfigStoreBackend::Sqlite,
+            database_url: db_url,
+            versioning: true,
+            drift_detection: DriftDetectionConfig::default(),
+            encryption: None,
+        };
+
+        let manager = ConfigManager::new(&config).await.unwrap();
+
+        let author = Uuid::new_v4();
+
+        // Set some values
+        let v1 = manager.set_value("test.key1", serde_json::json!("value1"), author, "First version").await.unwrap();
+        assert!(v1 > 0);
+
+        let v2 = manager.set_value("test.key2", serde_json::json!("value2"), author, "Second version").await.unwrap();
+        assert!(v2 > v1);
+
+        // Deploy first version
+        manager.deploy_version(v1).await.unwrap();
+
+        // Check deployed
+        let deployed = manager.get_latest_deployed().unwrap();
+        assert_eq!(deployed.version, v1);
+
+        // Rollback
+        let v3 = manager.rollback(v1, author).await.unwrap();
+        assert!(v3 > v2);
+    }
+
+    #[tokio::test]
+    async fn test_config_validation() {
+        let config = ConfigStoreConfig::default();
+        let manager = ConfigManager::new(&config).await.unwrap();
+
+        let mut test_config = HashMap::new();
+        test_config.insert("server.bind_address".to_string(), serde_json::json!("0.0.0.0:8443"));
+        test_config.insert("identity.default_trust_domain".to_string(), serde_json::json!("test.local"));
+
+        let errors = manager.validate(&test_config).unwrap();
+        assert!(errors.is_empty());
+
+        // Missing required field
+        test_config.remove("server.bind_address");
+        let errors = manager.validate(&test_config).unwrap();
+        assert!(!errors.is_empty());
+    }
+}

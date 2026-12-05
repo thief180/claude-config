@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""
+Brand safety validation for pre-commit hook.
+Checks content for brand safety violations before commit.
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+# Brand safety rules
+FORBIDDEN_PATTERNS = [
+    # Medical claims
+    (r'\b(cure|heal|treat|therapy|therapeutic|medical|clinical|FDA|approved)\b', "Medical claim detected"),
+    (r'\b(reduces?|improves?|eliminates?|prevents?)\s+(anxiety|stress|depression|insomnia|pain|inflammation)\b', "Health benefit claim"),
+
+    # Absolute superlatives
+    (r'\b(best\s+ever|perfect|flawless|#1|number\s+one|unbeatable|ultimate|supreme)\b', "Absolute superlative"),
+
+    # Misleading claims
+    (r'\b(24\s*hour|all\s+day|all\s+night|never\s+fades?|lasts\s+forever)\b', "Misleading longevity claim"),
+    (r'\b(strongest|most\s+powerful|maximum\s+projection|fills\s+the\s+room)\b', "Misleading sillage claim"),
+
+    # Forbidden words from brand guidelines
+    (r'\b(cheap|discount|bargain|knockoff|dupe|counterfeit|fake|replica)\b', "Forbidden brand word"),
+
+    # Sexual content
+    (r'\b(seductive|sexy|sensual|erotic|aphrodisiac|turn\s+on|arousal)\b', "Sexually suggestive"),
+
+    # Discriminatory
+    (r'\b(for\s+(men|women|girls|boys)\s+only|gender\s+specific)\b', "Potentially discriminatory"),
+]
+
+REQUIRED_DISCLOSURES = ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand", "#publicidad", "#patrocinado", "#regalo", "#afiliado", "#propia"]
+
+# Content types that require disclosure
+PROMOTIONAL_PILLARS = ["promotional", "ugc"]  # UGC if incentivized
+
+
+def check_brand_safety(content: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check content for brand safety violations."""
+    violations = []
+
+    # Get text fields to check
+    text_fields = []
+    if "caption" in content:
+        text_fields.append(("caption", content["caption"]))
+    if "visual_prompt" in content:
+        text_fields.append(("visual_prompt", content["visual_prompt"]))
+    if "hashtags" in content:
+        text_fields.append(("hashtags", " ".join(content["hashtags"])))
+
+    # Check each text field
+    for field_name, text in text_fields:
+        if not text:
+            continue
+
+        text_lower = text.lower()
+
+        # Check forbidden patterns
+        for pattern, message in FORBIDDEN_PATTERNS:
+            matches = list(re.finditer(pattern, text_lower, re.IGNORECASE))
+            if matches:
+                for match in matches:
+                    violations.append({
+                        "rule": "forbidden_pattern",
+                        "severity": "blocking",
+                        "message": f"{message}: '{match.group()}'",
+                        "location": field_name,
+                        "match": match.group(),
+                        "fix": f"Remove or replace '{match.group()}'"
+                    })
+
+        # Check for required disclosures in promotional content
+        pillar = content.get("pillar", "").lower()
+        if pillar in PROMOTIONAL_PILLARS:
+            has_disclosure = any(disc.lower() in text_lower for disc in REQUIRED_DISCLOSURES)
+            if not has_disclosure:
+                violations.append({
+                    "rule": "missing_ftc_disclosure",
+                    "severity": "blocking",
+                    "message": f"Promotional content ({pillar}) requires FTC disclosure (#ad, #sponsored, etc.)",
+                    "location": field_name,
+                    "fix": "Add appropriate disclosure hashtag at start of caption"
+                })
+
+    # Check visual prompt for brand visual guidelines
+    if "visual_prompt" in content:
+        prompt = content["visual_prompt"].lower()
+        # Check for forbidden visual elements
+        forbidden_visual = ["heavy filter", "oversaturated", "unnatural lighting", "distorted"]
+        for fv in forbidden_visual:
+            if fv in prompt:
+                violations.append({
+                    "rule": "brand_visual_violation",
+                    "severity": "warning",
+                    "message": f"Visual prompt contains forbidden style: '{fv}'",
+                    "location": "visual_prompt",
+                    "fix": f"Remove '{fv}' from visual prompt"
+                })
+
+    return violations
+
+
+def validate_file(filepath: Path) -> tuple[bool, list[dict[str, Any]]]:
+    """Validate a single content file."""
+    try:
+        with open(filepath) as f:
+            content = json.load(f)
+    except json.JSONDecodeError as e:
+        return False, [{
+            "rule": "invalid_json",
+            "severity": "blocking",
+            "message": f"Invalid JSON: {e}",
+            "location": "file",
+            "fix": "Fix JSON syntax"
+        }]
+
+    violations = check_brand_safety(content)
+    return len(violations) == 0, violations
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: validate_brand_safety.py <file1.json> [file2.json ...]")
+        return 1
+
+    all_passed = True
+
+    for arg in sys.argv[1:]:
+        filepath = Path(arg)
+        if not filepath.exists():
+            print(f"❌ {arg}: File not found")
+            all_passed = False
+            continue
+
+        passed, violations = validate_file(filepath)
+        if passed:
+            print(f"✅ {arg}")
+        else:
+            print(f"❌ {arg}")
+            for v in violations:
+                print(f"   [{v['severity'].upper()}] {v['rule']}: {v['message']} (in {v['location']})")
+                print(f"      Fix: {v['fix']}")
+            all_passed = False
+
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

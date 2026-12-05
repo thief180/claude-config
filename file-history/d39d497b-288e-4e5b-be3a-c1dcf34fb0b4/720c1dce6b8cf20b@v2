@@ -1,0 +1,43 @@
+# Mission: Understand the netsword Network Protection Suite
+
+## Why This Matters to Me
+
+I want to deeply understand the **netsword** project I've been building — a comprehensive network protection suite written in Rust with a React dashboard. The project spans:
+
+- **12 Rust crates** (capture, parsers, detection, response, telemetry, config, control-plane, wifi, local-hardening, agents, validation, certification)
+- **React/TypeScript dashboard** with 4 modules (Topology, Alerts, Threat Hunt, Compliance)
+- **eBPF/XDP kernel-level packet processing** on Linux
+- **Cross-platform local hardening** (Windows ETW/WFP, Linux eBPF/LSM, macOS Network Extension)
+- **Full control plane** with mTLS/SPIFFE, RBAC, MFA, audit, disaster recovery
+- **Agent framework** with fleet management, threat intel enrichment, FP tuning, baselining, playbooks
+- **Validation efficacy** (red team, FP rate, regression, chaos, explainability)
+- **Threat feed platform** with collectors, pipeline, MISP, attribution, monetization, anti-poisoning
+
+## Learning Goals
+
+1. **Architecture mastery** — Understand how all crates fit together, data flows, trust boundaries
+2. **eBPF/XDP internals** — Packet capture at kernel level, ring buffers, zero-copy
+3. **Detection engine** — DSL, Sigma, Hyperscan, WASM plugins, hot reload
+4. **Control plane** — SPIFFE identity, mTLS, cert rotation, RBAC/MFA, simulation engine
+5. **Dashboard integration** — Zustand store, WebSocket, cross-module correlation
+6. **Agent runtime** — Registration, discovery, plugins, message bus
+7. **Deployment models** — Standalone, distributed, K8s, cloud
+
+## Success Criteria
+
+- Can explain the full architecture from packet capture → alert → response
+- Can navigate any crate and understand its role
+- Can extend detection rules, add parsers, write playbooks
+- Understands deployment configs for each model
+- Can teach another developer the system
+
+## Zone of Proximal Development
+
+Currently: Have built all components via AI-assisted overnight session. Need to internalize the architecture, understand key integration points, and be able to modify/extend confidently.
+
+## Preferences
+
+- Visual diagrams for architecture and data flows
+- Code-first explanations with real examples from the codebase
+- Interactive lessons I can reference later
+- Focus on "why this design" not just "what it does"

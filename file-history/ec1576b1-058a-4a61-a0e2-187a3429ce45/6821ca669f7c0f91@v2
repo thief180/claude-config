@@ -1,0 +1,256 @@
+# Typos configuration for Perfume Marketing Automation
+# Spell check configuration - https://github.com/crate-ci/typos
+
+[default]
+extend-ignore-regex = [
+  # Technical terms
+  "API",
+  "CLI",
+  "CI/CD",
+  "CRUD",
+  "CSV",
+  "DB",
+  "DNS",
+  "Docker",
+  "E2E",
+  "FTC",
+  "GDPR",
+  "HTML",
+  "HTTP",
+  "HTTPS",
+  "IDE",
+  "IG",
+  "IP",
+  "JSON",
+  "JWT",
+  "KPI",
+  "MCP",
+  "ML",
+  "NPM",
+  "OAuth",
+  "ORM",
+  "OS",
+  "PII",
+  "PR",
+  "PWA",
+  "QA",
+  "REST",
+  "RFC",
+  "RTK",
+  "SDK",
+  "SEO",
+  "SLA",
+  "SQL",
+  "SSH",
+  "SSL",
+  "TLS",
+  "TTL",
+  "UI",
+  "URL",
+  "UTC",
+  "UUID",
+  "VM",
+  "VPN",
+  "VPS",
+  "WS",
+  "WYSIWYG",
+  "XML",
+  "YAML",
+  # Perfume terms
+  "Amber",
+  "Bergamot",
+  "Chypre",
+  "Coumarin",
+  "Eau",
+  "Fougère",
+  "Gourmand",
+  "Longevity",
+  "Musk",
+  "Noir",
+  "Oud",
+  "Parfum",
+  "Patchouli",
+  "Perfumer",
+  "Projection",
+  "Sillage",
+  "Sandalwood",
+  "Scent",
+  "Tonka",
+  "Vanille",
+  "Vetiver",
+  # Brand names
+  "PerfumeBrand",
+  "Composio",
+  "Midjourney",
+  "DALL-E",
+  "Grafana",
+  "Prometheus",
+  "PostgreSQL",
+  "Redis",
+  "Alembic",
+  "Pydantic",
+  "Typer",
+  "Jinja2",
+  "Aiohttp",
+  "Asyncpg",
+  "Uvicorn",
+  "Gunicorn",
+  "Poetry",
+  "Ruff",
+  "Mypy",
+  "Pytest",
+  "Bandit",
+  "Safety",
+  "TruffleHog",
+  "Hadolint",
+  "Markdownlint",
+  "Commitizen",
+  # Technical abbreviations
+  "async",
+  "await",
+  "bool",
+  "config",
+  "dotenv",
+  "enum",
+  "func",
+  "init",
+  "kwargs",
+  "lib",
+  "max",
+  "min",
+  "mock",
+  "num",
+  "obj",
+  "param",
+  "pytest",
+  "regex",
+  "repo",
+  "spec",
+  "stdin",
+  "stdout",
+  "sync",
+  "todo",
+  "typing",
+  "var",
+  "yaml",
+]
+
+[default.extend-words]
+# Project-specific terms
+perfumebrand = "PerfumeBrand"
+fragrance = "fragrance"
+fragrances = "fragrances"
+perfumer = "perfumer"
+perfumers = "perfumers"
+olfactory = "olfactory"
+sillage = "sillage"
+longevity = "longevity"
+projection = "projection"
+topnotes = "top notes"
+heartnotes = "heart notes"
+basenotes = "base notes"
+notapyramid = "note pyramid"
+campaign = "campaign"
+campaigns = "campaigns"
+pillar = "pillar"
+pillars = "pillars"
+hashtag = "hashtag"
+hashtags = "hashtags"
+influencer = "influencer"
+influencers = "influencers"
+webhook = "webhook"
+webhooks = "webhooks"
+rate = "rate"
+ratelimit = "rate limit"
+ratelimits = "rate limits"
+tokenbucket = "token bucket"
+circuitbreaker = "circuit breaker"
+compliance = "compliance"
+noncompliant = "non-compliant"
+disclosure = "disclosure"
+disclosures = "disclosures"
+audit = "audit"
+audits = "audits"
+evidence = "evidence"
+chainofcustody = "chain of custody"
+sha256 = "SHA-256"
+iso8601 = "ISO 8601"
+jsonschema = "JSON Schema"
+pydanticv2 = "Pydantic v2"
+sqlalchemy2 = "SQLAlchemy 2.0"
+asyncpg = "asyncpg"
+aioredis = "aioredis"
+httpx = "httpx"
+orjson = "orjson"
+pendulum = "pendulum"
+tenacity = "tenacity"
+apscheduler = "APScheduler"
+prometheusclient = "prometheus-client"
+structlog = "structlog"
+python = "Python"
+typescript = "TypeScript"
+javascript = "JavaScript"
+nodejs = "Node.js"
+dockercompose = "Docker Compose"
+kubernetes = "Kubernetes"
+terraform = "Terraform"
+github = "GitHub"
+gitlab = "GitLab"
+bitbucket = "Bitbucket"
+
+[files]
+# Files to check
+include = [
+  "*.md",
+  "*.txt",
+  "*.rst",
+  "docs/**/*",
+  "scripts/**/*.py",
+  "content/**/*.py",
+  "instagram/**/*.py",
+  "analytics/**/*.py",
+]
+
+# Files to ignore
+ignore = [
+  ".env*",
+  "*.lock",
+  "*.json",
+  "*.toml",
+  "*.yaml",
+  "*.yml",
+  "*.ini",
+  "*.cfg",
+  "*.conf",
+  "*.sql",
+  "*.db",
+  "*.sqlite",
+  "*.pyc",
+  "*.pyo",
+  "*.pyd",
+  "__pycache__",
+  ".git",
+  ".venv",
+  "venv",
+  "env",
+  "node_modules",
+  "dist",
+  "build",
+  "*.egg-info",
+  "target",
+  "*.log",
+  "*.tmp",
+  "*.temp",
+  "*.bak",
+  "*.swp",
+  "*.swo",
+  "*~",
+  ".DS_Store",
+  "Thumbs.db",
+  "evidence/**/*",
+  "logs/**/*",
+  "migrations/**/*",
+  "tests/fixtures/**/*",
+  "*.j2",
+  "*.jinja2",
+]

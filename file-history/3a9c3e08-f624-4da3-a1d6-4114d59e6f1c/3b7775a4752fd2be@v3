@@ -1,0 +1,749 @@
+version: '3.8'
+
+# =============================================================================
+# KOREAN SKINCARE DROPSHIPPING - MAX PARALLEL SETUP
+# Optimized for Max 20x plan: 25 Claude agents + 8 browsers + 20 Firecrawl + 50 workers
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # CORE INFRASTRUCTURE
+  # ---------------------------------------------------------------------------
+
+  # PostgreSQL with PgBouncer for connection pooling (200 max connections)
+  postgres:
+    image: postgres:15-alpine
+    container_name: kbeauty-postgres
+    environment:
+      POSTGRES_DB: kbeauty_dev
+      POSTGRES_USER: kbeauty
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kbeauty_dev_password}
+      POSTGRES_MAX_CONNECTIONS: 200
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kbeauty -d kbeauty_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 4G
+        reservations:
+          cpus: '2'
+          memory: 2G
+
+  # PgBouncer - Connection Pooler (CRITICAL for 50+ workers)
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: kbeauty-pgbouncer
+    environment:
+      DATABASES_HOST: postgres
+      DATABASES_PORT: 5432
+      DATABASES_DBNAME: kbeauty_dev
+      DATABASES_USER: kbeauty
+      DATABASES_PASSWORD: ${POSTGRES_PASSWORD:-kbeauty_dev_password}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 200
+      DEFAULT_POOL_SIZE: 50
+      MIN_POOL_SIZE: 10
+      RESERVE_POOL_SIZE: 10
+      RESERVE_POOL_TIMEOUT: 5
+    ports:
+      - "6432:6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "localhost", "-p", "6432", "-U", "kbeauty", "-d", "kbeauty_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis with optimized config for BullMQ (100k ops/sec)
+  redis:
+    image: redis:7-alpine
+    container_name: kbeauty-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf
+    command: redis-server /usr/local/etc/redis/redis.conf
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '1'
+          memory: 1G
+
+  # Redis Commander for monitoring
+  redis-commander:
+    image: ghcr.io/joeferner/redis-commander:latest
+    container_name: kbeauty-redis-commander
+    environment:
+      REDIS_HOSTS: local:redis:6379
+      HTTP_USER: admin
+      HTTP_PASSWORD: ${REDIS_COMMANDER_PASSWORD:-admin123}
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    networks:
+      - kbeauty-network
+
+  # ---------------------------------------------------------------------------
+  # APPLICATION SERVICES
+  # ---------------------------------------------------------------------------
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.api-gateway
+    container_name: kbeauty-api-gateway
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-secret-change-in-production}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev-access-secret}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev-refresh-secret}
+      CORS_ORIGIN: http://localhost:3001,http://localhost:3002
+      PORT: 3000
+      RATE_LIMIT_ENABLED: "true"
+      LOG_LEVEL: info
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+
+  # Admin Dashboard
+  admin-dashboard:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.admin-dashboard
+      args:
+        NEXT_PUBLIC_API_URL: http://api-gateway:3000
+    container_name: kbeauty-admin-dashboard
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-secret-change-in-production}
+      NEXTAUTH_URL: http://localhost:3001
+      NEXT_PUBLIC_API_URL: http://api-gateway:3000
+      PORT: 3000
+    ports:
+      - "3001:3000"
+    depends_on:
+      - api-gateway
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  # Customer Storefront (NEW - Next.js 14)
+  customer-storefront:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.customer-storefront
+      args:
+        NEXT_PUBLIC_API_URL: http://api-gateway:3000
+    container_name: kbeauty-customer-storefront
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: http://api-gateway:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-secret-change-in-production}
+      NEXTAUTH_URL: http://localhost:3002
+      PORT: 3000
+    ports:
+      - "3002:3000"
+    depends_on:
+      - api-gateway
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  # ---------------------------------------------------------------------------
+  # BULLMQ WORKER POOLS (50 workers total)
+  # ---------------------------------------------------------------------------
+
+  # Order Processing Workers (15)
+  worker-orders:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.worker
+    container_name: kbeauty-worker-orders
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      WORKER_TYPE: orders
+      CONCURRENCY: 10
+      LOG_LEVEL: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+
+  # Supplier Sync Workers (8)
+  worker-supplier:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.worker
+    container_name: kbeauty-worker-supplier
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      WORKER_TYPE: supplier
+      CONCURRENCY: 4
+      LOG_LEVEL: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  # Inventory Sync Workers (8)
+  worker-inventory:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.worker
+    container_name: kbeauty-worker-inventory
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      WORKER_TYPE: inventory
+      CONCURRENCY: 4
+      LOG_LEVEL: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  # Notification Workers (10)
+  worker-notifications:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.worker
+    container_name: kbeauty-worker-notifications
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      WORKER_TYPE: notifications
+      CONCURRENCY: 10
+      LOG_LEVEL: info
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  # Analytics Workers (5)
+  worker-analytics:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.worker
+    container_name: kbeauty-worker-analytics
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      WORKER_TYPE: analytics
+      CONCURRENCY: 5
+      LOG_LEVEL: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+
+  # Social Media Queue Processors (4)
+  worker-social:
+    build:
+      context: ../../..
+      dockerfile: packages/devops/docker/Dockerfile.social-worker
+    # No container_name - replicas need unique names
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://kbeauty:kbeauty_dev_password@pgbouncer:6432/kbeauty_dev
+      REDIS_URL: redis://redis:6379
+      WORKER_TYPE: social
+      CONCURRENCY: 2
+      LOG_LEVEL: info
+      INSTAGRAM_APP_ID: ${INSTAGRAM_APP_ID}
+      INSTAGRAM_APP_SECRET: ${INSTAGRAM_APP_SECRET}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET}
+      TWITTER_API_KEY: ${TWITTER_API_KEY}
+      TWITTER_API_SECRET: ${TWITTER_API_SECRET}
+      TWITTER_ACCESS_TOKEN: ${TWITTER_ACCESS_TOKEN}
+      TWITTER_ACCESS_SECRET: ${TWITTER_ACCESS_SECRET}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - kbeauty-network
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+
+  # ---------------------------------------------------------------------------
+  # BROWSER POOL (8 sessions - Playwright)
+  # ---------------------------------------------------------------------------
+
+  playwright-pool-1:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-1
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 1
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-1:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3003 --host 0.0.0.0"
+
+  playwright-pool-2:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-2
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 2
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-2:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3004 --host 0.0.0.0"
+
+  playwright-pool-3:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-3
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 3
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-3:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3005 --host 0.0.0.0"
+
+  playwright-pool-4:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-4
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 4
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-4:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3006 --host 0.0.0.0"
+
+  playwright-pool-5:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-5
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 5
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-5:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3007 --host 0.0.0.0"
+
+  playwright-pool-6:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-6
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 6
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-6:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3008 --host 0.0.0.0"
+
+  playwright-pool-7:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-7
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 7
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-7:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3009 --host 0.0.0.0"
+
+  playwright-pool-8:
+    image: mcr.microsoft.com/playwright:v1.47.0-noble
+    container_name: kbeauty-playwright-8
+    environment:
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      NODE_ENV: production
+      POOL_ID: 8
+      MAX_CONCURRENT_PAGES: 3
+      BROWSER_POOL_SIZE: 1
+    volumes:
+      - ./browser-scripts:/app/scripts:ro
+      - playwright-cache-8:/ms-playwright
+    networks:
+      - kbeauty-network
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 3G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    command: >
+      sh -c "npm install -g @modelcontextprotocol/server-playwright@latest &&
+             npx @modelcontextprotocol/server-playwright --port 3010 --host 0.0.0.0"
+
+  # Browser Pool Load Balancer (nginx)
+  browser-lb:
+    image: nginx:alpine
+    container_name: kbeauty-browser-lb
+    volumes:
+      - ./nginx-browser.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "3003-3010:3003-3010"
+    depends_on:
+      - playwright-pool-1
+      - playwright-pool-2
+      - playwright-pool-3
+      - playwright-pool-4
+      - playwright-pool-5
+      - playwright-pool-6
+      - playwright-pool-7
+      - playwright-pool-8
+    networks:
+      - kbeauty-network
+
+  # ---------------------------------------------------------------------------
+  # MONITORING & OBSERVABILITY
+  # ---------------------------------------------------------------------------
+
+  # Prometheus
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: kbeauty-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - kbeauty-network
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+
+  # Grafana
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: kbeauty-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin123}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3004:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - kbeauty-network
+
+  # Node Exporter (host metrics)
+  node-exporter:
+    image: prom/node-exporter:v1.8.0
+    container_name: kbeauty-node-exporter
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.rootfs=/rootfs'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    ports:
+      - "9100:9100"
+    networks:
+      - kbeauty-network
+
+  # Cadvisor (container metrics)
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    container_name: kbeauty-cadvisor
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    ports:
+      - "8080:8080"
+    networks:
+      - kbeauty-network
+
+  # ---------------------------------------------------------------------------
+  # LOG AGGREGATION (Loki + Promtail)
+  # ---------------------------------------------------------------------------
+
+  loki:
+    image: grafana/loki:2.9.0
+    container_name: kbeauty-loki
+    volumes:
+      - ./loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    networks:
+      - kbeauty-network
+
+  promtail:
+    image: grafana/promtail:2.9.0
+    container_name: kbeauty-promtail
+    volumes:
+      - /var/log:/var/log:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - ./promtail-config.yml:/etc/promtail/config.yml:ro
+    depends_on:
+      - loki
+    networks:
+      - kbeauty-network
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+  loki_data:
+  playwright-cache-1:
+  playwright-cache-2:
+  playwright-cache-3:
+  playwright-cache-4:
+  playwright-cache-5:
+  playwright-cache-6:
+  playwright-cache-7:
+  playwright-cache-8:
+
+networks:
+  kbeauty-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

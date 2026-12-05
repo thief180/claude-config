@@ -1,0 +1,50 @@
+<#
+.SYNOPSIS
+    Auto-run script for netshield egregore - fully non-interactive
+    Usage: .\auto-run.ps1
+#>
+
+param(
+    [switch]$Bounded,
+    [string]$Window = "8h",
+    [string[]]$Issues,
+    [string]$IssuesLabel
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+# Get script directory
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+Set-Location $ScriptDir
+
+# Export non-interactive flags for all skills
+$env:AUTO_APPROVE = "1"
+$env:NON_INTERACTIVE = "1"
+$env:CLAUDE_CODE_NON_INTERACTIVE = "1"
+$env:CLAUDE_CODE_AUTO_APPROVE = "1"
+
+# Build egregore:summon arguments
+$Args = @()
+if ($Bounded) { $Args += "--bounded" }
+$Args += "--window", $Window
+if ($Issues) { $Args += "--issues", ($Issues -join ",") }
+if ($IssuesLabel) { $Args += "--issues-label", $IssuesLabel }
+
+Write-Host "🚀 Iniciando egregore:summon en $ScriptDir" -ForegroundColor Green
+Write-Host "   Args: $($Args -join ' ')" -ForegroundColor Cyan
+Write-Host "   Log:  $ScriptDir\orchestrator.log" -ForegroundColor Cyan
+Write-Host ""
+
+# Run egregore:summon with logging
+try {
+    & "/egregore:summon" @Args 2>&1 | Tee-Object -FilePath "$ScriptDir\orchestrator.log"
+}
+catch {
+    Write-Error "Error ejecutando egregore:summon: $_"
+    exit 1
+}
+
+Write-Host ""
+Write-Host "✅ Eregore completado o detenido." -ForegroundColor Green
+Write-Host "📄 Log completo: $ScriptDir\orchestrator.log" -ForegroundColor Cyan

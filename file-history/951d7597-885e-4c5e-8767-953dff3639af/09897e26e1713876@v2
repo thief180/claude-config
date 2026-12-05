@@ -1,0 +1,343 @@
+import { useState, useCallback } from 'react';
+import {
+  Download, FileSpreadsheet, FileCode, FileText, Shield, AlertTriangle,
+  X, Check, ChevronDown, ChevronUp, Calendar, Clock, Tag, Filter,
+  Database, Eye, Copy, MoreHorizontal, Zap, Globe, Layers,
+} from 'lucide-react';
+import { useHuntsStore } from '../huntsStore';
+import type { HuntExportOptions, HuntResult, HuntRecord } from '../types';
+
+interface ExportPanelProps {
+  isOpen: boolean;
+  onClose: () => void;
+  results?: HuntResult[];
+  defaultFileName?: string;
+}
+
+export function ExportPanel({ isOpen, onClose, results, defaultFileName }: ExportPanelProps) {
+  const { exportResults: storeExportResults } = useHuntsStore();
+
+  const [format, setFormat] = useState<HuntExportOptions['format']>('csv');
+  const [includeMetadata, setIncludeMetadata] = useState(true);
+  const [includeResults, setIncludeResults] = useState(true);
+  const [timeRange, setTimeRange] = useState<{ start: Date | null; end: Date | null }>({ start: null, end: null });
+  const [selectedFields, setSelectedFields] = useState<string[]>([]);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
+
+  const allFields = results
+    ? Array.from(new Set(results.flatMap(r => r.results.flatMap(rec => Object.keys(rec.fields))))).sort()
+    : [];
+
+  const estimatedRecordCount = results
+    ? results.reduce((sum, r) => sum + r.resultCount, 0)
+    : 0;
+
+  const handleExport = async () => {
+    if (!results || results.length === 0) {
+      setError('No results to export');
+      return;
+    }
+
+    setIsExporting(true);
+    setExportProgress(0);
+    setError(null);
+    setSuccess(false);
+
+    try {
+      // Simulate progress
+      const progressInterval = setInterval(() => {
+        setExportProgress(prev => Math.min(prev + 10, 90));
+      }, 100);
+
+      // Create a combined result for export
+      const combinedResult: HuntResult = {
+        id: 'export-' + Date.now(),
+        queryId: 'multiple',
+        queryName: results.map(r => r.queryName).join(', '),
+        executedAt: new Date().toISOString(),
+        executedBy: 'export',
+        duration: 0,
+        resultCount: estimatedRecordCount,
+        results: results.flatMap(r => r.results),
+        status: 'success',
+      };
+
+      const options: HuntExportOptions = {
+        format,
+        includeMetadata,
+        includeResults,
+        timeRange: timeRange.start && timeRange.end ? { start: timeRange.start, end: timeRange.end } : undefined,
+        fields: selectedFields.length > 0 ? selectedFields : undefined,
+      };
+
+      const blob = await storeExportResults(options);
+
+      clearInterval(progressInterval);
+      setExportProgress(100);
+
+      // Download the blob
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const timestamp = new Date().toISOString().split('T')[0].replace(/-/g, '');
+      link.download = `${defaultFileName || 'hunt-export'}-${timestamp}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+
+      setSuccess(true);
+      setTimeout(() => onClose(), 1500);
+    } catch (err) {
+      clearInterval(progressInterval);
+      setError(err instanceof Error ? err.message : 'Export failed');
+      setIsExporting(false);
+    }
+  };
+
+  const formatOptions: { value: HuntExportOptions['format']; label: string; description: string; icon: React.ReactNode }[] = [
+    { value: 'csv', label: 'CSV', description: 'Comma-separated values for spreadsheet analysis', icon: <FileSpreadsheet className="w-5 h-5 text-green-600" /> },
+    { value: 'json', label: 'JSON', description: 'Structured data for programmatic processing', icon: <FileCode className="w-5 h-5 text-blue-600" /> },
+    { value: 'stix', label: 'STIX 2.1', description: 'Structured Threat Information Expression for sharing', icon: <Shield className="w-5 h-5 text-purple-600" /> },
+    { value: 'mitre-navigator', label: 'MITRE Navigator', description: 'Layer file for MITRE ATT&CK Navigator visualization', icon: <Layers className="w-5 h-5 text-orange-600" /> },
+  ];
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="export-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        {/* Header */}
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="export-title" className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <Download className="w-5 h-5" aria-hidden="true" />
+            Export Results
+          </h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <X className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Content */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-6">
+          {/* Summary */}
+          <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+            <div className="flex items-center gap-3">
+              <Database className="w-8 h-8 text-primary-600 dark:text-primary-400" aria-hidden="true" />
+              <div>
+                <p className="font-medium text-slate-900 dark:text-white">Export Summary</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {results?.length || 0} query result(s) · {estimatedRecordCount.toLocaleString()} total records
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Format Selection */}
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-3">
+              Export Format <span className="text-red-500">*</span>
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              {formatOptions.map(opt => (
+                <button
+                  key={opt.value}
+                  onClick={() => setFormat(opt.value)}
+                  className={`p-4 border-2 rounded-lg transition-all text-left ${
+                    format === opt.value
+                      ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20'
+                      : 'border-slate-200 dark:border-dark-border hover:border-primary-300 dark:hover:border-primary-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 bg-slate-100 dark:bg-slate-800 rounded-lg">{opt.icon}</div>
+                    <div>
+                      <p className="font-medium text-slate-900 dark:text-white">{opt.label}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{opt.description}</p>
+                    </div>
+                  </div>
+                  {format === opt.value && <Check className="w-5 h-5 text-primary-600 absolute top-2 right-2" />}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Content Options */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300">Content Options</h3>
+
+            <label className="flex items-center gap-3 p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeMetadata}
+                onChange={(e) => setIncludeMetadata(e.target.checked)}
+                className="w-4 h-4 text-primary-600 border-slate-300 rounded focus:ring-primary-500"
+              />
+              <div className="flex-1">
+                <p className="font-medium text-slate-900 dark:text-white">Include Metadata</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">Query info, execution timestamps, and statistics</p>
+              </div>
+            </label>
+
+            <label className="flex items-center gap-3 p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeResults}
+                onChange={(e) => setIncludeResults(e.target.checked)}
+                className="w-4 h-4 text-primary-600 border-slate-300 rounded focus:ring-primary-500"
+              />
+              <div className="flex-1">
+                <p className="font-medium text-slate-900 dark:text-white">Include Results</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400">All matching records with full field data</p>
+              </div>
+            </label>
+          </div>
+
+          {/* Time Range Filter */}
+          <div>
+            <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-3">Time Range Filter</h3>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="export-start" className="block text-sm text-slate-500 dark:text-slate-400 mb-1">Start Date</label>
+                <input
+                  id="export-start"
+                  type="datetime-local"
+                  value={timeRange.start ? timeRange.start.toISOString().slice(0, 16) : ''}
+                  onChange={(e) => setTimeRange(prev => ({ ...prev, start: e.target.value ? new Date(e.target.value) : null }))}
+                  className="input"
+                />
+              </div>
+              <div>
+                <label htmlFor="export-end" className="block text-sm text-slate-500 dark:text-slate-400 mb-1">End Date</label>
+                <input
+                  id="export-end"
+                  type="datetime-local"
+                  value={timeRange.end ? timeRange.end.toISOString().slice(0, 16) : ''}
+                  onChange={(e) => setTimeRange(prev => ({ ...prev, end: e.target.value ? new Date(e.target.value) : null }))}
+                  className="input"
+                />
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Leave empty to export all time ranges</p>
+          </div>
+
+          {/* Field Selection */}
+          {allFields.length > 0 && (
+            <div>
+              <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-3">Field Selection</h3>
+              <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-dark-border rounded-lg">
+                <label className="p-2 border-b border-slate-200 dark:border-dark-border flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selectedFields.length === allFields.length}
+                    onChange={(e) => setSelectedFields(e.target.checked ? allFields : [])}
+                    className="w-4 h-4 text-primary-600 border-slate-300 rounded focus:ring-primary-500"
+                    indeterminate={selectedFields.length > 0 && selectedFields.length < allFields.length}
+                  />
+                  <span className="font-medium text-slate-900 dark:text-white">Select All ({allFields.length} fields)</span>
+                </label>
+                <div className="p-2 max-h-40 overflow-y-auto">
+                  {allFields.map(field => (
+                    <label key={field} className="flex items-center gap-2 p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 rounded cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedFields.includes(field)}
+                        onChange={(e) => setSelectedFields(prev =>
+                          e.target.checked ? [...prev, field] : prev.filter(f => f !== field)
+                        )}
+                        className="w-4 h-4 text-primary-600 border-slate-300 rounded focus:ring-primary-500"
+                      />
+                      <span className="text-sm font-mono text-slate-700 dark:text-slate-300 truncate">{field}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                {selectedFields.length === 0 ? 'All fields will be exported' : `${selectedFields.length} of ${allFields.length} fields selected`}
+              </p>
+            </div>
+          )}
+
+          {/* Format-specific notes */}
+          <div className="p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-dark-border rounded-lg">
+            <h4 className="font-medium text-slate-900 dark:text-white mb-2 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" aria-hidden="true" />
+              Format Notes
+            </h4>
+            <ul className="text-sm text-slate-600 dark:text-slate-400 space-y-1">
+              {format === 'csv' && (
+                <>
+                  <li>• Flattens nested objects with dot notation (e.g., "network.source.ip")</li>
+                  <li>• Arrays are joined with semicolons</li>
+                  <li>• Limited to 1M rows per file (split into multiple files if needed)</li>
+                </>
+              )}
+              {format === 'json' && (
+                <>
+                  <li>• Preserves full nested structure</li>
+                  <li>• Includes metadata as top-level object</li>
+                  <li>• Pretty-printed for readability</li>
+                </>
+              )}
+              {format === 'stix' && (
+                <>
+                  <li>• Converts to STIX 2.1 Observed Data objects</li>
+                  <li>• Maps MITRE techniques to Attack Patterns</li>
+                  <li>• Requires at least one result with MITRE techniques</li>
+                </>
+              )}
+              {format === 'mitre-navigator' && (
+                <>
+                  <li>• Generates a MITRE ATT&CK Navigator layer JSON</li>
+                  <li>• Colors techniques by frequency in results</li>
+                  <li>• Requires results with MITRE technique mappings</li>
+                </>
+              )}
+            </ul>
+          </div>
+
+          {/* Error/Success Messages */}
+          {error && (
+            <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center gap-2 text-red-800 dark:text-red-400" role="alert">
+              <AlertTriangle className="w-5 h-5 flex-shrink-0" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {success && (
+            <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg flex items-center gap-2 text-green-800 dark:text-green-400" role="status">
+              <Check className="w-5 h-5 flex-shrink-0" aria-hidden="true" />
+              <span>Export completed successfully!</span>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex items-center justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary" disabled={isExporting}>
+            Cancel
+          </button>
+          <button
+            onClick={handleExport}
+            disabled={isExporting || !includeResults}
+            className="btn-primary flex items-center gap-2"
+          >
+            {isExporting ? (
+              <>
+                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" aria-hidden="true"></div>
+                Exporting... {exportProgress}%
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" aria-hidden="true" />
+                Export
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,736 @@
+#!/usr/bin/env python3
+"""
+Main Pipeline Runner - Orchestrates all phases of the job auto-applier.
+"""
+import argparse
+import json
+import sys
+import os
+from pathlib import Path
+from datetime import datetime
+from typing import Optional
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+
+from core.cv.parser import CVParser
+from core.analyzer.job_analyzer import analyze_jobs_batch
+from core.matching.engine import MatchingEngine
+from core.cv.tailor import CVTailor
+from core.cover_letter.writer import CoverLetterWriter
+from core.ats.optimizer import ATSOptimizer
+from core.scrapers.computrabajo import ComputrabajoScraper
+from core.scrapers.laborum import LaborumScraper
+from core.submitters.computrabajo import ComputrabajoSubmitter
+from core.submitters.laborum import LaborumSubmitter
+from core.tracker.application_tracker import ApplicationTracker
+from core.recruiter.responder import RecruiterResponder
+from core.opsec.validator import OPSECValidator
+from core.pipeline.multi_site_pipeline import MultiSitePipeline
+from core.models import Job, JobSource, SiteConfig, SearchCriteria
+
+
+def run_phase0_setup(cv_path: str, criteria_path: str) -> dict:
+    """Phase 0: Setup & CV Ingestion"""
+    print("=" * 60)
+    print("PHASE 0: Setup & CV Ingestion")
+    print("=" * 60)
+
+    # Parse CV
+    print(f"Parsing CV: {cv_path}")
+    parser = CVParser()
+    cv_data = parser.parse(cv_path)
+
+    cv_output = Path("output/cv/structured_cv.json")
+    cv_output.parent.mkdir(parents=True, exist_ok=True)
+    with open(cv_output, 'w', encoding='utf-8') as f:
+        json.dump(cv_data, f, indent=2, ensure_ascii=False)
+    print(f"CV saved to: {cv_output}")
+
+    # Validate criteria
+    print(f"Loading criteria: {criteria_path}")
+    with open(criteria_path, 'r', encoding='utf-8') as f:
+        criteria = json.load(f)
+
+    print("Phase 0 complete!")
+    return {"cv_data": cv_data, "criteria": criteria}
+
+
+async def run_phase1_recon_async(criteria: dict, max_pages: int = 10) -> list:
+    """Phase 1: Recon - Job Discovery (async)"""
+    print("\n" + "=" * 60)
+    print("PHASE 1: Recon - Job Discovery")
+    print("=" * 60)
+
+    all_jobs = []
+
+    # Load site configs
+    from core.models import SiteConfig, SearchCriteria
+    computrabajo_config = SiteConfig.from_json("sites/computrabajo/computrabajo_selectors.json")
+    laborum_config = SiteConfig.from_json("sites/laborum/laborum_selectors.json")
+
+    # Computrabajo
+    if criteria.get("sites", {}).get("computrabajo", {}).get("enabled", False):
+        print("Scraping Computrabajo...")
+        scraper = ComputrabajoScraper(computrabajo_config)
+        await scraper.initialize()
+        search_criteria = SearchCriteria(
+            keywords=criteria["sites"]["computrabajo"]["search_terms"][:1],  # Limit to 1 keyword for speed
+            locations=["buenos-aires"],  # Use city for URL template
+            countries=["argentina"],
+            sources=[JobSource.COMPUTRABAJO],
+            max_pages_per_source=max_pages  # Use function parameter
+        )
+        result = await scraper.search(search_criteria)
+        await scraper.cleanup()
+        all_jobs.extend(result.jobs)
+        print(f"  Found {len(result.jobs)} jobs")
+
+    # Laborum
+    if criteria.get("sites", {}).get("laborum", {}).get("enabled", False):
+        print("Scraping Laborum...")
+        scraper = LaborumScraper(laborum_config)
+        await scraper.initialize()
+        search_criteria = SearchCriteria(
+            keywords=criteria["sites"]["laborum"]["search_terms"][:1],  # Limit to 1 keyword for speed
+            locations=["chile"],
+            countries=["chile"],
+            sources=[JobSource.LABORUM],
+            max_pages_per_source=max_pages  # Use function parameter
+        )
+        result = await scraper.search(search_criteria)
+        await scraper.cleanup()
+        all_jobs.extend(result.jobs)
+        print(f"  Found {len(result.jobs)} jobs")
+
+    # Save raw jobs
+    raw_output = Path("output/recon/jobs_raw.jsonl")
+    raw_output.parent.mkdir(parents=True, exist_ok=True)
+    with open(raw_output, 'w', encoding='utf-8') as f:
+        for job in all_jobs:
+            f.write(job.to_jsonl() + '\n')
+
+    # Deduplicate
+    seen = set()
+    deduped = []
+    for job in all_jobs:
+        key = (job.source.value, job.job_id)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(job)
+
+    # Save deduped
+    deduped_output = Path("output/recon/jobs_deduped.jsonl")
+    with open(deduped_output, 'w', encoding='utf-8') as f:
+        for job in deduped:
+            f.write(job.to_jsonl() + '\n')
+
+    print(f"Total unique jobs: {len(deduped)}")
+    print("Phase 1 complete!")
+    return deduped
+
+
+async def run_phase1b_fetch_details(jobs: list, max_jobs: int = 10) -> list:
+    """Phase 1b: Fetch detailed job information for each job."""
+    print("\n" + "=" * 60)
+    print("PHASE 1b: Fetching Job Details")
+    print("=" * 60)
+
+    if not jobs:
+        return jobs
+
+    # Limit to max_jobs for testing
+    jobs = jobs[:max_jobs]
+    print(f"  Processing {len(jobs)} jobs (limited to {max_jobs})")
+
+    # Import asyncio for rate limiting
+    import asyncio
+
+    # Load site configs
+    from core.models import SiteConfig
+    computrabajo_config = SiteConfig.from_json("sites/computrabajo/computrabajo_selectors.json")
+    laborum_config = SiteConfig.from_json("sites/laborum/laborum_selectors.json")
+
+    # Initialize scrapers
+    computrabajo_scraper = ComputrabajoScraper(computrabajo_config)
+    laborum_scraper = LaborumScraper(laborum_config)
+    await computrabajo_scraper.initialize()
+    await laborum_scraper.initialize()
+
+    detailed_jobs = []
+    for i, job in enumerate(jobs):
+        print(f"  Fetching details for job {i+1}/{len(jobs)}: {job.title} ({job.source.value})")
+        try:
+            if job.source == JobSource.COMPUTRABAJO:
+                detailed_job = await computrabajo_scraper.get_job_detail(job.url)
+            elif job.source == JobSource.LABORUM:
+                detailed_job = await laborum_scraper.get_job_detail(job.url)
+            else:
+                detailed_job = job
+
+            # Merge details with original job
+            if detailed_job.description:
+                job.description = detailed_job.description
+            if detailed_job.requirements:
+                job.requirements = detailed_job.requirements
+            if detailed_job.contract_type:
+                job.contract_type = detailed_job.contract_type
+            if detailed_job.work_mode:
+                job.work_mode = detailed_job.work_mode
+            if detailed_job.raw_data.get('apply_url'):
+                job.raw_data['apply_url'] = detailed_job.raw_data['apply_url']
+            if detailed_job.raw_data.get('salary'):
+                job.raw_data['salary'] = detailed_job.raw_data['salary']
+            if detailed_job.raw_data.get('detail_html'):
+                job.raw_data['detail_html'] = detailed_job.raw_data['detail_html']
+            if detailed_job.raw_data.get('already_applied'):
+                job.raw_data['already_applied'] = detailed_job.raw_data['already_applied']
+
+            detailed_jobs.append(job)
+
+            # Rate limiting between detail fetches
+            await asyncio.sleep(2)
+
+        except Exception as e:
+            print(f"    Error fetching details: {e}")
+            detailed_jobs.append(job)
+
+    await computrabajo_scraper.cleanup()
+    await laborum_scraper.cleanup()
+
+    # Save detailed jobs
+    detailed_output = Path("output/recon/jobs_detailed.jsonl")
+    detailed_output.parent.mkdir(parents=True, exist_ok=True)
+    with open(detailed_output, 'w', encoding='utf-8') as f:
+        for job in detailed_jobs:
+            f.write(job.to_jsonl() + '\n')
+
+    print(f"Fetched details for {len(detailed_jobs)} jobs")
+    print("Phase 1b complete!")
+    return detailed_jobs
+
+
+def run_phase2_analysis(jobs: list) -> list:
+    """Phase 2: Analysis - JD Parsing & Enrichment"""
+    print("\n" + "=" * 60)
+    print("PHASE 2: Analysis - JD Parsing & Enrichment")
+    print("=" * 60)
+
+    # If no jobs passed, load from Phase 1b output
+    if not jobs:
+        print("  No jobs passed, loading from Phase 1b output...")
+        jobs = load_jobs_from_jsonl("output/recon/jobs_detailed.jsonl")
+
+    analyzed = analyze_jobs_batch(jobs, "output/analysis/jobs_analyzed.jsonl")
+    print(f"Analyzed {len(analyzed)} jobs")
+    print("Phase 2 complete!")
+    return analyzed
+
+
+def load_jobs_from_jsonl(filepath: str) -> list:
+    """Load jobs from JSONL file."""
+    from core.models import Job
+    jobs = []
+    try:
+        with open(filepath, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    job_data = json.loads(line)
+                    jobs.append(Job.from_dict(job_data))
+    except FileNotFoundError:
+        print(f"  File not found: {filepath}")
+    except Exception as e:
+        print(f"  Error loading jobs: {e}")
+    return jobs
+
+
+def run_phase3_matching(cv_data: dict, analyzed_jobs: list, thresholds_path: str) -> tuple:
+    """Phase 3: Matching - Scoring & Filtering"""
+    print("\n" + "=" * 60)
+    print("PHASE 3: Matching - Scoring & Filtering")
+    print("=" * 60)
+
+    with open(thresholds_path, 'r', encoding='utf-8') as f:
+        thresholds = json.load(f)
+
+    # Load analyzed jobs from file if not provided
+    if not analyzed_jobs:
+        print("  No analyzed jobs passed, loading from Phase 2 output...")
+        analyzed_jobs = []
+        try:
+            with open("output/analysis/jobs_analyzed.jsonl", 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        data = json.loads(line)
+                        # Convert to AnalyzedJob-like object
+                        class AnalyzedJobWrapper:
+                            def __init__(self, data):
+                                self.job = Job.from_dict(data['job'])
+                                # Copy other attributes but don't overwrite job
+                                for key, value in data.items():
+                                    if key != 'job':
+                                        setattr(self, key, value)
+                            # Delegate attribute access to job for job-specific attributes
+                            def __getattr__(self, name):
+                                if name == 'raw_data':
+                                    return self.job.raw_data
+                                if name == 'job_id':
+                                    return self.job.job_id
+                                raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
+                        analyzed_jobs.append(AnalyzedJobWrapper(data))
+        except FileNotFoundError:
+            print("  File not found: output/analysis/jobs_analyzed.jsonl")
+            return [], [], [], []
+        except Exception as e:
+            print(f"  Error loading analyzed jobs: {e}")
+            return [], [], [], []
+
+    # MatchingEngine takes cv_data in constructor
+    engine = MatchingEngine(cv_data)
+
+    # Get thresholds for classification
+    auto_apply_threshold = thresholds.get("thresholds", {}).get("auto_apply", 70)
+    manual_review_threshold = thresholds.get("thresholds", {}).get("manual_review", 50)
+
+    scored_jobs = []
+    for analyzed in analyzed_jobs:
+        result = engine.calculate_match(analyzed.job)
+
+        # Attach result to job for downstream use
+        analyzed.job.match_score = result.overall_score
+        analyzed.job.raw_data = {
+            **analyzed.job.raw_data,
+            'match_breakdown': result.breakdown.to_dict(),
+            'matched_skills': result.matched_skills,
+            'missing_skills': result.missing_skills,
+            'matched_keywords': result.matched_keywords,
+            'missing_keywords': result.missing_keywords,
+            'experience_match': result.experience_match,
+            'education_match': result.education_match
+        }
+
+        # Classify
+        if result.overall_score >= auto_apply_threshold:
+            classification = "auto_apply"
+        elif result.overall_score >= manual_review_threshold:
+            classification = "pending_review"
+        else:
+            classification = "rejected"
+
+        # Get the underlying Job object (handles both AnalyzedJob and AnalyzedJobWrapper)
+        job_obj = analyzed.job if hasattr(analyzed, 'job') else analyzed
+        job_obj.raw_data['classification'] = classification
+        job_obj.raw_data['match_result'] = result.to_dict() if hasattr(result, 'to_dict') else str(result)
+        scored_jobs.append(analyzed)
+
+    # Split queues - handle both AnalyzedJob (has .job) and AnalyzedJobWrapper (has .raw_data delegated)
+    def get_raw_data(obj):
+        if hasattr(obj, 'raw_data'):
+            return obj.raw_data
+        if hasattr(obj, 'job') and hasattr(obj.job, 'raw_data'):
+            return obj.job.raw_data
+        return {}
+
+    auto_apply = [s for s in scored_jobs if get_raw_data(s).get('classification') == "auto_apply"]
+    pending_review = [s for s in scored_jobs if get_raw_data(s).get('classification') == "pending_review"]
+    rejected = [s for s in scored_jobs if get_raw_data(s).get('classification') == "rejected"]
+
+    # Save all
+    output_dir = Path("output/matching")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    for name, jobs in [("scored_jobs", scored_jobs), ("auto_apply_queue", auto_apply),
+                       ("pending_review", pending_review), ("rejected", rejected)]:
+        with open(output_dir / f"{name}.jsonl", 'w', encoding='utf-8') as f:
+            for job in jobs:
+                # Get the underlying Job object
+                job_obj = job.job if hasattr(job, 'job') else job
+                f.write(json.dumps(job_obj.to_dict(), ensure_ascii=False) + '\n')
+
+    print(f"Auto-apply: {len(auto_apply)}")
+    print(f"Pending review: {len(pending_review)}")
+    print(f"Rejected: {len(rejected)}")
+    print("Phase 3 complete!")
+    return scored_jobs, auto_apply, pending_review, rejected
+
+
+def run_phase4_tailoring(cv_data: dict, auto_apply_jobs: list, analyzed_jobs: dict) -> dict:
+    """Phase 4: Tailoring - CV & Cover Letter Generation"""
+    print("\n" + "=" * 60)
+    print("PHASE 4: Tailoring - CV & Cover Letter Generation")
+    print("=" * 60)
+
+    # Map analyzed jobs by job_id
+    analyzed_map = {a.job.job_id: a for a in analyzed_jobs}
+
+    # CV Tailor
+    tailor = CVTailor(cv_data)
+    cv_versions = {}
+
+    # Cover Letter Writer
+    cl_writer = CoverLetterWriter(cv_data)
+    cover_letters = {}
+
+    # ATS Optimizer
+    ats = ATSOptimizer()
+
+    for scored in auto_apply_jobs:
+        # Get job_id from either AnalyzedJob (.job.job_id) or AnalyzedJobWrapper (.job_id via __getattr__)
+        job_obj = scored.job if hasattr(scored, 'job') else scored
+        job_id = job_obj.job_id
+        analyzed = analyzed_map.get(job_id)
+        if not analyzed:
+            continue
+
+        print(f"Tailoring for {job_id}...")
+
+        # Generate 3 CV versions
+        versions = tailor.generate_versions(analyzed.job, analyzed)
+        cv_versions[job_id] = versions
+
+        # Validate each with ATS
+        best_version = None
+        best_score = 0
+        for version_name, cv_content in versions.items():
+            result = ats.validate(cv_content, analyzed)
+            score = result.score if hasattr(result, 'score') else result
+            if score >= 85 and score > best_score:
+                best_score = score
+                best_version = version_name
+
+        if best_version:
+            print(f"  Best version: {best_version} (ATS: {best_score}%)")
+
+        # Generate cover letter
+        cl = cl_writer.generate(analyzed.job, template='standard')
+        cover_letters[job_id] = cl
+
+    print(f"Generated CVs for {len(cv_versions)} jobs")
+    print(f"Generated cover letters for {len(cover_letters)} jobs")
+    print("Phase 4 complete!")
+    return {"cv_versions": cv_versions, "cover_letters": cover_letters}
+
+
+async def run_phase5_application_async(auto_apply_jobs: list, tailored: dict, tracker: ApplicationTracker, browser_context=None, analyzed_jobs: list = None):
+    """Phase 5: Application - Submission & Tracking (async)"""
+    print("\n" + "=" * 60)
+    print("PHASE 5: Application - Submission & Tracking")
+    print("=" * 60)
+
+    # Load site configs
+    from core.models import SiteConfig
+    computrabajo_config = SiteConfig.from_json("sites/computrabajo/computrabajo_selectors.json")
+    laborum_config = SiteConfig.from_json("sites/laborum/laborum_selectors.json")
+
+    # Initialize submitters with browser context
+    computrabajo_submitter = ComputrabajoSubmitter(computrabajo_config, browser_context)
+    laborum_submitter = LaborumSubmitter(laborum_config, browser_context)
+
+    # Initialize submitters
+    await computrabajo_submitter.initialize()
+    await laborum_submitter.initialize()
+
+    for scored in auto_apply_jobs:
+        # Get job_id from either AnalyzedJob (.job.job_id) or AnalyzedJobWrapper (.job_id via __getattr__)
+        job_obj = scored.job if hasattr(scored, 'job') else scored
+        job_id = job_obj.job_id
+        analyzed = next((a for a in analyzed_jobs if a.job.job_id == job_id), None)
+        if not analyzed:
+            continue
+
+        job = analyzed.job
+        print(f"Applying to {job.title} at {job.company} ({job.source.value})...")
+
+        # Check duplicate
+        existing = tracker.check_duplicate(job.job_id, job.source)
+        if existing:
+            print(f"  Already applied: {existing.application_id}")
+            continue
+
+        # Check company cooldown
+        cooldown = tracker.check_company_reapply(job.company)
+        if not cooldown["allowed"]:
+            print(f"  Company cooldown: {cooldown['reason']}")
+            continue
+
+        # Get best CV version
+        cv_versions = tailored["cv_versions"].get(job_id, {})
+        cl = tailored["cover_letters"].get(job_id)
+
+        if not cv_versions:
+            print(f"  No CV version available")
+            continue
+
+        # Select submitter
+        if job.source == JobSource.COMPUTRABAJO:
+            submitter = computrabajo_submitter
+        elif job.source == JobSource.LABORUM:
+            submitter = laborum_submitter
+        else:
+            print(f"  No submitter for source: {job.source}")
+            continue
+
+        # Get CV path (first version)
+        cv_path = None
+        for version_name, cv_content in cv_versions.items():
+            # CV content is markdown, we need the PDF path
+            # The tailor generates PDFs, so check for pdf_path in TailoredCV
+            if hasattr(cv_content, 'pdf_path') and cv_content.pdf_path:
+                cv_path = cv_content.pdf_path
+                break
+            elif isinstance(cv_content, str) and cv_content.endswith('.pdf'):
+                cv_path = cv_content
+                break
+
+        # Get cover letter path
+        cl_path = None
+        if cl and hasattr(cl, 'pdf_path') and cl.pdf_path:
+            cl_path = cl.pdf_path
+
+        # Submit
+        try:
+            result = await submitter.apply(job, cv_path, cl_path)
+
+            # Record application
+            from core.models import Application, JobStatus, ApplyMethod
+            app_id = result.application.application_id if result.application else f"app_{job.source.value}_{job.job_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            match_score_val = getattr(scored, 'overall_score', 0) if hasattr(scored, 'overall_score') else 0
+            app = Application(
+                application_id=app_id,
+                job_id=job.job_id,
+                source=job.source,
+                company=job.company,
+                title=job.title,
+                status=JobStatus.APPLIED if result.success else JobStatus.ERROR,
+                match_score=match_score_val,
+                cv_version="",
+                applied_date=datetime.now(),
+                apply_method=result.apply_method,
+                apply_url=job.raw_data.get('apply_url') or job.url,
+                confirmation_text=result.confirmation_text,
+                confirmation_url=result.confirmation_url,
+                screenshots=result.screenshots,
+                artifacts=result.artifacts,
+                notes=result.error if not result.success else ""
+            )
+
+            tracker.record_application(app)
+            if result.success:
+                print(f"  Applied successfully: {app_id}")
+            else:
+                print(f"  Application failed: {result.error}")
+
+        except Exception as e:
+            print(f"  Application failed: {e}")
+            # Log error
+            from core.models import Application, JobStatus, ApplyMethod
+            match_score_val = getattr(scored, 'overall_score', 0) if hasattr(scored, 'overall_score') else 0
+            error_app = Application(
+                application_id=f"app_{job.source.value}_{job.job_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+                job_id=job.job_id,
+                source=job.source,
+                company=job.company,
+                title=job.title,
+                status=JobStatus.ERROR,
+                match_score=match_score_val,
+                cv_version="",
+                applied_date=datetime.now(),
+                apply_method=ApplyMethod.EXTERNAL_REDIRECT,
+                apply_url=job.url,
+                error=str(e)
+            )
+            tracker.record_application(error_app)
+
+    # Cleanup
+    await computrabajo_submitter.cleanup()
+    await laborum_submitter.cleanup()
+
+    print("Phase 5 complete!")
+
+
+def run_phase6_tracking(tracker: ApplicationTracker):
+    """Phase 6: Tracking & Follow-up"""
+    print("\n" + "=" * 60)
+    print("PHASE 6: Tracking & Follow-up")
+    print("=" * 60)
+
+    # Check status updates
+    apps = tracker.load_applications()
+    active = [a for a in apps if a.status.value in ["submitted", "viewed", "interviewing"]]
+
+    print(f"Monitoring {len(active)} active applications...")
+
+    # In real implementation, would check portals/emails
+    # For now, just show stats
+    stats = tracker.get_stats()
+    print(f"Stats: {json.dumps(stats, indent=2)}")
+
+    print("Phase 6 complete!")
+
+
+def run_phase7_reporting():
+    """Phase 7: Reporting & Analytics"""
+    print("\n" + "=" * 60)
+    print("PHASE 7: Reporting & Analytics")
+    print("=" * 60)
+
+    from core.scripts.generate_reports import (
+        init_db, sync_to_db, load_applications_log, load_tracking_log,
+        calculate_weekly_stats, calculate_monthly_stats,
+        generate_weekly_markdown, generate_monthly_markdown,
+        WEEKLY_REPORTS_DIR, MONTHLY_REPORTS_DIR
+    )
+    from datetime import datetime
+
+    # Initialize and sync database
+    init_db()
+    apps = load_applications_log()
+    tracking = load_tracking_log()
+    sync_to_db(apps, tracking)
+
+    # Generate reports (using internal functions directly)
+    now = datetime.now()
+    week = now.isocalendar().week
+    year = now.year
+    month = now.month
+
+    print("  Calculating weekly stats...")
+    weekly_stats = calculate_weekly_stats(apps, tracking, week, year)
+    WEEKLY_REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    weekly_md = generate_weekly_markdown(weekly_stats)
+    (WEEKLY_REPORTS_DIR / f"week_{week}.md").write_text(weekly_md)
+    print(f"  Weekly report: {WEEKLY_REPORTS_DIR / f'week_{week}.md'}")
+
+    print("  Calculating monthly stats...")
+    monthly_stats = calculate_monthly_stats(apps, tracking, year, month)
+    MONTHLY_REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    monthly_md = generate_monthly_markdown(monthly_stats)
+    (MONTHLY_REPORTS_DIR / f"month_{year}-{month:02d}.md").write_text(monthly_md)
+    print(f"  Monthly report: {MONTHLY_REPORTS_DIR / f'month_{year}-{month:02d}.md'}")
+
+    print("Phase 7 complete!")
+
+
+def run_phase8_improvement():
+    """Phase 8: Continuous Improvement"""
+    print("\n" + "=" * 60)
+    print("PHASE 8: Continuous Improvement")
+    print("=" * 60)
+
+    from core.opsec.validator import OPSECValidator
+
+    validator = OPSECValidator()
+    audit = validator.run_full_audit()
+
+    print(f"OPSEC Audit: {audit['overall_status']}")
+    if audit.get("violations"):
+        print(f"Violations: {len(audit['violations'])}")
+
+    print("Phase 8 complete!")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Job Auto-Applier Pipeline")
+    parser.add_argument("--phase", type=int, choices=range(9), help="Run specific phase (0-8)")
+    parser.add_argument("--cv", required=True, help="Path to CV file (PDF/DOCX/TXT)")
+    parser.add_argument("--criteria", default="config/job_criteria.json", help="Job criteria config")
+    parser.add_argument("--thresholds", default="config/matching_thresholds.json", help="Matching thresholds")
+    parser.add_argument("--max-pages", type=int, default=10, help="Max pages per search")
+    parser.add_argument("--all", action="store_true", help="Run all phases")
+    parser.add_argument("--headless", action="store_true", default=True, help="Run browser in headless mode")
+
+    args = parser.parse_args()
+
+    if not args.all and args.phase is None:
+        parser.error("Either --phase or --all required")
+
+    # Ensure output directories
+    for d in ["output/cv", "output/recon", "output/analysis", "output/matching",
+              "output/tailored", "output/applications", "output/evidence/raw",
+              "output/evidence/processed", "output/logs", "output/tracking",
+              "output/recruiter", "output/opsec", "output/reports/weekly", "output/reports/monthly"]:
+        Path(d).mkdir(parents=True, exist_ok=True)
+
+    # Run the async main
+    import asyncio
+    asyncio.run(_async_main(args))
+
+
+async def _async_main(args):
+    tracker = ApplicationTracker("output")
+
+    # Phase 0 (always needed for CV)
+    phase0_result = run_phase0_setup(args.cv, args.criteria)
+    cv_data = phase0_result["cv_data"]
+    criteria = phase0_result["criteria"]
+
+    phases_to_run = range(1, 9) if args.all else [args.phase]
+
+    jobs = []
+    analyzed_jobs = []
+    auto_apply = []
+    tailored = {}
+    playwright = None
+    browser = None
+    browser_context = None
+
+    # Launch Playwright browser for phases that need it (phase 5: applications)
+    needs_browser = 5 in phases_to_run
+    if needs_browser:
+        print("Launching Playwright browser (persistent context)...")
+        from patchright.async_api import async_playwright
+        playwright = await async_playwright().start()
+        # Use persistent context to avoid bot detection
+        browser_context = await playwright.chromium.launch_persistent_context(
+            user_data_dir="./browser_profile",
+            headless=args.headless,
+            viewport={'width': 1920, 'height': 1080},
+            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            locale='es-AR',
+            timezone_id='America/Argentina/Buenos_Aires'
+        )
+        # browser_context IS the persistent context (no separate browser needed)
+        browser = None
+
+    try:
+        for phase in phases_to_run:
+            if phase == 1:
+                jobs = await run_phase1_recon_async(criteria, max_pages=1)
+            elif phase == 2:
+                # Load jobs from Phase 1 output if not already loaded
+                if not jobs:
+                    print("  Loading jobs from Phase 1 output...")
+                    jobs = load_jobs_from_jsonl("output/recon/jobs_deduped.jsonl")
+                # Phase 1b: Fetch job details before analysis
+                if jobs:
+                    jobs = await run_phase1b_fetch_details(jobs, max_jobs=3)
+                analyzed_jobs = run_phase2_analysis(jobs)
+            elif phase == 3:
+                _, auto_apply, _, _ = run_phase3_matching(cv_data, analyzed_jobs, args.thresholds)
+            elif phase == 4:
+                tailored = run_phase4_tailoring(cv_data, auto_apply, analyzed_jobs)
+            elif phase == 5:
+                await run_phase5_application_async(auto_apply, tailored, tracker, browser_context, analyzed_jobs)
+            elif phase == 6:
+                run_phase6_tracking(tracker)
+            elif phase == 7:
+                run_phase7_reporting()
+            elif phase == 8:
+                run_phase8_improvement()
+
+        print("\n" + "=" * 60)
+        print("PIPELINE COMPLETE")
+        print("=" * 60)
+    finally:
+        if browser_context:
+            await browser_context.close()
+        if browser:
+            await browser.close()
+        if playwright:
+            await playwright.stop()
+
+
+if __name__ == "__main__":
+    main()

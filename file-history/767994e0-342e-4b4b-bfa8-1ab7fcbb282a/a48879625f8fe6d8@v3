@@ -1,0 +1,158 @@
+﻿#!/usr/bin/env python3
+"""
+validate_spoilers.py - Pro Play Spoiler Detection
+
+PreToolUse hook that detects and blocks unauthorized pro play references.
+Transforms output to mask spoilers if user hasn't explicitly requested pro analysis.
+Exit codes: 0 = allowed, 2 = blocked (with stderr message)
+"""
+
+import json
+import re
+import sys
+from typing import Any
+
+# Pro leagues and tournaments to detect
+PRO_LEAGUES = {
+    "LCK", "LEC", "LCS", "LPL", "PCS", "VCS", "CBLOL", "LLA", "LJL",
+    "Worlds", "MSI", "All-Star", "Rift Rivals", "First Stand"
+}
+
+PRO_TEAMS = {
+    "T1", "Gen.G", "DRX", "DK", "KT", "HLE", "NS", "BRO", "KDF", "FOX",  # LCK
+    "G2", "FNC", "MAD", "RGE", "XL", "SK", "VIT", "AST", "BDS", "TH",   # LEC
+    "C9", "TL", "FLY", "100", "NRG", "DSG", "IMT", "CLG", "GG", "SHG",  # LCS
+    "JDG", "TES", "BLG", "EDG", "WBG", "LNG", "AL", "RA", "OMG", "UP",  # LPL
+}
+
+PRO_PLAYERS = {
+    "Faker", "ShowMaker", "Chovy", "Keria", "Kanavi", "Oner", "Pyosik", "Canyon",
+    "Caps", "Jankos", "Rekkles", "Hans Sama", "BrokenBlade", "Elyoya", "Humanoid",
+    "Doublelift", "Bjergsen", "Sneaky", "Zven", "Mithy", "CoreJJ", "Tactical",
+    "Knight", "369", "Meiko", "Tian", "Tarzan", "Viper", "Ruler",
+}
+
+
+class SpoilerDetector:
+    def __init__(self) -> None:
+        self.pro_terms: set[str] = set()
+        self._build_pro_terms()
+
+    def _build_pro_terms(self) -> None:
+        self.pro_terms.update(PRO_LEAGUES)
+        self.pro_terms.update(PRO_TEAMS)
+        self.pro_terms.update(PRO_PLAYERS)
+        # Add common patterns
+        self.pro_terms.update([
+            "pro play", "professional", "worlds final", "msi final",
+            "lck final", "lec final", "lcs final", "lpl final",
+            "pro build", "pro player", "pro team", "pro match"
+        ])
+
+    def detect_spoilers(self, text: str) -> list[str]:
+        """Detect pro play references in text."""
+        found = []
+        text_lower = text.lower()
+        for term in self.pro_terms:
+            if term.lower() in text_lower:
+                found.append(term)
+        return found
+
+    def mask_spoilers(self, text: str) -> str:
+        """Replace pro play references with masked versions."""
+        result = text
+        for term in self.pro_terms:
+            # Case-insensitive replacement
+            pattern = re.compile(re.escape(term), re.IGNORECASE)
+            result = pattern.sub(f"[PRO PLAY: {term}]", result)
+        return result
+
+
+def extract_text_from_input(tool_input: dict[str, Any]) -> str:
+    """Extract text content from tool input that might contain spoilers."""
+    texts = []
+
+    # Direct content fields
+    for field in ["content", "new_string", "old_string", "text", "message", "prompt"]:
+        if field in tool_input and isinstance(tool_input[field], str):
+            texts.append(tool_input[field])
+
+    # Command output (for post-tool use)
+    if "tool_output" in tool_input:
+        output = tool_input["tool_output"]
+        if isinstance(output, str):
+            texts.append(output)
+        elif isinstance(output, dict) and "stdout" in output:
+            texts.append(output["stdout"])
+
+    # Subagent output
+    if "subagent_output" in tool_input:
+        texts.append(str(tool_input["subagent_output"]))
+
+    return " ".join(texts)
+
+
+def main() -> None:
+    # Support --help flag for testing
+    if len(sys.argv) > 1 and sys.argv[1] in ["--help", "-h"]:
+        print("validate_spoilers.py - Pro Play Spoiler Detection Hook")  # noqa: T201
+        print("Usage: echo '{\"tool_output\": \"text\"}' | python validate_spoilers.py")  # noqa: T201
+        print("Detects: LCK, LEC, LCS, Worlds, MSI, team names, player names")  # noqa: T201
+        print("Use --pro flag in command to allow pro play references")  # noqa: T201
+        print("Exit codes: 0 = allowed/masked, 2 = blocked")  # noqa: T201
+        sys.exit(0)
+
+    try:
+        input_data = json.load(sys.stdin)
+
+        # Check if this is a VOD review or pro play analysis tool
+        is_vod_review = False
+        is_pro_analysis_requested = False
+
+        if "tool_name" in input_data:
+            tool_name = input_data["tool_name"]
+            if "vod" in tool_name.lower() or "pro" in tool_name.lower():
+                is_vod_review = True
+
+        if "command" in input_data:
+            cmd = input_data["command"]
+            if "--pro" in cmd or "--pro-play" in cmd or "pro_analysis" in cmd:
+                is_pro_analysis_requested = True
+
+        # Extract text to check
+        text = extract_text_from_input(input_data)
+
+        if not text:
+            sys.exit(0)
+
+        detector = SpoilerDetector()
+        spoilers = detector.detect_spoilers(text)
+
+        if spoilers:
+            if is_pro_analysis_requested:
+                # Explicitly requested pro analysis - allow but log
+                print(f"Pro play analysis requested, allowing: {', '.join(spoilers)}", file=sys.stderr)  # noqa: T201
+                sys.exit(0)
+            elif is_vod_review:
+                # VOD review - transform (mask) spoilers
+                masked = detector.mask_spoilers(text)
+                print(f"SPOILER MASKED: {', '.join(spoilers)}", file=sys.stderr)  # noqa: T201
+                # Output transformed text for the tool to use
+                print(json.dumps({"transformed_text": masked}))  # noqa: T201
+                sys.exit(0)
+            else:
+                # Unauthorized pro play reference - block
+                print(f"UNAUTHORIZED PRO PLAY REFERENCE: {', '.join(spoilers)}. Use --pro flag for pro analysis.", file=sys.stderr)  # noqa: T201
+                sys.exit(2)
+
+        sys.exit(0)
+
+    except json.JSONDecodeError:
+        sys.exit(0)
+    except Exception as e:
+        print(f"Spoiler validation error: {e}", file=sys.stderr)  # noqa: T201
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

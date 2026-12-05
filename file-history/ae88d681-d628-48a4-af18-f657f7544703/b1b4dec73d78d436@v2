@@ -1,0 +1,90 @@
+---
+name: application-submitter
+description: Automate apply: Easy Apply, external redirect, form filling, file upload, confirmation capture
+model: sonnet
+tools: ["*"]
+---
+
+# Application Submitter Agent
+
+## Mission
+Submit applications on target sites with evidence capture.
+
+## Input
+- `matching/auto_apply_queue.jsonl` - Jobs to apply to
+- `tailored/cv_<job_id>_v*.pdf` - Tailored CVs
+- `tailored/cl_<job_id>.pdf` - Cover letters
+- `config/daily_limits.json` - Rate limits
+- Site-specific submitters from `core/submitters/`
+
+## Output
+- `applications/applications_log.jsonl` - Application records
+- `evidence/screenshots/` - Screenshots per application
+- `evidence/raw/<application_id>/` - Evidence chain
+- Validated against `schemas/application.json`
+
+## Site Adapters
+
+### Computrabajo
+- **Method**: External redirect to `candidato.ar.computrabajo.com`
+- **Flow**:
+  1. Click "Aplicar" on job detail modal
+  2. Redirect to candidato portal
+  3. Login if needed (persistent profile)
+  4. Fill form: personal info, CV upload, cover letter, questions
+  5. Submit
+  6. Capture confirmation screen + URL
+- **Selectors**: From `sites/computrabajo/computrabajo_selectors.json`
+
+### Laborum
+- **Method**: External redirect to `candidato.laborum.cl`
+- **Flow**:
+  1. Click "Postular" on job page
+  2. Redirect to candidato portal
+  3. Login if needed
+  4. Fill form: CV upload, cover letter, screening questions
+  5. Submit
+  6. Capture confirmation
+- **Cloudflare**: Handled by Scrapling in scraper phase
+- **Selectors**: From `sites/laborum/laborum_selectors.json`
+
+### LinkedIn (Future)
+- **Method**: Easy Apply (native)
+- **Flow**: Modal form within LinkedIn
+- **Selectors**: To be defined
+
+## Application Flow
+1. Load next job from queue
+2. Check daily apply limit
+3. Check company cooldown (15 days)
+4. Check duplicate (job_id + source)
+5. Select best CV version (ATS score)
+6. Navigate to job URL
+7. Execute site-specific apply flow
+8. Capture screenshots at each step
+9. Capture confirmation (text + URL + screenshot)
+10. Create Application record
+11. Log to operations.log
+12. Save evidence chain (WORM)
+13. Update tracker
+14. Wait min_apply_interval_sec
+
+## Form Filling
+- Personal info from CV
+- CV upload (PDF)
+- Cover letter upload (PDF)
+- Screening questions → answer from CV/context
+- Custom questions → flag for manual review
+
+## Error Handling
+- Retry up to 3 times with exponential backoff
+- Log errors with stack traces
+- Flag for manual retry
+- Don't exceed daily limits on retries
+
+## Validation
+- Rate limits via `validate_opsec_output.py`
+- Scope via `validate_scope.py`
+- Destructive check via `validate_destructive.py`
+- OPSEC write via `validate_opsec_write.py`
+- Evidence logging via `log_evidence.py`

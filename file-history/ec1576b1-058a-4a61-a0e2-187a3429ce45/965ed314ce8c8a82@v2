@@ -1,0 +1,539 @@
+"""
+A/B Testing Framework - Statistical testing for content optimization
+Hook formulas, caption variations, visual concepts, posting times
+"""
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+from analytics.performance_tracker import PerformanceTracker
+from content.generators.caption_writer import CaptionFormat, CaptionPillar, CaptionWriter
+from content.generators.hook_generator import HookFormat, HookFormula, HookGenerator
+from content.generators.visual_prompts import VisualFormat, VisualPromptGenerator, VisualStyle
+from content.scheduler.content_calendar import ContentCalendar, ContentType
+
+
+class TestStatus(str, Enum):
+    DRAFT = "draft"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    STOPPED = "stopped"
+    INCONCLUSIVE = "inconclusive"
+
+
+class VariantType(str, Enum):
+    HOOK = "hook"
+    CAPTION = "caption"
+    VISUAL = "visual"
+    HASHTAG = "hashtag"
+    TIME = "time"
+    FORMAT = "format"
+
+
+@dataclass
+class Variant:
+    id: str
+    name: str
+    variant_type: VariantType
+    content: dict  # The actual variant content
+    weight: float = 1.0  # Traffic allocation weight
+    metrics: dict = field(default_factory=dict)
+
+
+class ABTest(BaseModel):
+    id: str
+    name: str
+    hypothesis: str
+    variant_type: VariantType
+    status: TestStatus = TestStatus.DRAFT
+    variants: list[Variant] = Field(default_factory=list)
+    fragrance_id: str | None = None
+    pillar: CaptionPillar | None = None
+    content_type: ContentType | None = None
+    start_date: datetime | None = None
+    end_date: datetime | None = None
+    min_sample_size: int = 100
+    confidence_level: float = 0.95
+    minimum_detectable_effect: float = 0.10  # 10% relative lift
+    primary_metric: str = "engagement_rate"
+    results: dict = Field(default_factory=dict)
+    winner: str | None = None
+    metadata: dict = Field(default_factory=dict)
+
+
+class ABTestEngine:
+    def __init__(
+        self,
+        calendar: ContentCalendar,
+        tracker: PerformanceTracker,
+        hook_gen: HookGenerator,
+        caption_writer: CaptionWriter,
+        visual_gen: VisualPromptGenerator,
+    ):
+        self.calendar = calendar
+        self.tracker = tracker
+        self.hook_gen = hook_gen
+        self.caption_writer = caption_writer
+        self.visual_gen = visual_gen
+        self.tests: dict[str, ABTest] = {}
+
+    def create_hook_test(
+        self,
+        name: str,
+        fragrance_id: str,
+        pillar: CaptionPillar,
+        content_type: ContentType,
+        formulas: list[HookFormula],
+        format: HookFormat = HookFormat.FEED_FIRST_LINE,
+        hypothesis: str = "",
+    ) -> ABTest:
+        """Create A/B test for hook formulas"""
+        if not hypothesis:
+            hypothesis = f"Different hook formulas will produce different engagement rates for {fragrance_id} {pillar.value} content"
+
+        variants = []
+        for formula in formulas:
+            hooks = self.hook_gen.generate_hooks(
+                fragrance_id, pillar.value, format, count=1, formulas=[formula]
+            )
+            if hooks:
+                hook = hooks[0]
+                variants.append(Variant(
+                    id=f"var_{formula.value}",
+                    name=formula.value.replace("_", " ").title(),
+                    variant_type=VariantType.HOOK,
+                    content={
+                        "formula": formula.value,
+                        "hook_text": hook.text,
+                        "format": format.value,
+                    },
+                ))
+
+        test = ABTest(
+            id=f"test_hook_{name.lower().replace(' ', '_')}_{datetime.utcnow().strftime('%Y%m%d')}",
+            name=name,
+            hypothesis=hypothesis,
+            variant_type=VariantType.HOOK,
+            fragrance_id=fragrance_id,
+            pillar=pillar,
+            content_type=content_type,
+            variants=variants,
+            primary_metric="engagement_rate",
+        )
+        self.tests[test.id] = test
+        return test
+
+    def create_caption_test(
+        self,
+        name: str,
+        fragrance_id: str,
+        pillar: CaptionPillar,
+        content_type: ContentType,
+        variations: int = 3,
+        hypothesis: str = "",
+    ) -> ABTest:
+        """Create A/B test for caption variations"""
+        if not hypothesis:
+            hypothesis = f"Different caption variations will produce different engagement rates for {fragrance_id}"
+
+        # Generate variants using caption writer
+        format_map = {
+            ContentType.FEED: CaptionFormat.FEED,
+            ContentType.REEL: CaptionFormat.REEL,
+            ContentType.CAROUSEL: CaptionFormat.CAROUSEL,
+        }
+
+        variants = []
+        for i in range(variations):
+            caption = self.caption_writer.generate_caption(
+                fragrance_id=fragrance_id,
+                pillar=pillar,
+                format=format_map.get(content_type, CaptionFormat.FEED),
+            )
+            variants.append(Variant(
+                id=f"var_caption_{i+1}",
+                name=f"Caption Variation {i+1}",
+                variant_type=VariantType.CAPTION,
+                content={
+                    "caption": caption.text,
+                    "hashtags": caption.hashtags,
+                    "hook": caption.hook_used,
+                    "cta": caption.cta_used,
+                },
+            ))
+
+        test = ABTest(
+            id=f"test_caption_{name.lower().replace(' ', '_')}_{datetime.utcnow().strftime('%Y%m%d')}",
+            name=name,
+            hypothesis=hypothesis,
+            variant_type=VariantType.CAPTION,
+            fragrance_id=fragrance_id,
+            pillar=pillar,
+            content_type=content_type,
+            variants=variants,
+        )
+        self.tests[test.id] = test
+        return test
+
+    def create_visual_test(
+        self,
+        name: str,
+        fragrance_id: str,
+        content_type: ContentType,
+        styles: list[VisualStyle],
+        hypothesis: str = "",
+    ) -> ABTest:
+        """Create A/B test for visual styles"""
+        if not hypothesis:
+            hypothesis = f"Different visual styles will produce different engagement rates for {fragrance_id}"
+
+        format_map = {
+            ContentType.FEED: VisualFormat.FEED_SQUARE,
+            ContentType.REEL: VisualFormat.REEL,
+            ContentType.CAROUSEL: VisualFormat.CAROUSEL,
+        }
+
+        variants = []
+        for style in styles:
+            prompt = self.visual_gen.generate_prompt(
+                fragrance_id=fragrance_id,
+                format=format_map.get(content_type, VisualFormat.FEED_SQUARE),
+                style=style,
+            )
+            variants.append(Variant(
+                id=f"var_visual_{style.value}",
+                name=style.value.replace("_", " ").title(),
+                variant_type=VariantType.VISUAL,
+                content={
+                    "style": style.value,
+                    "prompt": prompt.positive_prompt,
+                    "parameters": prompt.parameters,
+                },
+            ))
+
+        test = ABTest(
+            id=f"test_visual_{name.lower().replace(' ', '_')}_{datetime.utcnow().strftime('%Y%m%d')}",
+            name=name,
+            hypothesis=hypothesis,
+            variant_type=VariantType.VISUAL,
+            fragrance_id=fragrance_id,
+            content_type=content_type,
+            variants=variants,
+        )
+        self.tests[test.id] = test
+        return test
+
+    def create_time_test(
+        self,
+        name: str,
+        fragrance_id: str,
+        pillar: CaptionPillar,
+        content_type: ContentType,
+        time_slots: list[tuple[int, str]],  # (day_of_week, "HH:MM")
+        hypothesis: str = "",
+    ) -> ABTest:
+        """Create A/B test for posting times"""
+        if not hypothesis:
+            hypothesis = "Different posting times will produce different engagement rates"
+
+        variants = []
+        for i, (day, time_str) in enumerate(time_slots):
+            variants.append(Variant(
+                id=f"var_time_{i+1}",
+                name=f"{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][day]} {time_str}",
+                variant_type=VariantType.TIME,
+                content={
+                    "day_of_week": day,
+                    "time": time_str,
+                },
+            ))
+
+        test = ABTest(
+            id=f"test_time_{name.lower().replace(' ', '_')}_{datetime.utcnow().strftime('%Y%m%d')}",
+            name=name,
+            hypothesis=hypothesis,
+            variant_type=VariantType.TIME,
+            fragrance_id=fragrance_id,
+            pillar=pillar,
+            content_type=content_type,
+            variants=variants,
+        )
+        self.tests[test.id] = test
+        return test
+
+    def start_test(self, test_id: str, duration_days: int = 14) -> ABTest:
+        """Start an A/B test by creating posts for each variant"""
+        test = self.tests.get(test_id)
+        if not test:
+            raise ValueError(f"Test {test_id} not found")
+
+        if test.status != TestStatus.DRAFT:
+            raise ValueError(f"Test {test_id} is not in DRAFT status")
+
+        test.status = TestStatus.RUNNING
+        test.start_date = datetime.utcnow()
+        test.end_date = test.start_date + timedelta(days=duration_days)
+
+        # Create posts for each variant
+        for variant in test.variants:
+            # Schedule posts for this variant across the test period
+            # This would integrate with the content calendar
+            variant.metrics = {
+                "posts_created": 0,
+                "impressions": 0,
+                "engagements": 0,
+                "engagement_rate": 0.0,
+            }
+
+        return test
+
+    async def analyze_test(self, test_id: str) -> dict:
+        """Analyze test results with statistical significance"""
+        test = self.tests.get(test_id)
+        if not test:
+            raise ValueError(f"Test {test_id} not found")
+
+        if test.status not in [TestStatus.RUNNING, TestStatus.COMPLETED]:
+            raise ValueError(f"Test {test_id} has not been run")
+
+        # Fetch performance data for all variant posts
+        # This is simplified - in reality would query by variant metadata
+        variant_results = []
+
+        for variant in test.variants:
+            # In real implementation, would fetch posts tagged with this variant
+            # For now, simulate with placeholder
+            variant_results.append({
+                "variant_id": variant.id,
+                "variant_name": variant.name,
+                "sample_size": variant.metrics.get("posts_created", 0) * 1000,  # Simulated
+                "engagements": variant.metrics.get("engagements", 0),
+                "impressions": variant.metrics.get("impressions", 0),
+                "engagement_rate": variant.metrics.get("engagement_rate", 0),
+            })
+
+        # Statistical analysis
+        if len(variant_results) < 2:
+            return {"error": "Need at least 2 variants"}
+
+        # Find control (first variant) and treatment(s)
+        control = variant_results[0]
+        treatments = variant_results[1:]
+
+        results = {
+            "test_id": test_id,
+            "test_name": test.name,
+            "status": test.status.value,
+            "primary_metric": test.primary_metric,
+            "control": control,
+            "treatments": [],
+            "winner": None,
+            "significance": None,
+            "confidence_level": test.confidence_level,
+            "recommendation": "",
+        }
+
+        best_lift = 0
+        best_variant = None
+
+        for treatment in treatments:
+            # Calculate lift
+            if control["engagement_rate"] > 0:
+                lift = (treatment["engagement_rate"] - control["engagement_rate"]) / control["engagement_rate"]
+            else:
+                lift = 0
+
+            # Statistical significance (simplified z-test for proportions)
+            p1 = control["engagement_rate"]
+            p2 = treatment["engagement_rate"]
+            n1 = control["sample_size"]
+            n2 = treatment["sample_size"]
+
+            if n1 > 0 and n2 > 0:
+                pooled_p = (p1 * n1 + p2 * n2) / (n1 + n2)
+                se = math.sqrt(pooled_p * (1 - pooled_p) * (1/n1 + 1/n2))
+                if se > 0:
+                    z = (p2 - p1) / se
+                    # Two-tailed p-value
+                    p_value = 2 * (1 - 0.5 * (1 + math.erf(abs(z) / math.sqrt(2))))
+                    significant = p_value < (1 - test.confidence_level)
+                else:
+                    z = 0
+                    p_value = 1
+                    significant = False
+            else:
+                z = 0
+                p_value = 1
+                significant = False
+
+            treatment_result = {
+                **treatment,
+                "lift": lift,
+                "z_score": z,
+                "p_value": p_value,
+                "significant": significant,
+                "confidence_interval": self._calculate_ci(p1, p2, n1, n2, test.confidence_level),
+            }
+
+            results["treatments"].append(treatment_result)
+
+            if lift > best_lift and significant:
+                best_lift = lift
+                best_variant = treatment["variant_id"]
+
+        if best_variant:
+            results["winner"] = best_variant
+            results["significance"] = "statistically_significant"
+            results["recommendation"] = f"Implement variant {best_variant} ({best_lift:.1%} lift)"
+        else:
+            results["significance"] = "not_significant"
+            results["recommendation"] = "No statistically significant winner. Continue testing or increase sample size."
+
+        test.results = results
+        test.winner = results["winner"]
+        test.status = TestStatus.COMPLETED
+
+        return results
+
+    def _calculate_ci(self, p1: float, p2: float, n1: int, n2: int, confidence: float) -> tuple[float, float]:
+        """Calculate confidence interval for difference in proportions"""
+        diff = p2 - p1
+        se = math.sqrt(p1*(1-p1)/n1 + p2*(1-p2)/n2)
+        z = 1.96  # 95% confidence
+        if confidence == 0.99:
+            z = 2.576
+        elif confidence == 0.90:
+            z = 1.645
+
+        margin = z * se
+        return (diff - margin, diff + margin)
+
+    def calculate_required_sample_size(
+        self,
+        baseline_rate: float,
+        minimum_detectable_effect: float = 0.10,
+        confidence_level: float = 0.95,
+        power: float = 0.80,
+    ) -> int:
+        """Calculate required sample size per variant"""
+        # Simplified sample size calculation for proportions
+        # Using normal approximation
+        z_alpha = 1.96 if confidence_level == 0.95 else (2.576 if confidence_level == 0.99 else 1.645)
+        z_beta = 0.842 if power == 0.80 else (1.282 if power == 0.90 else 0.524)
+
+        p1 = baseline_rate
+        p2 = baseline_rate * (1 + minimum_detectable_effect)
+
+        pooled_p = (p1 + p2) / 2
+
+        n = (z_alpha * math.sqrt(2 * pooled_p * (1 - pooled_p)) +
+             z_beta * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))) ** 2 / (p2 - p1) ** 2
+
+        return math.ceil(n)
+
+    def get_test(self, test_id: str) -> ABTest | None:
+        return self.tests.get(test_id)
+
+    def list_tests(self, status: TestStatus | None = None) -> list[ABTest]:
+        tests = list(self.tests.values())
+        if status:
+            tests = [t for t in tests if t.status == status]
+        return tests
+
+
+class SequentialTester:
+    """Sequential testing for continuous optimization"""
+
+    def __init__(self, engine: ABTestEngine):
+        self.engine = engine
+        self.active_sequences: dict[str, list[str]] = {}  # fragrance -> test_ids
+
+    def start_optimization_sequence(
+        self,
+        fragrance_id: str,
+        pillar: CaptionPillar,
+        content_type: ContentType,
+    ) -> list[ABTest]:
+        """Start a sequence of tests to optimize a content piece"""
+        tests = []
+
+        # 1. Test hook formulas
+        hook_test = self.engine.create_hook_test(
+            name=f"Hook Optimization {fragrance_id} {pillar.value}",
+            fragrance_id=fragrance_id,
+            pillar=pillar,
+            content_type=content_type,
+            formulas=list(HookFormula),
+            hypothesis="Testing all hook formulas to find best performer",
+        )
+        tests.append(hook_test)
+
+        # 2. Test caption variations (after hook winner)
+        # Would be created after hook test completes
+
+        # 3. Test visual styles
+        visual_test = self.engine.create_visual_test(
+            name=f"Visual Optimization {fragrance_id}",
+            fragrance_id=fragrance_id,
+            content_type=content_type,
+            styles=[VisualStyle.LUXURY_EDITORIAL, VisualStyle.MOODY_ATMOSPHERIC, VisualStyle.NATURAL_ORGANIC],
+            hypothesis="Testing visual styles for engagement",
+        )
+        tests.append(visual_test)
+
+        # 4. Test posting times
+        time_test = self.engine.create_time_test(
+            name=f"Time Optimization {fragrance_id}",
+            fragrance_id=fragrance_id,
+            pillar=pillar,
+            content_type=content_type,
+            time_slots=[
+                (0, "12:00"), (2, "18:00"), (4, "12:00"), (5, "10:00"), (6, "11:00")
+            ],
+            hypothesis="Testing optimal posting times",
+        )
+        tests.append(time_test)
+
+        self.active_sequences[fragrance_id] = [t.id for t in tests]
+        return tests
+
+    async def run_next_in_sequence(self, fragrance_id: str) -> ABTest | None:
+        """Run the next test in sequence after previous completes"""
+        sequence = self.active_sequences.get(fragrance_id, [])
+        for test_id in sequence:
+            test = self.engine.get_test(test_id)
+            if test and test.status == TestStatus.DRAFT:
+                test = self.engine.start_test(test_id)
+                return test
+            if test and test.status == TestStatus.RUNNING:
+                # Check if completed
+                results = await self.engine.analyze_test(test_id)
+                if results.get("winner"):
+                    # Next test will be created with winner's parameters
+                    pass
+                return test
+        return None
+
+
+# Convenience functions
+def create_hook_ab_test(
+    fragrance_id: str,
+    pillar: str,
+    content_type: str,
+    formulas: list[str] = None,
+) -> ABTest:
+    # This would need the full engine setup
+    pass
+
+
+if __name__ == "__main__":
+    print("ABTesting module loaded.")
+    print("\nExample usage:")
+    print("  engine = ABTestEngine(calendar, tracker, hook_gen, caption_writer, visual_gen)")
+    print("  test = engine.create_hook_test('Hook Test', 'AMBER_NOIR', CaptionPillar.EDUCATIONAL, ContentType.REEL, [HookFormula.CURIOSITY_GAP, HookFormula.SENSORY_PROMISE])")
+    print("  engine.start_test(test.id)")
+    print("  # ... wait for data collection ...")
+    print("  results = await engine.analyze_test(test.id)")

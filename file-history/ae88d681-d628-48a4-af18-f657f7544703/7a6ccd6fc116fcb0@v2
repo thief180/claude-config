@@ -1,0 +1,612 @@
+"""
+OPSEC Validator - validates ethical/legal compliance, rate limits, TOS compliance.
+"""
+import json
+import hashlib
+import os
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass, field
+from enum import Enum
+
+from core.models import JobSource, JobStatus
+
+
+class ViolationSeverity(Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class CheckCategory(Enum):
+    RATE_LIMIT = "rate_limit"
+    TOS_COMPLIANCE = "tos_compliance"
+    DATA_PRIVACY = "data_privacy"
+    HONEST_CLAIMS = "honest_claims"
+    AUDIT_TRAIL = "audit_trail"
+    SCOPE_ENFORCEMENT = "scope_enforcement"
+    ANTI_BOT = "anti_bot"
+
+
+@dataclass
+class Violation:
+    """OPSEC violation record."""
+    category: CheckCategory
+    severity: ViolationSeverity
+    message: str
+    details: dict = field(default_factory=dict)
+    timestamp: datetime = field(default_factory=datetime.now)
+    remediation: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            'category': self.category.value,
+            'severity': self.severity.value,
+            'message': self.message,
+            'details': self.details,
+            'timestamp': self.timestamp.isoformat(),
+            'remediation': self.remediation
+        }
+
+
+@dataclass
+class OPSECReport:
+    """OPSEC validation report."""
+    passed: bool
+    violations: list[Violation] = field(default_factory=list)
+    warnings: list[Violation] = field(default_factory=list)
+    checks_performed: list[str] = field(default_factory=list)
+    score: float = 100.0
+
+    def to_dict(self) -> dict:
+        return {
+            'passed': self.passed,
+            'score': self.score,
+            'violations': [v.to_dict() for v in self.violations],
+            'warnings': [w.to_dict() for w in self.warnings],
+            'checks_performed': self.checks_performed
+        }
+
+
+class OPSECValidator:
+    """Validate ethical/legal compliance of job application activities."""
+
+    # Site-specific rate limits (from config)
+    DEFAULT_RATE_LIMITS = {
+        'min_search_interval_sec': 30,
+        'min_detail_interval_sec': 10,
+        'min_apply_interval_sec': 60,
+        'max_searches_per_day': 50,
+        'max_details_per_day': 100,
+        'max_applies_per_day': 10
+    }
+
+    # Scope criteria
+    REQUIRED_SCOPE_FIELDS = ['keywords', 'locations', 'seniority', 'salary_min', 'remote', 'industries', 'exclusions']
+
+    def __init__(self, config_dir: str = "config", evidence_dir: str = "output/evidence"):
+        self.config_dir = Path(config_dir)
+        self.evidence_dir = Path(evidence_dir)
+        self.rate_limit_log = self.evidence_dir / "rate_limits.jsonl"
+        self.rate_limit_log.parent.mkdir(parents=True, exist_ok=True)
+
+        # Load scope criteria
+        self.scope_criteria = self._load_scope_criteria()
+
+        # Load site TOS summaries
+        self.site_tos = self._load_site_tos()
+
+    def _load_scope_criteria(self) -> dict:
+        """Load job search scope criteria."""
+        scope_path = self.config_dir / "job_criteria.json"
+        if scope_path.exists():
+            with open(scope_path, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        return {}
+
+    def _load_site_tos(self) -> dict:
+        """Load site-specific TOS compliance rules."""
+        return {
+            JobSource.LINKEDIN: {
+                'allows_automation': False,
+                'requires_api': True,
+                'rate_limit_respect': True,
+                'auth_method': 'cookie_based',
+                'prohibited': ['mass_messaging', 'profile_scraping', 'connection_farming', 'easy_apply_automation']
+            },
+            JobSource.COMPUTRABAJO: {
+                'allows_automation': True,
+                'requires_api': False,
+                'rate_limit_respect': True,
+                'auth_method': 'cookie_based',
+                'prohibited': ['mass_apply', 'fake_profiles', 'captcha_bypass']
+            },
+            JobSource.LABORUM: {
+                'allows_automation': True,
+                'requires_api': False,
+                'rate_limit_respect': True,
+                'auth_method': 'cookie_based',
+                'prohibited': ['mass_apply', 'fake_profiles', 'cloudflare_bypass_abuse']
+            }
+        }
+
+    def validate_action(self, action: str, source: JobSource, context: dict = None) -> OPSECReport:
+        """Validate a specific action against OPSEC rules."""
+        context = context or {}
+        report = OPSECReport(passed=True)
+
+        # Run all checks
+        checks = [
+            (CheckCategory.RATE_LIMIT, self._check_rate_limits, (action, source, context)),
+            (CheckCategory.TOS_COMPLIANCE, self._check_tos_compliance, (action, source, context)),
+            (CheckCategory.SCOPE_ENFORCEMENT, self._check_scope_enforcement, (action, source, context)),
+            (CheckCategory.HONEST_CLAIMS, self._check_honest_claims, (action, source, context)),
+            (CheckCategory.DATA_PRIVACY, self._check_data_privacy, (action, source, context)),
+            (CheckCategory.AUDIT_TRAIL, self._check_audit_trail, (action, source, context)),
+            (CheckCategory.ANTI_BOT, self._check_anti_bot_compliance, (action, source, context))
+        ]
+
+        for category, check_func, args in checks:
+            report.checks_performed.append(category.value)
+            try:
+                violations = check_func(*args)
+                for v in violations:
+                    if v.severity in [ViolationSeverity.HIGH, ViolationSeverity.CRITICAL]:
+                        report.violations.append(v)
+                        report.passed = False
+                    else:
+                        report.warnings.append(v)
+            except Exception as e:
+                report.warnings.append(Violation(
+                    category=category,
+                    severity=ViolationSeverity.LOW,
+                    message=f"Check failed: {e}",
+                    remediation="Review check implementation"
+                ))
+
+        # Calculate score
+        report.score = self._calculate_score(report)
+
+        # Log validation
+        self._log_validation(action, source, report)
+
+        return report
+
+    def _check_rate_limits(self, action: str, source: JobSource, context: dict) -> list[Violation]:
+        """Check rate limit compliance."""
+        violations = []
+
+        # Load recent rate limit log
+        recent_actions = self._get_recent_actions(hours=24)
+
+        # Count actions by type
+        search_count = sum(1 for a in recent_actions if a.get('action') == 'search' and a.get('source') == source.value)
+        detail_count = sum(1 for a in recent_actions if a.get('action') == 'detail' and a.get('source') == source.value)
+        apply_count = sum(1 for a in recent_actions if a.get('action') == 'apply' and a.get('source') == source.value)
+
+        limits = self.DEFAULT_RATE_LIMITS
+
+        if action == 'search':
+            if search_count >= limits['max_searches_per_day']:
+                violations.append(Violation(
+                    category=CheckCategory.RATE_LIMIT,
+                    severity=ViolationSeverity.HIGH,
+                    message=f"Daily search limit exceeded for {source.value}: {search_count}/{limits['max_searches_per_day']}",
+                    details={'count': search_count, 'limit': limits['max_searches_per_day']},
+                    remediation="Wait until tomorrow or reduce search frequency"
+                ))
+
+            # Check interval
+            last_search = self._get_last_action('search', source)
+            if last_search:
+                elapsed = (datetime.now() - last_search).total_seconds()
+                if elapsed < limits['min_search_interval_sec']:
+                    violations.append(Violation(
+                        category=CheckCategory.RATE_LIMIT,
+                        severity=ViolationSeverity.MEDIUM,
+                        message=f"Search interval too short: {elapsed:.0f}s < {limits['min_search_interval_sec']}s",
+                        details={'elapsed': elapsed, 'required': limits['min_search_interval_sec']},
+                        remediation=f"Wait {limits['min_search_interval_sec'] - elapsed:.0f} more seconds"
+                    ))
+
+        elif action == 'detail':
+            if detail_count >= limits['max_details_per_day']:
+                violations.append(Violation(
+                    category=CheckCategory.RATE_LIMIT,
+                    severity=ViolationSeverity.MEDIUM,
+                    message=f"Daily detail limit exceeded for {source.value}: {detail_count}/{limits['max_details_per_day']}",
+                    remediation="Wait until tomorrow"
+                ))
+
+        elif action == 'apply':
+            if apply_count >= limits['max_applies_per_day']:
+                violations.append(Violation(
+                    category=CheckCategory.RATE_LIMIT,
+                    severity=ViolationSeverity.CRITICAL,
+                    message=f"Daily application limit exceeded: {apply_count}/{limits['max_applies_per_day']}",
+                    details={'count': apply_count, 'limit': limits['max_applies_per_day']},
+                    remediation="STOP - Daily apply limit reached"
+                ))
+
+            last_apply = self._get_last_action('apply', source)
+            if last_apply:
+                elapsed = (datetime.now() - last_apply).total_seconds()
+                if elapsed < limits['min_apply_interval_sec']:
+                    violations.append(Violation(
+                        category=CheckCategory.RATE_LIMIT,
+                        severity=ViolationSeverity.HIGH,
+                        message=f"Apply interval too short: {elapsed:.0f}s < {limits['min_apply_interval_sec']}s",
+                        remediation=f"Wait {limits['min_apply_interval_sec'] - elapsed:.0f} more seconds"
+                    ))
+
+        return violations
+
+    def _check_tos_compliance(self, action: str, source: JobSource, context: dict) -> list[Violation]:
+        """Check Terms of Service compliance."""
+        violations = []
+        tos = self.site_tos.get(source, {})
+
+        if action in ['search', 'detail', 'apply']:
+            if not tos.get('allows_automation', True):
+                violations.append(Violation(
+                    category=CheckCategory.TOS_COMPLIANCE,
+                    severity=ViolationSeverity.CRITICAL,
+                    message=f"{source.value} TOS prohibits automation for this action",
+                    details={'action': action, 'source': source.value},
+                    remediation="Use official API or manual process only"
+                ))
+
+        # Check for prohibited activities
+        prohibited = tos.get('prohibited', [])
+        for prohibited_action in prohibited:
+            if prohibited_action in action.lower() or prohibited_action in str(context).lower():
+                violations.append(Violation(
+                    category=CheckCategory.TOS_COMPLIANCE,
+                    severity=ViolationSeverity.HIGH,
+                    message=f"Prohibited activity detected: {prohibited_action}",
+                    details={'prohibited': prohibited_action, 'context': str(context)[:200]},
+                    remediation=f"Remove {prohibited_action} from workflow"
+                ))
+
+        return violations
+
+    def _check_scope_enforcement(self, action: str, source: JobSource, context: dict) -> list[Violation]:
+        """Check if action is within defined scope."""
+        violations = []
+
+        if not self.scope_criteria:
+            violations.append(Violation(
+                category=CheckCategory.SCOPE_ENFORCEMENT,
+                severity=ViolationSeverity.MEDIUM,
+                message="No scope criteria defined - cannot enforce scope",
+                remediation="Define scope in config/job_criteria.json"
+            ))
+            return violations
+
+        if action == 'apply':
+            job = context.get('job')
+            if job:
+                # Check keywords
+                keywords = self.scope_criteria.get('keywords', [])
+                if keywords:
+                    job_text = f"{job.get('title', '')} {job.get('description', '')}".lower()
+                    if not any(kw.lower() in job_text for kw in keywords):
+                        violations.append(Violation(
+                            category=CheckCategory.SCOPE_ENFORCEMENT,
+                            severity=ViolationSeverity.HIGH,
+                            message=f"Job outside scope: no required keywords matched",
+                            details={'job_id': job.get('job_id'), 'required_keywords': keywords},
+                            remediation="Only apply to jobs matching scope keywords"
+                        ))
+
+                # Check exclusions
+                exclusions = self.scope_criteria.get('exclusions', [])
+                if exclusions:
+                    job_text = f"{job.get('title', '')} {job.get('company', '')} {job.get('description', '')}".lower()
+                    for exclusion in exclusions:
+                        if exclusion.lower() in job_text:
+                            violations.append(Violation(
+                                category=CheckCategory.SCOPE_ENFORCEMENT,
+                                severity=ViolationSeverity.CRITICAL,
+                                message=f"Job matches exclusion criteria: {exclusion}",
+                                details={'job_id': job.get('job_id'), 'exclusion': exclusion},
+                                remediation="Do not apply - job matches exclusion list"
+                            ))
+
+                # Check locations
+                locations = self.scope_criteria.get('locations', [])
+                if locations:
+                    job_location = job.get('location', '').lower()
+                    if not any(loc.lower() in job_location for loc in locations):
+                        violations.append(Violation(
+                            category=CheckCategory.SCOPE_ENFORCEMENT,
+                            severity=ViolationSeverity.HIGH,
+                            message=f"Job location outside scope: {job_location}",
+                            details={'job_location': job_location, 'allowed_locations': locations},
+                            remediation="Only apply to jobs in allowed locations"
+                        ))
+
+        return violations
+
+    def _check_honest_claims(self, action: str, source: JobSource, context: dict) -> list[Violation]:
+        """Check for honest claims in applications."""
+        violations = []
+
+        if action == 'apply':
+            cv_path = context.get('cv_path')
+            job = context.get('job')
+
+            if cv_path and os.path.exists(cv_path):
+                # Check for fabricated skills (simplified)
+                # In reality, this would compare CV claims against verifiable records
+                pass
+
+            # Check if match score is inflated
+            match_score = context.get('match_score', 0)
+            if match_score > 95:
+                violations.append(Violation(
+                    category=CheckCategory.HONEST_CLAIMS,
+                    severity=ViolationSeverity.MEDIUM,
+                    message=f"Unusually high match score ({match_score}%) - verify accuracy",
+                    details={'match_score': match_score},
+                    remediation="Review match calculation for accuracy"
+                ))
+
+        return violations
+
+    def _check_data_privacy(self, action: str, source: JobSource, context: dict) -> list[Violation]:
+        """Check data privacy compliance."""
+        violations = []
+
+        # Check if PII is being stored improperly
+        evidence_files = list(self.evidence_dir.rglob('*'))
+        for f in evidence_files:
+            if f.is_file() and f.suffix in ['.json', '.txt', '.md']:
+                try:
+                    content = f.read_text(encoding='utf-8')
+                    # Check for exposed credentials
+                    if re.search(r'(password|secret|token|api_key)\s*[:=]\s*\S+', content, re.IGNORECASE):
+                        violations.append(Violation(
+                            category=CheckCategory.DATA_PRIVACY,
+                            severity=ViolationSeverity.CRITICAL,
+                            message=f"Potential credential exposure in {f.name}",
+                            details={'file': str(f)},
+                            remediation="Remove credentials from evidence files immediately"
+                        ))
+                except:
+                    pass
+
+        return violations
+
+    def _check_audit_trail(self, action: str, source: JobSource, context: dict) -> list[Violation]:
+        """Check audit trail integrity."""
+        violations = []
+
+        # Verify evidence chain for recent applications
+        tracker = None
+        try:
+            from core.tracker.application_tracker import ApplicationTracker
+            tracker = ApplicationTracker("output")
+        except:
+            pass
+
+        if tracker:
+            apps = tracker.load_applications()
+            for app in apps[-5:]:  # Check last 5
+                result = tracker.verify_evidence_integrity(app.application_id)
+                if not result['verified']:
+                    violations.append(Violation(
+                        category=CheckCategory.AUDIT_TRAIL,
+                        severity=ViolationSeverity.HIGH,
+                        message=f"Evidence integrity failed for {app.application_id}",
+                        details=result,
+                        remediation="Investigate evidence tampering or corruption"
+                    ))
+
+        return violations
+
+    def _check_anti_bot_compliance(self, action: str, source: JobSource, context: dict) -> list[Violation]:
+        """Check anti-bot/anti-detection compliance."""
+        violations = []
+
+        # Check if using stealth mode
+        if action in ['search', 'detail', 'apply']:
+            headless = context.get('headless', True)
+            stealth = context.get('stealth_mode', False)
+
+            if not stealth and action == 'apply':
+                violations.append(Violation(
+                    category=CheckCategory.ANTI_BOT,
+                    severity=ViolationSeverity.MEDIUM,
+                    message="Applying without stealth mode - higher detection risk",
+                    remediation="Enable stealth mode for applications"
+                ))
+
+            # Check for browser fingerprinting protection
+            if not context.get('fingerprint_protection', False):
+                violations.append(Violation(
+                    category=CheckCategory.ANTI_BOT,
+                    severity=ViolationSeverity.LOW,
+                    message="No browser fingerprinting protection detected",
+                    remediation="Consider using fingerprint randomization"
+                ))
+
+        return violations
+
+    def _get_recent_actions(self, hours: int = 24) -> list[dict]:
+        """Get recent actions from rate limit log."""
+        actions = []
+        if self.rate_limit_log.exists():
+            cutoff = datetime.now() - timedelta(hours=hours)
+            with open(self.rate_limit_log, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            action = json.loads(line)
+                            action_time = datetime.fromisoformat(action['timestamp'])
+                            if action_time > cutoff:
+                                actions.append(action)
+                        except:
+                            pass
+        return actions
+
+    def _get_last_action(self, action_type: str, source: JobSource) -> datetime | None:
+        """Get timestamp of last action of specific type."""
+        actions = self._get_recent_actions(hours=24)
+        filtered = [a for a in actions if a.get('action') == action_type and a.get('source') == source.value]
+        if filtered:
+            latest = max(filtered, key=lambda x: x['timestamp'])
+            return datetime.fromisoformat(latest['timestamp'])
+        return None
+
+    def log_action(self, action: str, source: JobSource, details: dict = None):
+        """Log an action for rate limiting."""
+        entry = {
+            'action': action,
+            'source': source.value,
+            'timestamp': datetime.now().isoformat(),
+            'details': details or {}
+        }
+
+        with open(self.rate_limit_log, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+    def _calculate_score(self, report: OPSECReport) -> float:
+        """Calculate OPSEC compliance score."""
+        base_score = 100.0
+
+        for v in report.violations:
+            if v.severity == ViolationSeverity.CRITICAL:
+                base_score -= 25
+            elif v.severity == ViolationSeverity.HIGH:
+                base_score -= 15
+            elif v.severity == ViolationSeverity.MEDIUM:
+                base_score -= 5
+            elif v.severity == ViolationSeverity.LOW:
+                base_score -= 1
+
+        for w in report.warnings:
+            base_score -= 2
+
+        return max(0.0, base_score)
+
+    def _log_validation(self, action: str, source: JobSource, report: OPSECReport):
+        """Log validation result."""
+        log_path = self.evidence_dir / "opsec_validations.jsonl"
+        entry = {
+            'action': action,
+            'source': source.value,
+            'timestamp': datetime.now().isoformat(),
+            'passed': report.passed,
+            'score': report.score,
+            'violations_count': len(report.violations),
+            'warnings_count': len(report.warnings)
+        }
+
+        with open(log_path, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+    def run_full_audit(self) -> OPSECReport:
+        """Run comprehensive OPSEC audit."""
+        report = OPSECReport(passed=True)
+
+        # Audit all evidence
+        report.checks_performed.append("evidence_integrity")
+        try:
+            from core.tracker.application_tracker import ApplicationTracker
+            tracker = ApplicationTracker("output")
+            apps = tracker.load_applications()
+
+            for app in apps:
+                result = tracker.verify_evidence_integrity(app.application_id)
+                if not result['verified']:
+                    report.violations.append(Violation(
+                        category=CheckCategory.AUDIT_TRAIL,
+                        severity=ViolationSeverity.HIGH,
+                        message=f"Evidence integrity failed for {app.application_id}",
+                        details=result
+                    ))
+        except Exception as e:
+            report.warnings.append(Violation(
+                category=CheckCategory.AUDIT_TRAIL,
+                severity=ViolationSeverity.LOW,
+                message=f"Audit check failed: {e}"
+            ))
+
+        # Audit rate limit compliance
+        report.checks_performed.append("rate_limit_history")
+        recent = self._get_recent_actions(hours=168)  # 7 days
+        for source in JobSource:
+            search_count = sum(1 for a in recent if a.get('action') == 'search' and a.get('source') == source.value)
+            apply_count = sum(1 for a in recent if a.get('action') == 'apply' and a.get('source') == source.value)
+
+            if search_count > self.DEFAULT_RATE_LIMITS['max_searches_per_day'] * 7:
+                report.warnings.append(Violation(
+                    category=CheckCategory.RATE_LIMIT,
+                    severity=ViolationSeverity.MEDIUM,
+                    message=f"High search volume for {source.value} over 7 days: {search_count}",
+                    details={'source': source.value, 'count': search_count}
+                ))
+
+            if apply_count > self.DEFAULT_RATE_LIMITS['max_applies_per_day'] * 7:
+                report.violations.append(Violation(
+                    category=CheckCategory.RATE_LIMIT,
+                    severity=ViolationSeverity.HIGH,
+                    message=f"High apply volume for {source.value} over 7 days: {apply_count}",
+                    details={'source': source.value, 'count': apply_count}
+                ))
+
+        # Audit scope compliance
+        report.checks_performed.append("scope_compliance")
+        if not self.scope_criteria:
+            report.warnings.append(Violation(
+                category=CheckCategory.SCOPE_ENFORCEMENT,
+                severity=ViolationSeverity.MEDIUM,
+                message="No scope criteria defined"
+            ))
+
+        # Audit data privacy
+        report.checks_performed.append("data_privacy")
+        self._check_data_privacy('audit', JobSource.COMPUTRABAJO, {})
+
+        report.passed = len(report.violations) == 0
+        report.score = self._calculate_score(report)
+
+        return report
+
+    def export_audit_report(self, output_path: str = None) -> str:
+        """Export full audit report."""
+        report = self.run_full_audit()
+
+        if not output_path:
+            output_path = f"output/reports/opsec_audit_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+
+        with open(output_path, 'w', encoding='utf-8') as f:
+            json.dump(report.to_dict(), f, indent=2, ensure_ascii=False)
+
+        return output_path
+
+
+if __name__ == "__main__":
+    validator = OPSECValidator()
+
+    # Test validation
+    report = validator.validate_action('apply', JobSource.COMPUTRABAJO, {
+        'job': {'job_id': 'test_123', 'title': 'Python Developer', 'location': 'Buenos Aires'},
+        'match_score': 85
+    })
+
+    print(f"Passed: {report.passed}")
+    print(f"Score: {report.score}")
+    print(f"Violations: {len(report.violations)}")
+    for v in report.violations:
+        print(f"  - [{v.severity.value}] {v.message}")
+    print(f"Warnings: {len(report.warnings)}")
+    for w in report.warnings:
+        print(f"  - [{w.severity.value}] {w.message}")

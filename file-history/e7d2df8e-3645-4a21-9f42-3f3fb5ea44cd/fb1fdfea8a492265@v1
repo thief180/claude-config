@@ -1,0 +1,55 @@
+﻿import { Router, Request, Response } from '\''express'\'';
+import { prisma } from '\''@kbeauty/database'\'';
+import { checkCacheHealth } from '\''../lib/cache'\'';
+import { checkDatabaseHealth } from '\''../lib/database'\'';
+import { logger } from '\''../lib/logger'\'';
+
+export const healthRoutes = Router();
+
+healthRoutes.get('\''/health'\'', async (req: Request, res: Response) => {
+  res.status(200).json({ status: '\''ok'\'', timestamp: new Date().toISOString(), uptime: process.uptime(), version: process.env.npm_package_version || '\''1.0.0'\'' });
+});
+
+healthRoutes.get('\''/health/detailed'\'', async (req: Request, res: Response) => {
+  const start = Date.now();
+  const checks = await Promise.allSettled([checkDatabase(), checkCache(), checkRedis(), checkDiskSpace(), checkMemory()]);
+  const results = {
+    database: checks[0].status === '\''fulfilled'\'' ? checks[0].value : { status: '\''unhealthy'\'', error: checks[0].reason?.message },
+    cache: checks[1].status === '\''fulfilled'\'' ? checks[1].value : { status: '\''unhealthy'\'', error: checks[1].reason?.message },
+    redis: checks[2].status === '\''fulfilled'\'' ? checks[2].value : { status: '\''unhealthy'\'', error: checks[2].reason?.message },
+    disk: checks[3].status === '\''fulfilled'\'' ? checks[3].value : { status: '\''unhealthy'\'', error: checks[3].reason?.message },
+    memory: checks[4].status === '\''fulfilled'\'' ? checks[4].value : { status: '\''unhealthy'\'', error: checks[4].reason?.message },
+  };
+  const allHealthy = Object.values(results).every(r => r.status === '\''healthy'\'');
+  const statusCode = allHealthy ? 200 : 503;
+  res.status(statusCode).json({ status: allHealthy ? '\''healthy'\'' : '\''unhealthy'\'', timestamp: new Date().toISOString(), uptime: process.uptime(), version: process.env.npm_package_version || '\''1.0.0'\'', checks: results, responseTime: Date.now() - start });
+});
+
+healthRoutes.get('\''/health/ready'\'', async (req: Request, res: Response) => {
+  try { await prisma.$queryRaw`SELECT 1`; const cacheHealth = await checkCacheHealth(); if (cacheHealth.status !== '\''healthy'\'') { return res.status(503).json({ status: '\''not ready'\'', reason: '\''Cache unhealthy'\'', timestamp: new Date().toISOString() }); } res.status(200).json({ status: '\''ready'\'', timestamp: new Date().toISOString() }); }
+  catch (error) { logger.error({ err: error }, '\''Readiness check failed'\''); res.status(503).json({ status: '\''not ready'\'', reason: '\''Database unavailable'\'', timestamp: new Date().toISOString() }); }
+});
+
+healthRoutes.get('\''/health/live'\'', async (req: Request, res: Response) => { res.status(200).json({ status: '\''alive'\'', timestamp: new Date().toISOString(), uptime: process.uptime() }); });
+
+healthRoutes.get('\''/metrics'\'', async (req: Request, res: Response) => {
+  try { const metrics = await collectMetrics(); res.set('\''Content-Type'\'', '\''text/plain; version=0.0.4; charset=utf-8'\''); res.send(metrics); }
+  catch (error) { logger.error({ err: error }, '\''Metrics collection failed'\''); res.status(500).send('\''# Error collecting metrics'\''); }
+});
+
+async function checkDatabase() { const start = Date.now(); try { await prisma.$queryRaw`SELECT 1`; const latency = Date.now() - start; const pool = (prisma as any)._engineConfig?.connectionLimit || 10; return { status: '\''healthy'\'', latency, connections: { active: 0, idle: 0, total: pool } }; } catch (error) { return { status: '\''unhealthy'\'', error: error instanceof Error ? error.message : '\''Unknown error'\'' }; } }
+async function checkCache() { return checkCacheHealth(); }
+async function checkRedis() { const start = Date.now(); try { const { createClient } = await import('\''redis'\''); const client = createClient({ url: process.env.REDIS_URL || '\''redis://localhost:6379'\'' }); await client.connect(); await client.ping(); await client.quit(); return { status: '\''healthy'\'', latency: Date.now() - start }; } catch (error) { return { status: '\''unhealthy'\'', error: error instanceof Error ? error.message : '\''Unknown error'\'' }; } }
+async function checkDiskSpace() { try { const { statfs } = await import('\''fs/promises'\''); const stats = await statfs('\''/'\''); const total = stats.blocks * stats.bsize; const free = stats.bfree * stats.bsize; const used = total - free; const usagePercent = (used / total) * 100; return { status: usagePercent > 90 ? '\''warning'\'' : usagePercent > 95 ? '\''critical'\'' : '\''healthy'\'', total: formatBytes(total), used: formatBytes(used), free: formatBytes(free), usagePercent: usagePercent.toFixed(2) }; } catch (error) { return { status: '\''unknown'\'', error: '\''Could not check disk space'\'' }; } }
+async function checkMemory() { const usage = process.memoryUsage(); const totalMemory = require('\''os'\'').totalmem(); const freeMemory = require('\''os'\'').freemem(); const usedMemory = totalMemory - freeMemory; const usagePercent = (usedMemory / totalMemory) * 100; return { status: usagePercent > 90 ? '\''warning'\'' : usagePercent > 95 ? '\''critical'\'' : '\''healthy'\'', process: { rss: formatBytes(usage.rss), heapUsed: formatBytes(usage.heapUsed), heapTotal: formatBytes(usage.heapTotal), external: formatBytes(usage.external) }, system: { total: formatBytes(totalMemory), free: formatBytes(freeMemory), used: formatBytes(usedMemory), usagePercent: usagePercent.toFixed(2) } }; }
+function formatBytes(bytes: number): string { if (bytes === 0) return '\''0 B'\''; const k = 1024; const sizes = ['\''B'\'', '\''KB'\'', '\''MB'\'', '\''GB'\'', '\''TB'\'']; const i = Math.floor(Math.log(bytes) / Math.log(k)); return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + '\'' '\'' + sizes[i]; }
+async function collectMetrics(): Promise<string> {
+  const lines: string[] = []; const memUsage = process.memoryUsage();
+  lines.push('\''# HELP process_memory_bytes Memory usage in bytes'\''); lines.push('\''# TYPE process_memory_bytes gauge'\''); lines.push(`process_memory_bytes{type="rss"} ${memUsage.rss}`); lines.push(`process_memory_bytes{type="heapUsed"} ${memUsage.heapUsed}`); lines.push(`process_memory_bytes{type="heapTotal"} ${memUsage.heapTotal}`); lines.push(`process_memory_bytes{type="external"} ${memUsage.external}`);
+  lines.push('\''# HELP process_uptime_seconds Process uptime in seconds'\''); lines.push('\''# TYPE process_uptime_seconds gauge'\''); lines.push(`process_uptime_seconds ${process.uptime()}`);
+  const cpuUsage = process.cpuUsage(); lines.push('\''# HELP process_cpu_seconds_total Total CPU time in seconds'\''); lines.push('\''# TYPE process_cpu_seconds_total counter'\''); lines.push(`process_cpu_seconds_total{type="user"} ${cpuUsage.user / 1e6}`); lines.push(`process_cpu_seconds_total{type="system"} ${cpuUsage.system / 1e6}`);
+  lines.push('\''# HELP nodejs_eventloop_lag_seconds Event loop lag in seconds'\''); lines.push('\''# TYPE nodejs_eventloop_lag_seconds gauge'\''); lines.push('\''nodejs_eventloop_lag_seconds 0'\'');
+  lines.push('\''# HELP database_connections_active Active database connections'\''); lines.push('\''# TYPE database_connections_active gauge'\''); lines.push('\''database_connections_active 0'\'');
+  lines.push('\''# HELP http_requests_total Total HTTP requests'\''); lines.push('\''# TYPE http_requests_total counter'\''); lines.push('\''http_requests_total{method="GET",status="200"} 0'\'');
+  return lines.join('\''\n'\'') + '\''\n'\'';
+}

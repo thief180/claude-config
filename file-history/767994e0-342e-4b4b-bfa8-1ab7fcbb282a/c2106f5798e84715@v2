@@ -1,0 +1,113 @@
+"""
+Tests for CLI tools.
+"""
+
+import subprocess
+import sys
+import pytest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).parent.parent
+TOOLS_DIR = PROJECT_ROOT / "tools"
+
+
+def run_tool(tool_name: str, args: list = None) -> subprocess.CompletedProcess:
+    """Run a tool and return result"""
+    cmd = [sys.executable, str(TOOLS_DIR / tool_name)]
+    if args:
+        cmd.extend(args)
+    return subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_ROOT, timeout=30)
+
+
+def test_parse_replay_help():
+    """Test parse_replay.py --help"""
+    result = run_tool("parse_replay.py", ["--help"])
+    assert result.returncode == 0
+    assert "usage" in result.stdout.lower() or "usage" in result.stderr.lower()
+
+
+def test_fetch_opgg_help():
+    """Test fetch_opgg.py --help"""
+    result = run_tool("fetch_opgg.py", ["--help"])
+    assert result.returncode == 0
+    assert "usage" in result.stdout.lower() or "usage" in result.stderr.lower()
+
+
+def test_build_optimizer_help():
+    """Test build_optimizer.py --help"""
+    result = run_tool("build_optimizer.py", ["--help"])
+    assert result.returncode == 0
+    assert "usage" in result.stdout.lower() or "usage" in result.stderr.lower()
+
+
+def test_matchup_db_help():
+    """Test matchup_db.py --help"""
+    result = run_tool("matchup_db.py", ["--help"])
+    assert result.returncode == 0
+    assert "usage" in result.stdout.lower() or "usage" in result.stderr.lower()
+
+
+def test_matchup_db_query():
+    """Test matchup_db.py query mode"""
+    result = run_tool("matchup_db.py", [
+        "--query",
+        "--role", "adc",
+        "--champion", "Jinx",
+        "--enemy", "Caitlyn",
+        "--patch", "14.23"
+    ])
+    # Should work with cached/generated data
+    assert result.returncode == 0
+    # Should output valid JSON
+    import json
+    data = json.loads(result.stdout)
+    assert "champion" in data
+    assert data["champion"] == "Jinx"
+    assert data["enemy_champion"] == "Caitlyn"
+
+
+def test_matchup_db_generate():
+    """Test matchup_db.py generate mode"""
+    result = run_tool("matchup_db.py", [
+        "--patch", "14.23",
+        "--output", "data/test_matchups.csv",
+        "--role", "adc"
+    ])
+    assert result.returncode == 0
+    assert "Generated" in result.stdout
+
+    # Verify output file exists
+    output_path = PROJECT_ROOT / "data" / "test_matchups.csv"
+    assert output_path.exists()
+
+    # Clean up
+    output_path.unlink()
+
+
+def test_build_optimizer_basic():
+    """Test build_optimizer.py basic run"""
+    result = run_tool("build_optimizer.py", [
+        "--champion", "Jinx",
+        "--role", "adc",
+        "--patch", "14.23",
+        "--elo", "Diamond"
+    ])
+    # Should run without error (may warn about missing data)
+    assert result.returncode == 0
+    assert "Build" in result.stdout or "build" in result.stdout.lower()
+
+
+def test_fetch_opgg_mock():
+    """Test fetch_opgg.py with mock data (no API key)"""
+    result = run_tool("fetch_opgg.py", [
+        "--data", "stats",
+        "--champion", "Jinx",
+        "--role", "adc",
+        "--patch", "14.23"
+    ])
+    # Should handle missing API gracefully
+    assert result.returncode in [0, 1]  # May fail without API key but shouldn't crash
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

@@ -1,0 +1,22 @@
+{
+  "overseer": {
+    "method": "github-repo-owner"
+  },
+  "alerts": {
+    "on_crash": true,
+    "on_rate_limit": true,
+    "on_pipeline_failure": true,
+    "on_completion": true,
+    "on_watchdog_relaunch": true
+  },
+  "pipeline": {
+    "max_attempts_per_step": 3,
+    "skip_brainstorm_for_issues": true,
+    "auto_merge": false,
+    "completion_integrity": false
+  },
+  "budget": {
+    "window_type": "5h",
+    "cooldown_padding_minutes": 60
+  }
+}

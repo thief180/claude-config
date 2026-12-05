@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+Hook PreToolUse (Write/Edit): Valida que CV/CL generados no inventen skills/experiencia.
+Compara output contra cv/structured_cv.json — solo reordenar/reformular permitido.
+Exit 2 = bloqueo, Exit 0 = permitir.
+"""
+import json, sys, re
+from pathlib import Path
+from difflib import SequenceMatcher
+
+CV_STRUCTURED = Path("cv/structured_cv.json")
+
+# Skills conocidas del CV (se cargan dinámicamente)
+def load_cv_skills():
+    if not CV_STRUCTURED.exists():
+        return set()
+    cv = json.loads(CV_STRUCTURED.read_text())
+    skills = set()
+    for cat in ["languages", "frameworks", "tools", "cloud", "databases", "soft_skills", "other"]:
+        for s in cv.get("skills", {}).get(cat, []):
+            skills.add(s.lower())
+    # También extraer de experience technologies
+    for exp in cv.get("experience", []):
+        for tech in exp.get("technologies", []):
+            skills.add(tech.lower())
+    # Projects tech_stack
+    for proj in cv.get("projects", []):
+        for tech in proj.get("tech_stack", []):
+            skills.add(tech.lower())
+    return skills
+
+# Extraer skills mencionados en texto
+def extract_skills_from_text(text: str) -> set:
+    # Patrones comunes de skills en CV/CL
+    skill_patterns = [
+        r"\b(python|javascript|typescript|html|css|sql|java|c\+\+|c#|go|rust|php|ruby)\b",
+        r"\b(react|vue|angular|svelte|astro|next\.js|nuxt)\b",
+        r"\b(tailwind|bootstrap|sass|less|styled-components)\b",
+        r"\b(node\.?js|express|fastapi|django|flask|spring|laravel)\b",
+        r"\b(postgresql|mysql|mongodb|redis|sqlite|elasticsearch)\b",
+        r"\b(docker|kubernetes|aws|azure|gcp|terraform|ansible)\b",
+        r"\b(git|github|gitlab|ci/cd|jenkins|github actions)\b",
+        r"\b(linux|bash|vim|vscode|jira|confluence|notion)\b",
+        r"\b(agile|scrum|kanban|tdd|bdd|pair programming)\b",
+        r"\b(arduino|esp32|iot|embedded|c|c\+\+)\b",
+        r"\b(wordpress|shopify|webflow|framer)\b",
+        r"\b(whatsapp\s*api|twilio|sendgrid|mailgun)\b",
+    ]
+    found = set()
+    text_lower = text.lower()
+    for pat in skill_patterns:
+        for match in re.finditer(pat, text_lower):
+            found.add(match.group(1))
+    return found
+
+def similarity(a: str, b: str) -> float:
+    return SequenceMatcher(None, a.lower(), b.lower()).ratio()
+
+def find_best_match(skill: str, known_skills: set, threshold: float = 0.85) -> str | None:
+    """Encontrar skill conocida más similar (para detectar typos/variaciones)"""
+    best = None
+    best_score = 0
+    for known in known_skills:
+        score = similarity(skill, known)
+        if score > best_score and score >= threshold:
+            best_score = score
+            best = known
+    return best
+
+def main():
+    try:
+        input_data = json.load(sys.stdin)
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+        file_path = tool_input.get("file_path", "")
+        content = tool_input.get("content", "") or tool_input.get("new_string", "")
+    except Exception:
+        sys.exit(0)
+
+    # Solo validar archivos en tailored/ (CVs y CLs generados)
+    if not file_path.startswith("tailored/"):
+        sys.exit(0)
+
+    if not content.strip():
+        sys.exit(0)
+
+    known_skills = load_cv_skills()
+    if not known_skills:
+        print("[WARNING] No structured CV loaded, skipping OPSEC write validation", file=sys.stderr)
+        sys.exit(0)
+
+    # Extraer skills del contenido generado
+    found_skills = extract_skills_from_text(content)
+
+    # Verificar cada skill encontrada
+    invented_skills = []
+    for skill in found_skills:
+        if skill in known_skills:
+            continue
+        # Buscar match fuzzy (typos, variaciones)
+        match = find_best_match(skill, known_skills)
+        if match:
+            continue  # Es variación de skill conocida
+        invented_skills.append(skill)
+
+    if invented_skills:
+        print(f"[BLOCKED] Invented skills detected in {file_path}: {invented_skills}", file=sys.stderr)
+        print(f"Known skills: {sorted(known_skills)}", file=sys.stderr)
+        # Log para auditoría
+        with open("logs/opsec.log", "a") as f:
+            f.write(json.dumps({
+                "timestamp": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+                "check": "invented_skills",
+                "file": file_path,
+                "invented": invented_skills,
+                "status": "blocked"
+            }) + "\n")
+        sys.exit(2)
+
+    # Verificar que no hay claims de experiencia falsos (años, roles, empresas)
+    # Patrones: "X years of experience in Y", "led team of N", "managed budget of $X"
+    exp_patterns = [
+        (r"(\d+)\+?\s*years?\s*(?:of\s*)?experience\s+in\s+([\w\s\+\#\.]+)", "years_experience"),
+        (r"led\s+a\s+team\s+of\s+(\d+)", "team_size"),
+        (r"managed\s+(?:a\s+)?budget\s+of\s+\$?([\d,\.]+)", "budget"),
+        (r"(senior|lead|principal|staff|architect)\s+(?:engineer|developer|developer)", "seniority_claim"),
+    ]
+    cv = json.loads(CV_STRUCTURED.read_text())
+    total_years = cv.get("personal", {}).get("years_experience", 0)
+    max_team = max([e.get("team_size", 0) for e in cv.get("experience", []) if e.get("team_size")], default=0)
+
+    false_claims = []
+    for pattern, claim_type in exp_patterns:
+        for match in re.finditer(pattern, content, re.IGNORECASE):
+            if claim_type == "years_experience":
+                claimed_years = int(match.group(1))
+                skill = match.group(2).strip()
+                if claimed_years > total_years + 2:  # Tolerancia 2 años
+                    false_claims.append(f"Claimed {claimed_years} years in {skill} (CV has {total_years} total)")
+            elif claim_type == "team_size":
+                claimed = int(match.group(1))
+                if claimed > max_team + 2:
+                    false_claims.append(f"Claimed team size {claimed} (CV max {max_team})")
+
+    if false_claims:
+        print(f"[BLOCKED] False experience claims in {file_path}: {false_claims}", file=sys.stderr)
+        with open("logs/opsec.log", "a") as f:
+            f.write(json.dumps({
+                "timestamp": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+                "check": "false_claims",
+                "file": file_path,
+                "claims": false_claims,
+                "status": "blocked"
+            }) + "\n")
+        sys.exit(2)
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()

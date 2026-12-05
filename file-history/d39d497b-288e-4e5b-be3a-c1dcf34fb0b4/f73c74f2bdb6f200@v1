@@ -1,0 +1,100 @@
+﻿[package]
+name = "netsword-agents"
+version = "0.1.0"
+edition = "2021"
+description = "Agent framework for netsword network protection suite"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# Core dependencies
+tokio = { workspace = true, features = ["full", "tracing"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+uuid = { workspace = true }
+chrono = { workspace = true }
+
+# Configuration
+figment = { workspace = true }
+config = { version = "0.13", features = ["toml"] }
+
+# Communication
+tonic = { version = "0.10", optional = true }
+prost = { version = "0.12", optional = true }
+prost-types = { version = "0.12", optional = true }
+tower = { version = "0.4", optional = true }
+tower-http = { version = "0.5", features = ["cors", "trace", "fs"], optional = true }
+axum = { version = "0.7", features = ["ws", "json", "multipart"], optional = true }
+hyper = { version = "1.1", features = ["full"], optional = true }
+hyper-tungstenite = { version = "0.9", optional = true }
+
+# Message bus
+async-nats = { version = "0.36", optional = true }
+lapin = { version = "4.13", optional = true }
+rdkafka = { version = "0.35", optional = true }
+
+# Storage
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "migrate"], optional = true }
+redis = { version = "0.23", features = ["tokio-comp", "connection-manager", "script"], optional = true }
+rocksdb = { version = "0.21", optional = true }
+
+# Security
+ring = "0.17"
+rustls = { version = "0.23", features = ["aws_lc_rs", "std"] }
+webpki = "0.22"
+x509-parser = "0.17"
+rcgen = "0.13"
+jsonwebtoken = "9.2"
+argon2 = "0.5"
+base64 = "0.21"
+base32 = "0.5"
+secrecy = "0.8"
+zeroize = "1.7"
+
+# Utilities
+clap = { workspace = true }
+clap-verbosity-flag = "0.4"
+indicatif = "0.17"
+console = "0.15"
+colored = "2.0"
+once_cell = "1.19"
+parking_lot = { workspace = true }
+dashmap = { workspace = true }
+indexmap = "2.0"
+smallvec = "1.11"
+bytes = { workspace = true }
+futures = "0.3"
+pin-project = "1.1"
+async-trait = { workspace = true }
+downcast-rs = "1.2"
+
+# Metrics
+prometheus = "0.13"
+metrics = "0.21"
+metrics-exporter-prometheus = "0.12"
+
+# Testing
+#[dev-dependencies]
+tokio-test = "0.4"
+mockall = { workspace = true }
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
+[build-dependencies]
+prost-build = "0.12"
+tonic-build = "0.10"
+
+[features]
+default = ["grpc", "nats", "redis", "postgres", "rocksdb"]
+grpc = ["dep:tonic", "dep:prost", "dep:tower", "dep:tower-http", "dep:axum", "dep:hyper", "dep:hyper-tungstenite"]
+nats = ["dep:async-nats"]
+rabbitmq = ["dep:lapin"]
+kafka = ["dep:rdkafka"]
+redis = ["dep:redis"]
+postgres = ["dep:sqlx"]
+sqlite = ["dep:sqlx"]
+rocksdb = ["dep:rocksdb"]
+full = ["grpc", "nats", "rabbitmq", "kafka", "redis", "postgres", "rocksdb"]

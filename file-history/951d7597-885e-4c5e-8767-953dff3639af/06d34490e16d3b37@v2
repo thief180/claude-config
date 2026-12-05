@@ -1,0 +1,157 @@
+//! Hot reload manager for detection rules
+
+use anyhow::Result;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::time::interval;
+use tracing::{debug, info, warn};
+
+use crate::engine::DetectionEngine;
+use crate::types::HotReloadConfig;
+
+/// Hot reload manager
+pub struct HotReloadManager {
+    config: HotReloadConfig,
+    engine: Arc<DetectionEngine>,
+    shutdown_tx: Option<mpsc::Sender<()>>,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl HotReloadManager {
+    /// Create a new hot reload manager
+    pub async fn new(config: HotReloadConfig, engine: Arc<DetectionEngine>) -> Result<Self> {
+        Ok(Self {
+            config,
+            engine,
+            shutdown_tx: None,
+            handle: None,
+        })
+    }
+
+    /// Start the hot reload watcher
+    pub async fn start(&mut self) -> Result<()> {
+        if self.handle.is_some() {
+            return Ok(());
+        }
+
+        let (shutdown_tx, mut shutdown_rx) = mpsc::channel(1);
+        self.shutdown_tx = Some(shutdown_tx);
+
+        let config = self.config.clone();
+        let engine = self.engine.clone();
+
+        let handle = tokio::spawn(async move {
+            Self::watch_loop(config, engine, &mut shutdown_rx).await;
+        });
+
+        self.handle = Some(handle);
+        info!("Hot reload manager started");
+        Ok(())
+    }
+
+    /// Stop the hot reload watcher
+    pub async fn shutdown(&mut self) -> Result<()> {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(()).await;
+        }
+
+        if let Some(handle) = self.handle.take() {
+            handle.await?;
+        }
+
+        info!("Hot reload manager stopped");
+        Ok(())
+    }
+
+    async fn watch_loop(
+        config: HotReloadConfig,
+        engine: Arc<DetectionEngine>,
+        shutdown_rx: &mut mpsc::Receiver<()>,
+    ) {
+        let mut debounce_timer = interval(Duration::from_millis(config.debounce_ms));
+        debounce_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut watch_interval = interval(Duration::from_millis(config.watch_interval_ms));
+        watch_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut pending_reload = false;
+
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.recv() => {
+                    debug!("Hot reload watch loop received shutdown signal");
+                    break;
+                }
+                _ = debounce_timer.tick() => {
+                    if pending_reload {
+                        debug!("Debounce timer fired, reloading rules");
+                        if let Err(e) = engine.reload().await {
+                            warn!("Hot reload failed: {}", e);
+                        }
+                        pending_reload = false;
+                    }
+                }
+                _ = watch_interval.tick() => {
+                    if Self::check_for_changes(&config).await {
+                        debug!("File changes detected, scheduling reload");
+                        pending_reload = true;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn check_for_changes(config: &HotReloadConfig) -> bool {
+        // In a real implementation, this would use notify crate to watch files
+        // For now, we'll just return false to avoid constant reloads
+        false
+    }
+}
+
+/// File watcher using notify crate
+pub struct FileWatcher {
+    watcher: notify::RecommendedWatcher,
+    rx: std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
+}
+
+impl FileWatcher {
+    /// Create a new file watcher for the given paths
+    pub fn new(paths: Vec<PathBuf>) -> Result<Self> {
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let mut watcher = notify::recommended_watcher(tx)?;
+
+        for path in paths {
+            if path.exists() {
+                watcher.watch(&path, notify::RecursiveMode::Recursive)?;
+            }
+        }
+
+        Ok(Self { watcher, rx })
+    }
+
+    /// Check for file changes (non-blocking)
+    pub fn check_changes(&self) -> bool {
+        while let Ok(event) = self.rx.try_recv() {
+            if let Ok(event) = event {
+                if matches!(event.kind, notify::EventKind::Modify(_) | notify::EventKind::Create(_) | notify::EventKind::Remove(_)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_hot_reload_manager() {
+        let config = HotReloadConfig::default();
+        // Would need a real engine for full test
+    }
+}

@@ -1,0 +1,35 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - JWT_SECRET=${JWT_SECRET}
+      - HF_TOKEN=${HF_TOKEN}
+      - NVIDIA_NIM_API_KEY=${NVIDIA_NIM_API_KEY}
+      - RUNCOMFY_TOKEN=${RUNCOMFY_TOKEN}
+      - PORT=3000
+      - FCC_CLAUDE_CMD=claude
+      - CLAUDE_CONFIG_DIR=/home/node/.claude
+      - HOME=/home/node
+    volumes:
+      - ./data:/app/data
+      - ./public:/app/public
+      - claude-config:/home/node/.claude
+    restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+      - 8.8.4.4
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  claude-config:

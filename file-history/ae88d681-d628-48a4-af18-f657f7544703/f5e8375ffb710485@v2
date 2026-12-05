@@ -1,0 +1,73 @@
+# Aplicación: {{application_id}} — {{title}} en {{company}}
+
+**Estado:** {{status}} | **Match Score:** {{match_score}}/100 | **Aplicada:** {{applied_at}}
+**Job ID:** {{job_id}} | **LinkedIn App ID:** {{linkedin_application_id}}
+
+---
+
+## Job Details
+- **Título:** {{title}}
+- **Empresa:** {{company}}
+- **Ubicación:** {{location}} ({{remote_type}})
+- **Senioridad:** {{seniority}}
+- **Tipo:** {{employment_type}}
+- **Método aplicación:** {{apply_method}}
+
+---
+
+## CV & Cover Letter Usados
+- **CV Version:** {{cv_version}} (ATS Score: {{cv_ats_score}})
+- **CL Version:** {{cl_version}}
+
+---
+
+## Match Analysis
+{{#each component_scores}}
+### {{@key}}: {{score}}/100
+{{details}}
+**Matched:** {{#each matched}}- {{this}}{{/each}}
+**Missing Required:** {{#each missing_required}}- {{this}}{{/each}}
+**Missing Preferred:** {{#each missing_preferred}}- {{this}}{{/each}}
+{{/each}}
+
+---
+
+## Gaps Analysis
+**Critical Gaps:**
+{{#each gaps_analysis.critical_gaps}}- {{this}}
+{{/each}}
+
+**Addressable Gaps:**
+{{#each gaps_analysis.addressable_gaps}}- {{this}}
+{{/each}}
+
+**Unaddressable Gaps:**
+{{#each gaps_analysis.unaddressable_gaps}}- {{this}}
+{{/each}}
+
+---
+
+## Evidence
+| Artifact | Path | SHA-256 |
+|----------|------|---------|
+| CV PDF | `{{artifacts.cv_pdf.path}}` | `{{artifacts.cv_pdf.sha256}}` |
+| Cover Letter PDF | `{{artifacts.cl_pdf.path}}` | `{{artifacts.cl_pdf.sha256}}` |
+| Screenshot | `{{artifacts.screenshot.path}}` | `{{artifacts.screenshot.sha256}}` |
+| Job Snapshot | `{{artifacts.job_snapshot.path}}` | `{{artifacts.job_snapshot.sha256}}` |
+
+---
+
+## Timeline
+- **Applied:** {{applied_at}}
+- **Status Changes:**
+{{#each status_history}}- {{changed_at}}: {{previous_status}} → {{new_status}}
+{{/each}}
+
+---
+
+## Notes
+{{notes}}
+
+---
+
+*Generado: {{generated_at}} | Pipeline: LinkedIn Job Auto-Applier*

@@ -1,0 +1,938 @@
+﻿//! Agent framework - Registry, Discovery, and Fleet Management
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use reqwest;
+use reqwest09;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock, watch};
+use tokio::time::{interval, Instant};
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
+
+use crate::{AgentConfig, AgentId, AgentMetadata, AgentMessage, AgentStatus, AgentType, Capability, AgentHealth, PluginManager, AgentEventBus, BaseAgent, Agent};
+
+/// Agent registry for tracking all registered agents
+pub struct AgentRegistry {
+    agents: DashMap<AgentId, AgentEntry>,
+    by_type: DashMap<AgentType, Vec<AgentId>>,
+    by_capability: DashMap<Capability, Vec<AgentId>>,
+    by_tag: DashMap<String, Vec<AgentId>>,
+    event_sender: mpsc::UnboundedSender<RegistryEvent>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentEntry {
+    pub metadata: AgentMetadata,
+    pub health: Option<AgentHealth>,
+    pub config: AgentConfig,
+    pub last_heartbeat: DateTime<Utc>,
+    pub message_sender: Option<mpsc::UnboundedSender<AgentMessage>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RegistryEvent {
+    AgentRegistered(AgentMetadata),
+    AgentUnregistered(AgentId),
+    AgentStatusChanged { agent_id: AgentId, old_status: AgentStatus, new_status: AgentStatus },
+    AgentHealthUpdated { agent_id: AgentId, health: AgentHealth },
+    AgentConfigChanged { agent_id: AgentId },
+    HeartbeatMissed { agent_id: AgentId, missed_count: u32 },
+}
+
+impl AgentRegistry {
+    pub fn new(event_sender: mpsc::UnboundedSender<RegistryEvent>) -> Self {
+        Self {
+            agents: DashMap::new(),
+            by_type: DashMap::new(),
+            by_capability: DashMap::new(),
+            by_tag: DashMap::new(),
+            event_sender,
+        }
+    }
+
+    pub fn register(&self, metadata: AgentMetadata, config: AgentConfig, message_sender: mpsc::UnboundedSender<AgentMessage>) -> Result<()> {
+        let agent_id = metadata.id;
+        let agent_type = metadata.agent_type;
+        let capabilities = metadata.capabilities.clone();
+        let tags = metadata.tags.clone();
+
+        let entry = AgentEntry {
+            metadata: metadata.clone(),
+            health: None,
+            config,
+            last_heartbeat: Utc::now(),
+            message_sender: Some(message_sender),
+        };
+
+        self.agents.insert(agent_id, entry);
+
+        // Index by type
+        self.by_type.entry(agent_type).or_default().push(agent_id);
+
+        // Index by capabilities
+        for cap in &capabilities {
+            self.by_capability.entry(cap.clone()).or_default().push(agent_id);
+        }
+
+        // Index by tags
+        for tag in &tags {
+            self.by_tag.entry(tag.clone()).or_default().push(agent_id);
+        }
+
+        // Emit event
+        let _ = self.event_sender.send(RegistryEvent::AgentRegistered(metadata));
+
+        info!("Registered agent: {} ({})", agent_id, agent_type as u8);
+        Ok(())
+    }
+
+    pub fn unregister(&self, agent_id: &AgentId) -> Result<()> {
+        if let Some((_, entry)) = self.agents.remove(agent_id) {
+            let agent_type = entry.metadata.agent_type;
+            let capabilities = entry.metadata.capabilities.clone();
+            let tags = entry.metadata.tags.clone();
+
+            // Remove from type index
+            if let Some(mut vec) = self.by_type.get_mut(&agent_type) {
+                vec.retain(|id| id != agent_id);
+            }
+
+            // Remove from capability indexes
+            for cap in &capabilities {
+                if let Some(mut vec) = self.by_capability.get_mut(cap) {
+                    vec.retain(|id| id != agent_id);
+                }
+            }
+
+            // Remove from tag indexes
+            for tag in &tags {
+                if let Some(mut vec) = self.by_tag.get_mut(tag) {
+                    vec.retain(|id| id != agent_id);
+                }
+            }
+
+            let _ = self.event_sender.send(RegistryEvent::AgentUnregistered(*agent_id));
+            info!("Unregistered agent: {}", agent_id);
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, agent_id: &AgentId) -> Option<AgentEntry> {
+        self.agents.get(agent_id).map(|e| e.clone())
+    }
+
+    pub fn get_mut(&self, agent_id: &AgentId) -> Option<dashmap::mapref::one::RefMut<'_, AgentId, AgentEntry>> {
+        self.agents.get_mut(agent_id)
+    }
+
+    pub fn update_health(&self, agent_id: &AgentId, health: AgentHealth) -> Result<()> {
+        if let Some(mut entry) = self.agents.get_mut(agent_id) {
+            entry.health = Some(health.clone());
+            entry.last_heartbeat = Utc::now();
+            entry.metadata.last_seen = Utc::now();
+            entry.metadata.status = health.status;
+            let _ = self.event_sender.send(RegistryEvent::AgentHealthUpdated { agent_id: *agent_id, health });
+        }
+        Ok(())
+    }
+
+    pub fn update_status(&self, agent_id: &AgentId, new_status: AgentStatus) -> Result<()> {
+        if let Some(mut entry) = self.agents.get_mut(agent_id) {
+            let old_status = entry.metadata.status;
+            entry.metadata.status = new_status;
+            entry.metadata.last_seen = Utc::now();
+            let _ = self.event_sender.send(RegistryEvent::AgentStatusChanged { agent_id: *agent_id, old_status, new_status });
+        }
+        Ok(())
+    }
+
+    pub fn update_config(&self, agent_id: &AgentId, config: AgentConfig) -> Result<()> {
+        if let Some(mut entry) = self.agents.get_mut(agent_id) {
+            entry.config = config;
+            entry.metadata.config_hash = crate::compute_config_hash(&entry.config);
+            let _ = self.event_sender.send(RegistryEvent::AgentConfigChanged { agent_id: *agent_id });
+        }
+        Ok(())
+    }
+
+    pub fn find_by_type(&self, agent_type: AgentType) -> Vec<AgentEntry> {
+        self.by_type.get(&agent_type)
+            .map(|ids| ids.iter().filter_map(|id| self.agents.get(id).map(|e| e.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn find_by_capability(&self, capability: &Capability) -> Vec<AgentEntry> {
+        self.by_capability.get(capability)
+            .map(|ids| ids.iter().filter_map(|id| self.agents.get(id).map(|e| e.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn find_by_tag(&self, tag: &str) -> Vec<AgentEntry> {
+        self.by_tag.get(tag)
+            .map(|ids| ids.iter().filter_map(|id| self.agents.get(id).map(|e| e.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn find_by_status(&self, status: AgentStatus) -> Vec<AgentEntry> {
+        self.agents.iter()
+            .filter(|e| e.metadata.status == status)
+            .map(|e| e.clone())
+            .collect()
+    }
+
+    pub fn all(&self) -> Vec<AgentEntry> {
+        self.agents.iter().map(|e| e.clone()).collect()
+    }
+
+    pub fn count(&self) -> usize {
+        self.agents.len()
+    }
+
+    pub fn count_by_status(&self, status: AgentStatus) -> usize {
+        self.agents.iter().filter(|e| e.metadata.status == status).count()
+    }
+
+    /// Check for stale heartbeats and mark agents as offline
+    pub fn check_heartbeats(&self, timeout: Duration) -> Vec<AgentId> {
+        let now = Utc::now();
+        let mut stale_agents = Vec::new();
+
+        for entry in self.agents.iter() {
+            let elapsed = now.signed_duration_since(entry.last_heartbeat);
+            if elapsed.to_std().unwrap_or(Duration::MAX) > timeout {
+                if entry.metadata.status != AgentStatus::Offline {
+                    stale_agents.push(*entry.key());
+                }
+            }
+        }
+
+        for agent_id in &stale_agents {
+            let _ = self.update_status(agent_id, AgentStatus::Offline);
+            let _ = self.event_sender.send(RegistryEvent::HeartbeatMissed { agent_id: *agent_id, missed_count: 1 });
+        }
+
+        stale_agents
+    }
+}
+
+/// Agent discovery service for finding agents via various mechanisms
+#[async_trait]
+pub trait DiscoveryBackend: Send + Sync {
+    async fn discover(&self) -> Result<Vec<AgentMetadata>>;
+    async fn announce(&self, metadata: &AgentMetadata) -> Result<()>;
+    async fn withdraw(&self, agent_id: &AgentId) -> Result<()>;
+}
+
+/// mDNS-based discovery
+pub struct MdnsDiscovery {
+    service_name: String,
+}
+
+impl MdnsDiscovery {
+    pub fn new(service_name: String) -> Self {
+        Self { service_name }
+    }
+}
+
+#[async_trait]
+impl DiscoveryBackend for MdnsDiscovery {
+    async fn discover(&self) -> Result<Vec<AgentMetadata>> {
+        // In a real implementation, this would use mdns-sd or similar
+        // For now, return empty
+        Ok(Vec::new())
+    }
+
+    async fn announce(&self, _metadata: &AgentMetadata) -> Result<()> {
+        Ok(())
+    }
+
+    async fn withdraw(&self, _agent_id: &AgentId) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Consul-based discovery
+pub struct ConsulDiscovery {
+    client: consul::Client,
+    service_name: String,
+}
+
+impl ConsulDiscovery {
+    pub fn new(address: &str, service_name: String) -> Result<Self> {
+        let config = consul::Config {
+            address: address.to_string(),
+            datacenter: None,
+            http_client: reqwest09::Client::new(),
+            wait_time: None,
+        };
+        let client = consul::Client::new(config);
+        Ok(Self { client, service_name })
+    }
+}
+
+#[async_trait]
+impl DiscoveryBackend for ConsulDiscovery {
+    async fn discover(&self) -> Result<Vec<AgentMetadata>> {
+        // Query Consul for registered services
+        Ok(Vec::new())
+    }
+
+    async fn announce(&self, _metadata: &AgentMetadata) -> Result<()> {
+        Ok(())
+    }
+
+    async fn withdraw(&self, _agent_id: &AgentId) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Kubernetes-based discovery
+pub struct KubernetesDiscovery {
+    client: kube::Client,
+    namespace: String,
+    label_selector: String,
+}
+
+impl KubernetesDiscovery {
+    pub async fn new(namespace: String, label_selector: String) -> Result<Self> {
+        let client = kube::Client::try_default().await?;
+        Ok(Self { client, namespace, label_selector })
+    }
+}
+
+#[async_trait]
+impl DiscoveryBackend for KubernetesDiscovery {
+    async fn discover(&self) -> Result<Vec<AgentMetadata>> {
+        // Query Kubernetes API for pods with matching labels
+        Ok(Vec::new())
+    }
+
+    async fn announce(&self, _metadata: &AgentMetadata) -> Result<()> {
+        Ok(())
+    }
+
+    async fn withdraw(&self, _agent_id: &AgentId) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Composite discovery using multiple backends
+pub struct CompositeDiscovery {
+    backends: Vec<Box<dyn DiscoveryBackend>>,
+}
+
+impl CompositeDiscovery {
+    pub fn new() -> Self {
+        Self { backends: Vec::new() }
+    }
+
+    pub fn add_backend(&mut self, backend: Box<dyn DiscoveryBackend>) {
+        self.backends.push(backend);
+    }
+
+    pub async fn discover(&self) -> Result<Vec<AgentMetadata>> {
+        let mut all_agents = Vec::new();
+        for backend in &self.backends {
+            match backend.discover().await {
+                Ok(agents) => all_agents.extend(agents),
+                Err(e) => warn!("Discovery backend error: {}", e),
+            }
+        }
+        Ok(all_agents)
+    }
+}
+
+impl Default for CompositeDiscovery {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Fleet manager for coordinating groups of agents
+pub struct FleetManager {
+    registry: Arc<AgentRegistry>,
+    fleets: DashMap<String, Fleet>,
+    deployment_strategies: DashMap<String, Box<dyn DeploymentStrategy>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fleet {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub agent_selector: AgentSelector,
+    pub agents: Vec<AgentId>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub config_template: Option<AgentConfig>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSelector {
+    pub agent_types: Option<Vec<AgentType>>,
+    pub capabilities: Option<Vec<Capability>>,
+    pub tags: Option<Vec<String>>,
+    pub status: Option<Vec<AgentStatus>>,
+    pub custom_query: Option<String>,
+}
+
+#[async_trait]
+pub trait DeploymentStrategy: Send + Sync {
+    fn name(&self) -> &str;
+    async fn deploy(&self, fleet: &Fleet, agents: &[AgentEntry]) -> Result<DeploymentResult>;
+    async fn rollback(&self, fleet: &Fleet, deployment_id: &str) -> Result<()>;
+    async fn status(&self, fleet: &Fleet) -> Result<FleetStatus>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeploymentResult {
+    pub deployment_id: String,
+    pub fleet_id: String,
+    pub status: DeploymentStatus,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub agents_targeted: usize,
+    pub agents_succeeded: usize,
+    pub agents_failed: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeploymentStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+    RolledBack,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FleetStatus {
+    pub fleet_id: String,
+    pub total_agents: usize,
+    pub online_agents: usize,
+    pub degraded_agents: usize,
+    pub offline_agents: usize,
+    pub last_deployment: Option<DeploymentResult>,
+    pub health_score: f32,
+}
+
+impl FleetManager {
+    pub fn new(registry: Arc<AgentRegistry>) -> Self {
+        Self {
+            registry,
+            fleets: DashMap::new(),
+            deployment_strategies: DashMap::new(),
+        }
+    }
+
+    pub fn create_fleet(&self, fleet: Fleet) -> Result<()> {
+        let fleet_id = fleet.id.clone();
+        self.fleets.insert(fleet_id.clone(), fleet);
+        info!("Created fleet: {}", fleet_id);
+        Ok(())
+    }
+
+    pub fn update_fleet(&self, fleet_id: &str, mut fleet: Fleet) -> Result<()> {
+        fleet.updated_at = Utc::now();
+        self.fleets.insert(fleet_id.to_string(), fleet);
+        Ok(())
+    }
+
+    pub fn delete_fleet(&self, fleet_id: &str) -> Result<()> {
+        self.fleets.remove(fleet_id);
+        info!("Deleted fleet: {}", fleet_id);
+        Ok(())
+    }
+
+    pub fn get_fleet(&self, fleet_id: &str) -> Option<Fleet> {
+        self.fleets.get(fleet_id).map(|f| f.clone())
+    }
+
+    pub fn list_fleets(&self) -> Vec<Fleet> {
+        self.fleets.iter().map(|f| f.clone()).collect()
+    }
+
+    pub fn resolve_selector(&self, selector: &AgentSelector) -> Vec<AgentEntry> {
+        let mut candidates = self.registry.all();
+
+        if let Some(types) = &selector.agent_types {
+            candidates.retain(|a| types.contains(&a.metadata.agent_type));
+        }
+
+        if let Some(caps) = &selector.capabilities {
+            candidates.retain(|a| caps.iter().all(|c| a.metadata.capabilities.contains(c)));
+        }
+
+        if let Some(tags) = &selector.tags {
+            candidates.retain(|a| tags.iter().all(|t| a.metadata.tags.contains(t)));
+        }
+
+        if let Some(statuses) = &selector.status {
+            candidates.retain(|a| statuses.contains(&a.metadata.status));
+        }
+
+        candidates
+    }
+
+    pub fn get_fleet_agents(&self, fleet_id: &str) -> Vec<AgentEntry> {
+        if let Some(fleet) = self.fleets.get(fleet_id) {
+            fleet.agents.iter()
+                .filter_map(|id| self.registry.get(id))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn register_strategy(&self, strategy: Box<dyn DeploymentStrategy>) {
+        let name = strategy.name().to_string();
+        self.deployment_strategies.insert(name.clone(), strategy);
+        info!("Registered deployment strategy: {}", name);
+    }
+
+    pub async fn deploy_fleet(&self, fleet_id: &str, strategy_name: &str) -> Result<DeploymentResult> {
+        let fleet = self.get_fleet(fleet_id).ok_or_else(|| anyhow::anyhow!("Fleet not found"))?;
+        let strategy = self.deployment_strategies.get(strategy_name)
+            .ok_or_else(|| anyhow::anyhow!("Strategy not found"))?;
+
+        let agents = self.get_fleet_agents(fleet_id);
+        strategy.deploy(&fleet, &agents).await
+    }
+
+    pub async fn get_fleet_status(&self, fleet_id: &str) -> Result<FleetStatus> {
+        let fleet = self.get_fleet(fleet_id).ok_or_else(|| anyhow::anyhow!("Fleet not found"))?;
+        let agents = self.get_fleet_agents(fleet_id);
+
+        let total = agents.len();
+        let online = agents.iter().filter(|a| a.metadata.status == AgentStatus::Online).count();
+        let degraded = agents.iter().filter(|a| a.metadata.status == AgentStatus::Degraded).count();
+        let offline = agents.iter().filter(|a| a.metadata.status == AgentStatus::Offline).count();
+
+        let health_score = if total > 0 {
+            (online as f32 + degraded as f32 * 0.5) / total as f32
+        } else {
+            0.0
+        };
+
+        Ok(FleetStatus {
+            fleet_id: fleet_id.to_string(),
+            total_agents: total,
+            online_agents: online,
+            degraded_agents: degraded,
+            offline_agents: offline,
+            last_deployment: None,
+            health_score,
+        })
+    }
+}
+
+/// Rolling deployment strategy
+pub struct RollingDeployment {
+    pub batch_size: usize,
+    pub delay_between_batches: Duration,
+    pub health_check_timeout: Duration,
+    pub max_failures: usize,
+}
+
+impl RollingDeployment {
+    pub fn new() -> Self {
+        Self {
+            batch_size: 3,
+            delay_between_batches: Duration::from_secs(30),
+            health_check_timeout: Duration::from_secs(60),
+            max_failures: 2,
+        }
+    }
+}
+
+impl Default for RollingDeployment {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl DeploymentStrategy for RollingDeployment {
+    fn name(&self) -> &str {
+        "rolling"
+    }
+
+    async fn deploy(&self, fleet: &Fleet, agents: &[AgentEntry]) -> Result<DeploymentResult> {
+        let deployment_id = Uuid::new_v4().to_string();
+        let mut result = DeploymentResult {
+            deployment_id: deployment_id.clone(),
+            fleet_id: fleet.id.clone(),
+            status: DeploymentStatus::InProgress,
+            started_at: Utc::now(),
+            completed_at: None,
+            agents_targeted: agents.len(),
+            agents_succeeded: 0,
+            agents_failed: 0,
+            errors: Vec::new(),
+        };
+
+        let batches: Vec<_> = agents.chunks(self.batch_size).collect();
+
+        for batch in batches {
+            for agent in batch {
+                // Send config update if template exists
+                if let Some(config) = &fleet.config_template {
+                    if let Some(sender) = &agent.message_sender {
+                        let _ = sender.send(crate::AgentMessage::ConfigUpdate {
+                            agent_id: agent.metadata.id,
+                            config: config.clone(),
+                        });
+                    }
+                }
+
+                // Wait for health check
+                tokio::time::sleep(self.delay_between_batches).await;
+            }
+
+            // Check health of batch
+            // In real implementation, would verify each agent's health
+            result.agents_succeeded += batch.len();
+        }
+
+        result.status = DeploymentStatus::Completed;
+        result.completed_at = Some(Utc::now());
+        Ok(result)
+    }
+
+    async fn rollback(&self, _fleet: &Fleet, _deployment_id: &str) -> Result<()> {
+        // Implement rollback logic
+        Ok(())
+    }
+
+    async fn status(&self, _fleet: &Fleet) -> Result<FleetStatus> {
+        Ok(FleetStatus {
+            fleet_id: _fleet.id.clone(),
+            total_agents: 0,
+            online_agents: 0,
+            degraded_agents: 0,
+            offline_agents: 0,
+            last_deployment: None,
+            health_score: 0.0,
+        })
+    }
+}
+
+/// Blue-green deployment strategy
+pub struct BlueGreenDeployment {
+    pub health_check_duration: Duration,
+}
+
+impl BlueGreenDeployment {
+    pub fn new() -> Self {
+        Self { health_check_duration: Duration::from_secs(120) }
+    }
+}
+
+impl Default for BlueGreenDeployment {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl DeploymentStrategy for BlueGreenDeployment {
+    fn name(&self) -> &str {
+        "blue-green"
+    }
+
+    async fn deploy(&self, fleet: &Fleet, agents: &[AgentEntry]) -> Result<DeploymentResult> {
+        let deployment_id = Uuid::new_v4().to_string();
+        let result = DeploymentResult {
+            deployment_id: deployment_id.clone(),
+            fleet_id: fleet.id.clone(),
+            status: DeploymentStatus::Completed,
+            started_at: Utc::now(),
+            completed_at: Some(Utc::now()),
+            agents_targeted: agents.len(),
+            agents_succeeded: agents.len(),
+            agents_failed: 0,
+            errors: Vec::new(),
+        };
+        Ok(result)
+    }
+
+    async fn rollback(&self, _fleet: &Fleet, _deployment_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn status(&self, _fleet: &Fleet) -> Result<FleetStatus> {
+        Ok(FleetStatus {
+            fleet_id: _fleet.id.clone(),
+            total_agents: 0,
+            online_agents: 0,
+            degraded_agents: 0,
+            offline_agents: 0,
+            last_deployment: None,
+            health_score: 0.0,
+        })
+    }
+}
+
+/// Canary deployment strategy
+pub struct CanaryDeployment {
+    pub canary_percentage: f32,
+    pub evaluation_duration: Duration,
+    pub success_threshold: f32,
+}
+
+impl CanaryDeployment {
+    pub fn new() -> Self {
+        Self {
+            canary_percentage: 10.0,
+            evaluation_duration: Duration::from_secs(300),
+            success_threshold: 0.95,
+        }
+    }
+}
+
+impl Default for CanaryDeployment {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl DeploymentStrategy for CanaryDeployment {
+    fn name(&self) -> &str {
+        "canary"
+    }
+
+    async fn deploy(&self, fleet: &Fleet, agents: &[AgentEntry]) -> Result<DeploymentResult> {
+        let deployment_id = Uuid::new_v4().to_string();
+        let canary_count = ((agents.len() as f32 * self.canary_percentage / 100.0).ceil() as usize).max(1);
+        let result = DeploymentResult {
+            deployment_id,
+            fleet_id: fleet.id.clone(),
+            status: DeploymentStatus::Completed,
+            started_at: Utc::now(),
+            completed_at: Some(Utc::now()),
+            agents_targeted: agents.len(),
+            agents_succeeded: agents.len(),
+            agents_failed: 0,
+            errors: Vec::new(),
+        };
+        Ok(result)
+    }
+
+    async fn rollback(&self, _fleet: &Fleet, _deployment_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn status(&self, _fleet: &Fleet) -> Result<FleetStatus> {
+        Ok(FleetStatus {
+            fleet_id: _fleet.id.clone(),
+            total_agents: 0,
+            online_agents: 0,
+            degraded_agents: 0,
+            offline_agents: 0,
+            last_deployment: None,
+            health_score: 0.0,
+        })
+    }
+}
+
+/// Agent lifecycle manager - handles the complete lifecycle of agents
+pub struct LifecycleManager {
+    registry: Arc<AgentRegistry>,
+    heartbeat_interval: Duration,
+    health_check_interval: Duration,
+    stale_timeout: Duration,
+    shutdown: watch::Sender<bool>,
+}
+
+impl LifecycleManager {
+    pub fn new(
+        registry: Arc<AgentRegistry>,
+        heartbeat_interval: Duration,
+        health_check_interval: Duration,
+        stale_timeout: Duration,
+    ) -> (Self, watch::Receiver<bool>) {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        (
+            Self {
+                registry,
+                heartbeat_interval,
+                health_check_interval,
+                stale_timeout,
+                shutdown: shutdown_tx,
+            },
+            shutdown_rx,
+        )
+    }
+
+    pub async fn run(&self, mut shutdown_rx: watch::Receiver<bool>) {
+        let mut heartbeat_interval = interval(self.heartbeat_interval);
+        let mut health_check_interval = interval(self.health_check_interval);
+        let mut stale_check_interval = interval(self.stale_timeout);
+
+        loop {
+            tokio::select! {
+                _ = heartbeat_interval.tick() => {
+                    self.send_heartbeats().await;
+                }
+                _ = health_check_interval.tick() => {
+                    self.perform_health_checks().await;
+                }
+                _ = stale_check_interval.tick() => {
+                    self.check_stale_agents().await;
+                }
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        info!("Lifecycle manager shutting down");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn send_heartbeats(&self) {
+        for entry in self.registry.agents.iter() {
+            if entry.metadata.status == AgentStatus::Online || entry.metadata.status == AgentStatus::Degraded {
+                if let Some(sender) = &entry.message_sender {
+                    let _ = sender.send(crate::AgentMessage::Heartbeat {
+                        agent_id: entry.metadata.id,
+                        timestamp: Utc::now(),
+                        health: entry.health.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn perform_health_checks(&self) {
+        for entry in self.registry.agents.iter() {
+            if entry.metadata.status == AgentStatus::Online || entry.metadata.status == AgentStatus::Degraded {
+                if let Some(sender) = &entry.message_sender {
+                    let _ = sender.send(crate::AgentMessage::Command {
+                        command_id: Uuid::new_v4(),
+                        command: "health_check".to_string(),
+                        params: serde_json::json!({}),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn check_stale_agents(&self) {
+        let stale = self.registry.check_heartbeats(self.stale_timeout);
+        for agent_id in stale {
+            warn!("Agent {} missed heartbeat, marking offline", agent_id);
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.shutdown.send(true);
+    }
+}
+
+/// Framework manager - coordinates all framework components
+pub struct FrameworkManager {
+    event_sender: mpsc::UnboundedSender<RegistryEvent>,
+    registry: Arc<AgentRegistry>,
+}
+
+impl FrameworkManager {
+    pub fn new(event_sender: mpsc::UnboundedSender<RegistryEvent>) -> Self {
+        let registry = Arc::new(AgentRegistry::new(event_sender.clone()));
+        Self { event_sender, registry }
+    }
+
+    pub fn registry(&self) -> Arc<AgentRegistry> {
+        self.registry.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AgentConfig, AgentType, Capability};
+
+    #[tokio::test]
+    async fn test_registry_register_unregister() {
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let registry = AgentRegistry::new(event_tx);
+
+        let config = AgentConfig::default();
+        let metadata = crate::AgentMetadata {
+            id: config.id,
+            name: config.name.clone(),
+            agent_type: config.agent_type,
+            capabilities: config.capabilities.clone(),
+            version: "0.1.0".to_string(),
+            os: "linux".to_string(),
+            architecture: "x86_64".to_string(),
+            hostname: "test-host".to_string(),
+            ip_addresses: vec!["10.0.0.1".to_string()],
+            tags: vec!["test".to_string()],
+            registered_at: Utc::now(),
+            last_seen: Utc::now(),
+            status: AgentStatus::Starting,
+            config_hash: "hash".to_string(),
+        };
+
+        let (msg_tx, _msg_rx) = mpsc::unbounded_channel();
+        registry.register(metadata.clone(), config, msg_tx).unwrap();
+
+        let entry = registry.get(&metadata.id).unwrap();
+        assert_eq!(entry.metadata.id, metadata.id);
+
+        registry.unregister(&metadata.id).unwrap();
+        assert!(registry.get(&metadata.id).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_fleet_manager() {
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let registry = Arc::new(AgentRegistry::new(event_tx));
+        let fleet_manager = FleetManager::new(registry);
+
+        let fleet = Fleet {
+            id: "fleet-1".to_string(),
+            name: "Test Fleet".to_string(),
+            description: "Test fleet".to_string(),
+            agent_selector: AgentSelector {
+                agent_types: Some(vec![AgentType::Sensor]),
+                capabilities: None,
+                tags: None,
+                status: None,
+                custom_query: None,
+            },
+            agents: vec![],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            config_template: None,
+            tags: vec![],
+        };
+
+        fleet_manager.create_fleet(fleet).unwrap();
+        let fleets = fleet_manager.list_fleets();
+        assert_eq!(fleets.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_deployment_strategies() {
+        let rolling = RollingDeployment::new();
+        assert_eq!(rolling.name(), "rolling");
+
+        let blue_green = BlueGreenDeployment::new();
+        assert_eq!(blue_green.name(), "blue-green");
+
+        let canary = CanaryDeployment::new();
+        assert_eq!(canary.name(), "canary");
+    }
+}

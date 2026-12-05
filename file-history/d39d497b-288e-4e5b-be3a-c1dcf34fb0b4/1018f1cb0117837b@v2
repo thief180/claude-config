@@ -1,0 +1,80 @@
+{
+  "description": "Proxy setup procedure for FCC with Claude Code",
+  "prerequisites": [
+    "Python 3.8+ installed",
+    "WSL2 recommended for development",
+    "Proxy script (proxy.py) in project directory"
+  ],
+  "environment_variables": {
+    "ANTHROPIC_API_KEY": "dummy",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8083",
+    "K8S_OPENAPI_ENABLED_VERSION": "1.28"
+  },
+  "proxy": {
+    "script": "proxy.py",
+    "listen_port": 8083,
+    "forward_port": 8082,
+    "features": [
+      "Exponential backoff retry",
+      "Rate limit handling (429)",
+      "Transparent forwarding"
+    ],
+    "start_command": "python proxy.py",
+    "verify_commands": {
+      "windows": "netstat -ano | findstr :8083",
+      "linux": "ss -tlnp | grep 8083"
+    }
+  },
+  "claude_code_command": {
+    "template": "claude.exe --bare --dangerously-skip-permissions --model fable --add-dir \"C:/projects/net\" -p \"/ponytail <prompt>\"",
+    "required_flags": {
+      "--bare": "Run without interactive UI",
+      "--dangerously-skip-permissions": "Skip permission prompts",
+      "--model fable": "Use Fable 5.2 model",
+      "--add-dir": "Add project directory to context",
+      "-p": "Pass prompt directly",
+      "/ponytail": "REQUIRED - Lazy senior dev mode: smallest change that fully solves the task",
+      "RTK": "REQUIRED - Token optimization hook (automatic via hook)"
+    }
+  },
+  "wsl2_build": {
+    "cargo_env": "source ~/.cargo/env",
+    "k8s_version": "export K8S_OPENAPI_ENABLED_VERSION=1.28",
+    "build_commands": {
+      "full_workspace": "K8S_OPENAPI_ENABLED_VERSION=1.28 cargo build --workspace",
+      "check_crate": "K8S_OPENAPI_ENABLED_VERSION=1.28 cargo check -p <crate-name>",
+      "run_tests": "K8S_OPENAPI_ENABLED_VERSION=1.28 cargo test --workspace"
+    }
+  },
+  "troubleshooting": {
+    "proxy_port_conflict": {
+      "windows_kill": "taskkill /F /PID $(netstat -ano | findstr :8083 | findstr LISTENING | % { ($_ -split '\\s+')[-1] })",
+      "linux_kill": "pkill -f proxy.py",
+      "restart": "python proxy.py"
+    },
+    "rate_limit_429": [
+      "Ensure /ponytail flag is used in every prompt",
+      "Verify RTK hook is active (rtk gain)",
+      "Proxy handles retries automatically"
+    ],
+    "compilation_errors": [
+      "Set K8S_OPENAPI_ENABLED_VERSION=1.28",
+      "Run source ~/.cargo/env before cargo commands",
+      "Use cargo check for faster iteration"
+    ]
+  },
+  "prompt_template": "/ponytail Arregla todos los errores de compilacion en /mnt/c/projects/net/engine - hay muchos breaking changes en opentelemetry 0.28, dns-parser 0.8, xdp 0.8, aya 0.16, nix 0.28",
+  "file_locations": {
+    "proxy_script": "C:\\projects\\fallback\\proxy.py",
+    "workspace": "C:\\projects\\net\\engine",
+    "test_binary_windows": "C:\\Users\\Luciano\\mi-app",
+    "test_binary_wsl": "/home/thief180/mi-app"
+  },
+  "verification_steps": [
+    "Start proxy: python proxy.py",
+    "Set env vars: ANTHROPIC_API_KEY=dummy, ANTHROPIC_BASE_URL=http://127.0.0.1:8083",
+    "Run Claude with /ponytail flag",
+    "Verify workspace compiles: K8S_OPENAPI_ENABLED_VERSION=1.28 cargo check --workspace",
+    "Test telemetry binary: Run mi-app and check http://localhost:9090/metrics"
+  ]
+}

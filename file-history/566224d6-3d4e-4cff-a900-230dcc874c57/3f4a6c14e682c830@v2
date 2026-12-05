@@ -1,0 +1,49 @@
+# Build stage
+FROM node:20-slim AS builder
+
+WORKDIR /app
+
+# Install OpenSSL for Prisma
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+# Install dependencies
+COPY package*.json ./
+COPY turbo.json ./
+COPY tsconfig.json ./
+
+# Copy all package files (needed for npm workspaces)
+COPY packages/ ./packages/
+
+# Install all dependencies
+RUN npm install
+
+# Generate Prisma client
+RUN npx prisma generate --schema=./packages/database/prisma/schema.prisma
+
+# Build packages
+RUN npm run build --filter=@kbeauty/ui-components --filter=@kbeauty/utils --filter=@kbeauty/admin-dashboard --filter=@kbeauty/database
+
+# Production stage
+FROM node:20-slim AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+# Install OpenSSL for Prisma
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user
+RUN groupadd --system --gid 1001 nodejs
+RUN useradd --system --uid 1001 --gid 1001 --no-create-home --shell /bin/bash nextjs
+
+# Copy built files
+COPY --from=builder /app/packages/admin-dashboard/.next/standalone ./
+COPY --from=builder /app/packages/admin-dashboard/.next/static ./packages/admin-dashboard/.next/static
+COPY --from=builder /app/packages/admin-dashboard/public ./packages/admin-dashboard/public
+
+USER nextjs
+
+EXPOSE 3001
+
+CMD ["node", "packages/admin-dashboard/server.js"]

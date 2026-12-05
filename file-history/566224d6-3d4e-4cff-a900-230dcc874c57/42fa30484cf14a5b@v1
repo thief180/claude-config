@@ -1,0 +1,61 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@kbeauty/auth';
+import { prisma } from '@kbeauty/database';
+import { subDays, format } from 'date-fns';
+
+export async function GET(request: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const days = parseInt(searchParams.get('days') || '30', 10);
+    
+    const startDate = subDays(new Date(), days);
+    
+    const orders = await prisma.order.findMany({
+      where: {
+        createdAt: { gte: startDate },
+        status: { notIn: ['CANCELLED', 'REFUNDED'] },
+      },
+      select: {
+        createdAt: true,
+        totalAmount: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    // Group by day
+    const dailyData = new Map<string, { orders: number; revenue: number }>();
+    
+    for (const order of orders) {
+      const dateKey = format(order.createdAt, 'yyyy-MM-dd');
+      const existing = dailyData.get(dateKey) || { orders: 0, revenue: 0 };
+      existing.orders += 1;
+      existing.revenue += Number(order.totalAmount);
+      dailyData.set(dateKey, existing);
+    }
+
+    // Fill missing days with zeros
+    const result = [];
+    for (let i = 0; i < days; i++) {
+      const date = subDays(new Date(), days - 1 - i);
+      const dateKey = format(date, 'yyyy-MM-dd');
+      const data = dailyData.get(dateKey) || { orders: 0, revenue: 0 };
+      result.push({
+        date: format(date, 'MMM d'),
+        dateKey,
+        orders: data.orders,
+        revenue: data.revenue,
+      });
+    }
+
+    return NextResponse.json(result);
+  } catch (error) {
+    console.error('Sales data error:', error);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}

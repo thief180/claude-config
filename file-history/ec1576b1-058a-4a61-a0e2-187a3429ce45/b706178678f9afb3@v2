@@ -1,0 +1,352 @@
+# Prometheus alerting rules for Perfume Marketing Automation
+groups:
+  - name: perfume-marketing.rules
+    interval: 30s
+    rules:
+      # =============================================================================
+      # INFRASTRUCTURE ALERTS
+      # =============================================================================
+      - alert: ServiceDown
+        expr: up{job=~"perfume-app|nginx|postgres|redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service {{ $labels.job }} is down"
+          description: "{{ $labels.job }} has been down for more than 1 minute"
+
+      - alert: HighCPUUsage
+        expr: (rate(process_cpu_seconds_total[5m]) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on {{ $labels.instance }}"
+          description: "CPU usage is {{ $value }}% for more than 5 minutes"
+
+      - alert: HighMemoryUsage
+        expr: (process_resident_memory_bytes / process_virtual_memory_bytes * 100) > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage on {{ $labels.instance }}"
+          description: "Memory usage is {{ $value }}% for more than 5 minutes"
+
+      - alert: DiskSpaceLow
+        expr: (node_filesystem_avail_bytes / node_filesystem_size_bytes * 100) < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low disk space on {{ $labels.instance }}"
+          description: "Disk space is {{ $value }}% available"
+
+      # =============================================================================
+      # APPLICATION ALERTS
+      # =============================================================================
+      - alert: HighErrorRate
+        expr: (rate(http_requests_total{status=~"5.."}[5m]) / rate(http_requests_total[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error rate on {{ $labels.endpoint }}"
+          description: "Error rate is {{ $value | humanizePercentage }} for more than 2 minutes"
+
+      - alert: HighLatency
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High P95 latency on {{ $labels.endpoint }}"
+          description: "P95 latency is {{ $value }}s for more than 5 minutes"
+
+      - alert: LowContentGeneration
+        expr: rate(content_generated_total[1h]) < 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low content generation rate"
+          description: "Content generation rate is {{ $value }}/hour for more than 30 minutes"
+
+      - alert: LowPublicationRate
+        expr: rate(posts_published_total[1h]) < 0.5
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low publication rate"
+          description: "Posts published rate is {{ $value }}/hour for more than 30 minutes"
+
+      # =============================================================================
+      # API QUOTA ALERTS
+      # =============================================================================
+      - alert: InstagramAPIQuotaHigh
+        expr: (rate(ig_api_calls_total[1h]) / 200) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Instagram API quota usage high"
+          description: "Instagram API usage is {{ $value | humanizePercentage }} of hourly limit"
+
+      - alert: InstagramAPIQuotaCritical
+        expr: (rate(ig_api_calls_total[1h]) / 200) > 0.95
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Instagram API quota near exhaustion"
+          description: "Instagram API usage is {{ $value | humanizePercentage }} of hourly limit"
+
+      - alert: FacebookAPIQuotaHigh
+        expr: (rate(fb_api_calls_total[1h]) / 200) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Facebook API quota usage high"
+          description: "Facebook API usage is {{ $value | humanizePercentage }} of hourly limit"
+
+      - alert: FacebookAPIQuotaCritical
+        expr: (rate(fb_api_calls_total[1h]) / 200) > 0.95
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Facebook API quota near exhaustion"
+          description: "Facebook API usage is {{ $value | humanizePercentage }} of hourly limit"
+
+      # =============================================================================
+      # CONTENT QUALITY ALERTS
+      # =============================================================================
+      - alert: LowEngagementRate
+        expr: avg(engagement_rate) < 0.02
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low engagement rate detected"
+          description: "Average engagement rate is {{ $value | humanizePercentage }} for more than 1 hour"
+
+      - alert: LowSaveRate
+        expr: avg(save_rate) < 0.03
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low save rate detected"
+          description: "Average save rate is {{ $value | humanizePercentage }} for more than 1 hour"
+
+      - alert: LowShareRate
+        expr: avg(share_rate) < 0.005
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low share rate detected"
+          description: "Average share rate is {{ $value | humanizePercentage }} for more than 1 hour"
+
+      - alert: ComplianceViolations
+        expr: rate(compliance_violations_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Compliance violation detected"
+          description: "{{ $value }} compliance violations per minute"
+
+      - alert: HighComplianceWarnings
+        expr: rate(compliance_violations_total{severity="warning"}[1h]) > 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High compliance warning rate"
+          description: "{{ $value }} compliance warnings per hour"
+
+      # =============================================================================
+      # RATE LIMIT ALERTS
+      # =============================================================================
+      - alert: RateLimitHit
+        expr: rate(rate_limit_hits_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rate limit hit on {{ $labels.platform }}"
+          description: "{{ $labels.limit_type }} rate limit hit {{ $value }} times per minute"
+
+      - alert: RateLimitFrequent
+        expr: rate(rate_limit_hits_total[1h]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Frequent rate limit hits"
+          description: "{{ $value }} rate limit hits per hour"
+
+      # =============================================================================
+      # WEBHOOK ALERTS
+      # =============================================================================
+      - alert: WebhookProcessingFailure
+        expr: rate(webhook_events_total{status="failed"}[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Webhook processing failure"
+          description: "Webhook events failing at {{ $value }} per minute"
+
+      - alert: HighWebhookLatency
+        expr: histogram_quantile(0.95, rate(webhook_processing_duration_seconds_bucket[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High webhook processing latency"
+          description: "P95 webhook processing time is {{ $value }}s"
+
+      # =============================================================================
+      # SCHEDULER ALERTS
+      # =============================================================================
+      - alert: ScheduledContentMissed
+        expr: rate(scheduler_missed_total[1h]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scheduled content missed"
+          description: "{{ $value }} scheduled posts missed in the last hour"
+
+      - alert: AutoPosterFailure
+        expr: rate(auto_poster_failures_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Auto poster failure"
+          description: "Auto poster failing at {{ $value }} per minute"
+
+      # =============================================================================
+      # ANALYTICS ALERTS
+      # =============================================================================
+      - alert: InsightsSyncFailure
+        expr: rate(insights_sync_failures_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Insights sync failure"
+          description: "Insights sync failing at {{ $value }} per minute"
+
+      - alert: ABTestStuck
+        expr: (time() - ab_test_started_timestamp) > 86400 and ab_test_status == "running"
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A/B test running too long"
+          description: "Test {{ $labels.test_id }} has been running for more than 24 hours"
+
+      - alert: AttributionCalculationFailure
+        expr: rate(attribution_calculation_failures_total[1h]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Attribution calculation failure"
+          description: "Attribution calculation failed {{ $value }} times in the last hour"
+
+      # =============================================================================
+      # ENGAGEMENT ALERTS
+      # =============================================================================
+      - alert: LowDMResponseRate
+        expr: (rate(dms_replied_total[1h]) / rate(dms_received_total[1h])) < 0.8
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low DM response rate"
+          description: "DM response rate is {{ $value | humanizePercentage }} for more than 30 minutes"
+
+      - alert: HighNegativeSentiment
+        expr: (rate(sentiment_negative_total[1h]) / rate(sentiment_total[1h])) > 0.3
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "High negative sentiment"
+          description: "Negative sentiment is {{ $value | humanizePercentage }} for more than 1 hour"
+
+      - alert: CrisisAlert
+        expr: rate(crisis_alerts_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Crisis alert triggered"
+          description: "Crisis alert: {{ $labels.details }}"
+
+      # =============================================================================
+      # DATABASE ALERTS
+      # =============================================================================
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "PostgreSQL has been down for more than 1 minute"
+
+      - alert: PostgresHighConnections
+        expr: (pg_stat_database_numbackends / pg_settings_max_connections) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL high connections"
+          description: "PostgreSQL connection usage is {{ $value | humanizePercentage }}"
+
+      - alert: PostgresReplicationLag
+        expr: pg_replication_lag_seconds > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL replication lag"
+          description: "Replication lag is {{ $value }} seconds"
+
+      # =============================================================================
+      # REDIS ALERTS
+      # =============================================================================
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down"
+          description: "Redis has been down for more than 1 minute"
+
+      - alert: RedisHighMemory
+        expr: (redis_memory_used_bytes / redis_memory_max_bytes) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis high memory usage"
+          description: "Redis memory usage is {{ $value | humanizePercentage }}"
+
+      - alert: RedisHighConnections
+        expr: (redis_connected_clients / redis_maxclients) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis high connections"
+          description: "Redis connection usage is {{ $value | humanizePercentage }}"

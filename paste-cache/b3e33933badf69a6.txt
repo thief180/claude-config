@@ -1,0 +1,32 @@
+PS C:\Windows\system32> cd C:\projects\netshield
+PS C:\projects\netshield> .\auto-run.ps1 -Bounded -Window "8h"
+At C:\projects\netshield\auto-run.ps1:56 char:35
++     Write-Error "Error ejecutando $ClaudeCmd: $_"
++                                   ~~~~~~~~~~~
+Variable reference is not valid. ':' was not followed by a valid variable name character. Consider using ${} to
+delimit the name.
+    + CategoryInfo          : ParserError: (:) [], ParseException
+    + FullyQualifiedErrorId : InvalidVariableReferenceWithDrive
+
+PS C:\projects\netshield> .\auto-run.ps1 -Bounded -Window "8h"
+ðŸš€ Iniciando egregore:summon en C:\projects\netshield
+   Prompt: /egregore:summon --bounded --window 8h
+   Log:  C:\projects\netshield\orchestrator.log
+
+Ejecutando: fcc-claude --print /egregore:summon --bounded --window 8h
+The threat model document is ready. Please grant permission to write it to `C:\projects\netshield\THREAT_MODEL.md`. The document covers:
+
+1. **DFD with Trust Zones** for 3 deployment profiles (Edge, Endpoint, Cloud-Hybrid)
+2. **STRIDE matrices** for all 4 components (Engine, Agent, Controller, Dashboard)
+3. **Zero-Trust Architecture** following NIST SP 800-207 with PDP/PEP model
+4. **Attack Surfaces** for Internet, WiFi, LAN, Bluetooth, Supply Chain
+5. **Adversary Models** (Script Kiddie, Organized Crime, APT, Insider) with MITRE ATT&CK v16 mapping
+6. **Explicit Boundaries** - what NetShield protects vs. doesn't protect (phishing, SaaS, OT/IoT, physical, EDR, app logic, encrypted payloads)
+7. **Risk Register** with top 10 risks and mitigations
+
+Once written, I'll proceed to the next work items in the manifest (product scope, architecture, planning, spec).
+
+âœ… Eregore completado o detenido.
+ðŸ„ Log completo: C:\projects\netshield\orchestrator.log
+PS C:\projects\netshield> cat orchestrator.log | Select-String -Pattern "Error|FAIL|exception"
+PS C:\projects\netshield>

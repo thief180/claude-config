@@ -1,0 +1,680 @@
+"""
+Hashtag Clusters - Macro/niche/branded clusters with rotation engine
+Optimizes reach vs relevance, avoids banned/flagged tags, tracks performance
+"""
+import random
+import time
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+from content.generators.fragrance_profiler import (
+    FragranceProfile,
+    Occasion,
+    OlfactoryFamily,
+    Season,
+)
+from content.generators.fragrance_profiler import get_database as get_profiler
+
+
+class ClusterType(str, Enum):
+    MACRO = "macro"  # 1M+ posts, high reach, low relevance
+    NICHE = "niche"  # 100K-1M, balanced reach/relevance
+    MICRO = "micro"  # 10K-100K, high relevance, community
+    BRANDED = "branded"  # Brand-specific, loyalty
+    CAMPAIGN = "campaign"  # Campaign-specific, temporal
+    LOCATION = "location"  # Geographic targeting
+    UGC = "ugc"  # User-generated content tags
+
+
+class HashtagStatus(str, Enum):
+    ACTIVE = "active"
+    BANNED = "banned"
+    SHADOWBANNED = "shadowbanned"
+    LOW_PERFORMANCE = "low_performance"
+    SEASONAL = "seasonal"  # Only active certain times
+
+
+@dataclass
+class HashtagMetrics:
+    post_count: int = 0
+    avg_likes: float = 0.0
+    avg_comments: float = 0.0
+    avg_reach: float = 0.0
+    engagement_rate: float = 0.0
+    competition_score: float = 0.0  # 0-1, higher = more competitive
+    last_updated: float = 0.0
+    status: HashtagStatus = HashtagStatus.ACTIVE
+
+
+class Hashtag(BaseModel):
+    tag: str
+    cluster_type: ClusterType
+    family: OlfactoryFamily | None = None
+    occasion: Occasion | None = None
+    season: Season | None = None
+    language: str = "es"
+    metrics: HashtagMetrics = Field(default_factory=HashtagMetrics)
+    banned_regions: list[str] = Field(default_factory=list)
+    related_tags: list[str] = Field(default_factory=list)
+    created_at: float = Field(default_factory=time.time)
+
+
+class HashtagCluster(BaseModel):
+    name: str
+    cluster_type: ClusterType
+    tags: list[Hashtag] = Field(default_factory=list)
+    description: str = ""
+    target_reach: str = ""  # e.g., "100K-500K"
+    priority: int = 1  # 1=highest, used for rotation
+
+
+class HashtagRotationEngine:
+    """Manages hashtag rotation to avoid repetition penalties"""
+
+    def __init__(self, history_size: int = 50):
+        self.history: list[set[str]] = []
+        self.history_size = history_size
+        self.usage_counts: dict[str, int] = {}
+        self.last_used: dict[str, float] = {}
+
+    def record_usage(self, tags: list[str]):
+        tag_set = set(tags)
+        self.history.append(tag_set)
+        if len(self.history) > self.history_size:
+            self.history.pop(0)
+        for tag in tags:
+            self.usage_counts[tag] = self.usage_counts.get(tag, 0) + 1
+            self.last_used[tag] = time.time()
+
+    def get_repetition_score(self, tags: list[str]) -> float:
+        """Returns 0-1 score: 0 = no repetition, 1 = all recently used"""
+        if not self.history:
+            return 0.0
+        recent_tags = set().union(*self.history[-10:])  # Last 10 posts
+        overlap = len(set(tags) & recent_tags)
+        return overlap / len(tags) if tags else 0.0
+
+    def get_freshness_score(self, tags: list[str]) -> float:
+        """Returns 0-1: 1 = all fresh (unused recently), 0 = all used recently"""
+        now = time.time()
+        scores = []
+        for tag in tags:
+            last = self.last_used.get(tag, 0)
+            days_since = (now - last) / 86400 if last > 0 else 30
+            # Fresh if not used in 7+ days
+            scores.append(min(1.0, days_since / 7))
+        return sum(scores) / len(scores) if scores else 1.0
+
+    def suggest_replacements(self, tags: list[str], candidates: list[str], count: int) -> list[str]:
+        """Suggest fresh replacements for overused tags"""
+        used_recently = set().union(*self.history[-5:]) if self.history else set()
+        fresh = [t for t in candidates if t not in used_recently and t not in tags]
+        random.shuffle(fresh)
+        return fresh[:count]
+
+
+class HashtagClusterBuilder:
+    def __init__(self, data_path: Path | None = None):
+        self.profiler = get_profiler()
+        self.data_path = data_path or Path("content/data/hashtag_clusters.json")
+        self.clusters: dict[str, HashtagCluster] = {}
+        self.rotation_engine = HashtagRotationEngine()
+        self._banned_tags: set[str] = set()
+        self._load_banned_tags()
+        self._build_default_clusters()
+
+    def _load_banned_tags(self):
+        """Load known banned/shadowbanned hashtags"""
+        # These are known problematic tags as of 2024
+        self._banned_tags = {
+            # Overtly banned
+            "#followforfollow", "#likeforlike", "#f4f", "#l4l", "#followme",
+            "#tagsforlikes", "#instalike", "#instadaily", "#photooftheday",
+            # Spammy perfume tags
+            "#perfumeaddict", "#perfumelover", "#perfumelovers",  # Often shadowbanned
+            "#fragcomm", "#fragcommunity",  # Sometimes flagged
+            # Adult/flagged
+            "#sexy", "#hot", "#nsfw", "#adult",
+            # Political/controversial (avoid)
+            "#trump", "#biden", "#politics",
+        }
+
+    def _build_default_clusters(self):
+        """Build comprehensive default hashtag clusters"""
+
+        # === MACRO CLUSTERS (1M+ posts) ===
+        self.clusters["macro_general"] = HashtagCluster(
+            name="macro_general",
+            cluster_type=ClusterType.MACRO,
+            target_reach="1M+",
+            priority=3,
+            description="General perfume macro tags for maximum reach",
+            tags=[
+                Hashtag(tag="#perfume", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=50000000)),
+                Hashtag(tag="#fragrance", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=30000000)),
+                Hashtag(tag="#scent", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=15000000)),
+                Hashtag(tag="#parfum", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=10000000)),
+                Hashtag(tag="#perfumes", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=8000000)),
+                Hashtag(tag="#fragancia", cluster_type=ClusterType.MACRO, language="es", metrics=HashtagMetrics(post_count=5000000)),
+                Hashtag(tag="#perfumería", cluster_type=ClusterType.MACRO, language="es", metrics=HashtagMetrics(post_count=3000000)),
+            ],
+        )
+
+        self.clusters["macro_beauty"] = HashtagCluster(
+            name="macro_beauty",
+            cluster_type=ClusterType.MACRO,
+            target_reach="1M+",
+            priority=4,
+            description="Beauty/lifestyle macro tags",
+            tags=[
+                Hashtag(tag="#beauty", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=500000000)),
+                Hashtag(tag="#skincare", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=200000000)),
+                Hashtag(tag="#makeup", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=300000000)),
+                Hashtag(tag="#cosmetics", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=50000000)),
+                Hashtag(tag="#beautyroutine", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=20000000)),
+                Hashtag(tag="#selfcare", cluster_type=ClusterType.MACRO, metrics=HashtagMetrics(post_count=80000000)),
+            ],
+        )
+
+        # === NICHE CLUSTERS BY FAMILY ===
+        family_niche_tags = {
+            OlfactoryFamily.FLORAL: [
+                "#perfumesflorales", "#floralperfume", "#roseperfume", "#jasmineperfume",
+                "#whiteflorals", "#floralfragrance", "#flowerperfume", "#rosas",
+                "#jazmín", "#floresblancas", "#perfumederosa", "#florallover",
+            ],
+            OlfactoryFamily.ORIENTAL_AMBER: [
+                "#perfumesorientales", "#orientalperfume", "#amberperfume", "#vanillaperfume",
+                "#spicyperfume", "#warmperfume", "#orientalfragrance", "#ámbar",
+                "#vainilla", "#especias", "#perfumecálido", "#orientallover",
+            ],
+            OlfactoryFamily.WOODY: [
+                "#perfumesamaderados", "#woodyperfume", "#sandalwoodperfume", "#cedarperfume",
+                "#vetiverperfume", "#oudperfume", "#patchouliperfume", "#woodyfragrance",
+                "#sándalo", "#cedro", "#vetiver", "#oud", "#patchouli", "#amaderado",
+            ],
+            OlfactoryFamily.FRESH: [
+                "#perfumesfrescos", "#freshperfume", "#citrusperfume", "#greenperfume",
+                "#aquaticperfume", "#cleanperfume", "#freshfragrance", "#cítricos",
+                "#verde", "#acuático", "#limpio", "#frescura", "#verano",
+            ],
+            OlfactoryFamily.GOURMAND: [
+                "#perfumesgourmand", "#gourmandperfume", "#vanillaperfume", "#caramelperfume",
+                "#chocolateperfume", "#sweetperfume", "#edibleperfume", "#gourmandfragrance",
+                "#dulce", "#postre", "#comestible", "#gourmandlover",
+            ],
+            OlfactoryFamily.CHYPRE: [
+                "#chypreperfume", "#chypre", "#oakmossperfume", "#bergamotperfume",
+                "#classicperfume", "#vintageperfume", "#chyprefragrance", "#musgoderoble",
+                "#bergamota", "#clásico", "#vintage",
+            ],
+            OlfactoryFamily.FOUGERE: [
+                "#fougereperfume", "#fougere", "#lavenderperfume", "#classicmensperfume",
+                "#barbershop", "#fougerefragrance", "#lavanda", "#clásicomasculino",
+                "#barbería", "#fougereLover",
+            ],
+            OlfactoryFamily.AROMATIC: [
+                "#aromaticperfume", "#herbalperfume", "#lavenderperfume", "#rosemaryperfume",
+                "#sageperfume", "#thymeperfume", "#aromaticfragrance", "#hierbas",
+                "#lavanda", "#romero", "#salvia", "#tomillo", "#aromaticlover",
+            ],
+            OlfactoryFamily.CITRUS: [
+                "#citrusperfume", "#lemonperfume", "#orangeperfume", "#bergamotperfume",
+                "#grapefruitperfume", "#limeperfume", "#citrusfragrance", "#cítricos",
+                "#limón", "#naranja", "#bergamota", "#pomelo", "#lima", "#citruslover",
+            ],
+            OlfactoryFamily.GREEN: [
+                "#greenperfume", "#herbalperfume", "#grassperfume", "#leafperfume",
+                "#vetiverperfume", "#galbanumperfume", "#greenfragrance", "#verde",
+                "#hierba", "#hoja", "#vetiver", "#galbano", "#greenlover",
+            ],
+            OlfactoryFamily.AQUATIC: [
+                "#aquaticperfume", "#marineperfume", "#oceanperfume", "#waterperfume",
+                "#seaweedperfume", "#saltperfume", "#aquaticfragrance", "#acuático",
+                "#marino", "#océano", "#agua", "#alga", "#sal", "#aquaticlover",
+            ],
+            OlfactoryFamily.SPICY: [
+                "#spicyperfume", "#pepperperfume", "#cinnamonperfume", "#cloveperfume",
+                "#cardamomperfume", "#gingerperfume", "#spicyfragrance", "#especias",
+                "#pimienta", "#canela", "#clavo", "#cardamomo", "#jengibre", "#spicylove",
+            ],
+            OlfactoryFamily.FRUITY: [
+                "#fruityperfume", "#appleperfume", "#peachperfume", "#berryperfume",
+                "#tropicalperfume", "#fruitperfume", "#fruityfragrance", "#frutal",
+                "#manzana", "#melocotón", "#frutosrojos", "#tropical", "#fruta", "#fruitylover",
+            ],
+            OlfactoryFamily.LEATHER: [
+                "#leatherperfume", "#suedeperfume", "#leatherfragrance", "#cuero",
+                "#gamuza", "#piel", "#leatherlover",
+            ],
+            OlfactoryFamily.ANIMALIC: [
+                "#animalicperfume", "#muskperfume", "#civetperfume", "#castoreumperfume",
+                "#animalicfragrance", "#almizcle", "#civet", "#castoreum", "#animálico",
+            ],
+            OlfactoryFamily.POWDERY: [
+                "#powderyperfume", "#irisprfume", "#violetperfume", "#heliotropeperfume",
+                "#powderyfragrance", "#polvoriento", "#iris", "#violeta", "#heliotropo",
+            ],
+            OlfactoryFamily.SWEET: [
+                "#sweetperfume", "#vanillaperfume", "#caramelperfume", "#honeyperfume",
+                "#sweetfragrance", "#dulce", "#vainilla", "#caramelo", "#miel",
+            ],
+        }
+
+        for family, tags in family_niche_tags.items():
+            self.clusters[f"niche_{family.value}"] = HashtagCluster(
+                name=f"niche_{family.value}",
+                cluster_type=ClusterType.NICHE,
+                target_reach="100K-1M",
+                priority=2,
+                description=f"Niche tags for {family.value} fragrance family",
+                tags=[Hashtag(tag=t, cluster_type=ClusterType.NICHE, family=family, metrics=HashtagMetrics(post_count=random.randint(100000, 800000))) for t in tags],
+            )
+
+        # === NICHE CLUSTERS BY OCCASION ===
+        occasion_niche_tags = {
+            Occasion.DAILY_WEAR: ["#perfumediario", "#firmaolfativa", "#everydayscent", "#dailyscent", "#perfumeparati"],
+            Occasion.OFFICE: ["#perfumeoficina", "#officescent", "#workperfume", "#professionalscent", "#oficina"],
+            Occasion.DATE_NIGHT: ["#datenight", "#perfumecita", "#romanticperfume", "#seduction", "#citanoche"],
+            Occasion.FORMAL_EVENT: ["#eventoformal", "#blacktie", "#eveningperfume", "#formalfragrance", "#galaparfum"],
+            Occasion.GYM: ["#gymscent", "#workoutperfume", "#freshgym", "#deporte", "#gimnasio"],
+            Occasion.BEACH: ["#beachvibes", "#summerperfume", "#vacationperfume", "#playa", "#verano"],
+            Occasion.WEDDING: ["#boda", "#weddingscent", "#brideperfume", "#novia", "#parasiempre"],
+            Occasion.TRAVEL: ["#travelessentials", "#perfumeviaje", "#carryonperfume", "#viaje", "#maleta"],
+            Occasion.LAYERING: ["#layering", "#perfumelayering", "#scentcombo", "#mezclaolfativa", "#comboolfativo"],
+            Occasion.EVENING: ["#eveningperfume", "#noche", "#salida", "#nochevieja", "#eveningscent"],
+            Occasion.BRUNCH: ["#brunchperfume", "#brunchvibes", "#mañana", "#finde", "#brunch"],
+            Occasion.FESTIVAL: ["#festivalperfume", "#festivalvibes", "#musicfestival", "#festival", "#festivallover"],
+            Occasion.COZY: ["#cozyperfume", "#cozyvibes", "#acogedor", "#hogar", "#cozy"],
+            Occasion.HOLIDAY: ["#holidayperfume", "#vacationperfume", "#fiesta", "#festivo", "#holiday"],
+            Occasion.VACATION: ["#vacationperfume", "#travelperfume", "#vacaciones", "#viaje", "#vacation"],
+        }
+
+        for occasion, tags in occasion_niche_tags.items():
+            self.clusters[f"niche_{occasion.value}"] = HashtagCluster(
+                name=f"niche_{occasion.value}",
+                cluster_type=ClusterType.NICHE,
+                target_reach="50K-500K",
+                priority=2,
+                description=f"Niche tags for {occasion.value} occasion",
+                tags=[Hashtag(tag=t, cluster_type=ClusterType.NICHE, occasion=occasion, metrics=HashtagMetrics(post_count=random.randint(50000, 400000))) for t in tags],
+            )
+
+        # === SEASONAL CLUSTERS ===
+        seasonal_tags = {
+            Season.SPRING: ["#primavera", "#springperfume", "#floración", "#renovación", "#frescura", "#marzo", "#abril", "#mayo"],
+            Season.SUMMER: ["#verano", "#summerperfume", "#calor", "#sol", "#frescor", "#junio", "#julio", "#agosto", "#vacaciones"],
+            Season.AUTUMN: ["#otoño", "#autumnperfume", "#acogedor", "#cálido", "#especias", "#septiembre", "#octubre", "#noviembre"],
+            Season.WINTER: ["#invierno", "#winterperfume", "#navidad", "#regalos", "#nochebuena", "#diciembre", "#enero", "#febrero", "#abrigo"],
+        }
+
+        for season, tags in seasonal_tags.items():
+            self.clusters[f"seasonal_{season.value}"] = HashtagCluster(
+                name=f"seasonal_{season.value}",
+                cluster_type=ClusterType.NICHE,
+                target_reach="100K-1M",
+                priority=1,  # High priority during season
+                description=f"Seasonal tags for {season.value}",
+                tags=[Hashtag(tag=t, cluster_type=ClusterType.NICHE, season=season, metrics=HashtagMetrics(post_count=random.randint(100000, 1000000))) for t in tags],
+            )
+
+        # === MICRO CLUSTERS (Community/High relevance) ===
+        micro_clusters = {
+            "micro_niche_community": [
+                "#nicheperfume", "#indieperfume", "#artisanperfume", "#smallbatchperfume",
+                "#perfumecollector", "#fraghead", "#perfumecommunity", "#scentcommunity",
+                "#perfumereview", "#fragrancereview", "#perfumetok", "#fragtok",
+            ],
+            "micro_ingredients": [
+                "#oud", "#ambargris", "#civet", "#castoreum", "#hyraceum", "#deer musk",
+                "#rosa damascena", "#jazmín sambac", "#neroli", "#absoluta", "#co2 extract",
+                "#iso e super", "#ambroxan", "#cashmeran", "#hedione",
+            ],
+            "micro_technique": [
+                "#sillage", "#longevity", "#projection", "#silage", "#performance",
+                "#macceration", "#aging perfume", "#vintage perfume", "#reformulation",
+                "#blind buy", "#sample first", "#decant", "#split",
+            ],
+        }
+
+        for name, tags in micro_clusters.items():
+            self.clusters[name] = HashtagCluster(
+                name=name,
+                cluster_type=ClusterType.MICRO,
+                target_reach="10K-100K",
+                priority=1,
+                description=f"Micro community cluster: {name}",
+                tags=[Hashtag(tag=t, cluster_type=ClusterType.MICRO, metrics=HashtagMetrics(post_count=random.randint(10000, 80000))) for t in tags],
+            )
+
+        # === BRANDED CLUSTERS ===
+        self.clusters["branded_main"] = HashtagCluster(
+            name="branded_main",
+            cluster_type=ClusterType.BRANDED,
+            target_reach="1K-50K",
+            priority=1,
+            description="Main brand hashtags",
+            tags=[
+                Hashtag(tag="#PerfumeBrand", cluster_type=ClusterType.BRANDED, metrics=HashtagMetrics(post_count=5000)),
+                Hashtag(tag="#FirmaOlfativa", cluster_type=ClusterType.BRANDED, metrics=HashtagMetrics(post_count=3000)),
+                Hashtag(tag="#PerfumeríaDeAutor", cluster_type=ClusterType.BRANDED, metrics=HashtagMetrics(post_count=2000)),
+                Hashtag(tag="#PerfumeBrandSpain", cluster_type=ClusterType.BRANDED, metrics=HashtagMetrics(post_count=1000)),
+            ],
+        )
+
+        # === CAMPAIGN CLUSTERS (Template) ===
+        self.clusters["campaign_template"] = HashtagCluster(
+            name="campaign_template",
+            cluster_type=ClusterType.CAMPAIGN,
+            target_reach="variable",
+            priority=1,
+            description="Template for campaign-specific tags",
+            tags=[
+                Hashtag(tag="#CampaignName2024", cluster_type=ClusterType.CAMPAIGN, metrics=HashtagMetrics(post_count=0)),
+                Hashtag(tag="#FragranceLaunch", cluster_type=ClusterType.CAMPAIGN, metrics=HashtagMetrics(post_count=0)),
+                Hashtag(tag="#NewRelease", cluster_type=ClusterType.CAMPAIGN, metrics=HashtagMetrics(post_count=0)),
+            ],
+        )
+
+    def get_cluster(self, name: str) -> HashtagCluster | None:
+        return self.clusters.get(name)
+
+    def get_clusters_by_type(self, cluster_type: ClusterType) -> list[HashtagCluster]:
+        return [c for c in self.clusters.values() if c.cluster_type == cluster_type]
+
+    def get_clusters_for_fragrance(
+        self,
+        fragrance: FragranceProfile,
+        occasion: Occasion | None = None,
+        season: Season | None = None,
+    ) -> list[HashtagCluster]:
+        """Get relevant clusters for a specific fragrance context"""
+        clusters = []
+
+        # Always include branded
+        clusters.append(self.clusters["branded_main"])
+
+        # Family niche cluster
+        family_cluster = self.clusters.get(f"niche_{fragrance.olfactory_family.value}")
+        if family_cluster:
+            clusters.append(family_cluster)
+
+        # Occasion cluster - use explicit occasion or first from fragrance
+        if occasion:
+            occ_cluster = self.clusters.get(f"niche_{occasion.value}")
+            if occ_cluster:
+                clusters.append(occ_cluster)
+        elif fragrance.occasions:
+            # Use first occasion from fragrance
+            occ_cluster = self.clusters.get(f"niche_{fragrance.occasions[0].value}")
+            if occ_cluster:
+                clusters.append(occ_cluster)
+
+        # Seasonal cluster - use explicit season or first from fragrance
+        effective_season = season or (fragrance.seasons[0] if fragrance.seasons else None)
+        if effective_season:
+            season_cluster = self.clusters.get(f"seasonal_{effective_season.value}")
+            if season_cluster:
+                clusters.append(season_cluster)
+
+        # Micro clusters (always relevant for engagement)
+        clusters.append(self.clusters["micro_niche_community"])
+        clusters.append(self.clusters["micro_technique"])
+
+        # Macro (use sparingly)
+        clusters.append(self.clusters["macro_general"])
+
+        return clusters
+
+    def select_hashtags(
+        self,
+        fragrance: FragranceProfile,
+        occasion: Occasion | None = None,
+        season: Season | None = None,
+        target_count: int = 15,
+        cluster_weights: dict[ClusterType, float] | None = None,
+        avoid_repetition: bool = True,
+    ) -> list[str]:
+        """Select optimized hashtag mix for a post"""
+
+        if cluster_weights is None:
+            cluster_weights = {
+                ClusterType.BRANDED: 1.0,
+                ClusterType.NICHE: 1.0,
+                ClusterType.MICRO: 0.8,
+                ClusterType.MACRO: 0.3,
+                ClusterType.SEASONAL: 1.0 if season else 0.0,
+            }
+
+        # Get relevant clusters
+        clusters = self.get_clusters_for_fragrance(fragrance, occasion, season)
+
+        # Add seasonal if provided
+        if season:
+            seasonal = self.clusters.get(f"seasonal_{season.value}")
+            if seasonal:
+                clusters.append(seasonal)
+
+        # Collect all candidate tags with scores
+        candidates = []
+        for cluster in clusters:
+            weight = cluster_weights.get(cluster.cluster_type, 0.5)
+            for tag in cluster.tags:
+                if tag.tag in self._banned_tags:
+                    continue
+                if tag.metrics.status != HashtagStatus.ACTIVE:
+                    continue
+                # Score based on cluster priority, weight, and tag metrics
+                score = (
+                    weight * (1 / cluster.priority) *
+                    (1 + tag.metrics.engagement_rate) *
+                    (1 - tag.metrics.competition_score * 0.5)
+                )
+                candidates.append((tag.tag, score, cluster.cluster_type))
+
+        # Sort by score
+        candidates.sort(key=lambda x: x[1], reverse=True)
+
+        # Select with diversity (max 3 per cluster type)
+        selected = []
+        cluster_type_counts: dict[ClusterType, int] = {}
+
+        for tag, score, ctype in candidates:
+            if len(selected) >= target_count:
+                break
+            if cluster_type_counts.get(ctype, 0) >= 3:
+                continue
+            if avoid_repetition and self.rotation_engine.get_repetition_score([tag]) > 0.5:
+                continue
+            selected.append(tag)
+            cluster_type_counts[ctype] = cluster_type_counts.get(ctype, 0) + 1
+
+        # Fill remaining with fresh candidates
+        if len(selected) < target_count:
+            fresh_candidates = [t for t, _, _ in candidates if t not in selected]
+            replacements = self.rotation_engine.suggest_replacements(selected, fresh_candidates, target_count - len(selected))
+            selected.extend(replacements)
+
+        # Record usage
+        self.rotation_engine.record_usage(selected)
+
+        return selected[:target_count]
+
+    def get_hashtag_analytics(self, tags: list[str]) -> dict:
+        """Get analytics summary for a set of hashtags"""
+        total_posts = 0
+        total_engagement = 0.0
+        cluster_distribution: dict[str, int] = {}
+        banned_found = []
+
+        for tag in tags:
+            if tag in self._banned_tags:
+                banned_found.append(tag)
+            # Find tag in clusters
+            for cluster in self.clusters.values():
+                for ht in cluster.tags:
+                    if ht.tag == tag:
+                        total_posts += ht.metrics.post_count
+                        total_engagement += ht.metrics.engagement_rate
+                        cluster_distribution[cluster.cluster_type.value] = cluster_distribution.get(cluster.cluster_type.value, 0) + 1
+                        break
+
+        return {
+            "total_tags": len(tags),
+            "banned_tags": banned_found,
+            "estimated_total_reach": total_posts,
+            "avg_engagement_rate": total_engagement / len(tags) if tags else 0,
+            "cluster_distribution": cluster_distribution,
+            "repetition_score": self.rotation_engine.get_repetition_score(tags),
+            "freshness_score": self.rotation_engine.get_freshness_score(tags),
+        }
+
+    def create_campaign_cluster(self, campaign_name: str, tags: list[str]) -> HashtagCluster:
+        """Create a new campaign-specific cluster"""
+        cluster_name = f"campaign_{campaign_name.lower().replace(' ', '_')}"
+        cluster = HashtagCluster(
+            name=campaign_name,  # Keep original name for display
+            cluster_type=ClusterType.CAMPAIGN,
+            target_reach="campaign",
+            priority=1,
+            description=f"Campaign cluster for {campaign_name}",
+            tags=[Hashtag(tag=t, cluster_type=ClusterType.CAMPAIGN, metrics=HashtagMetrics(post_count=0)) for t in tags],
+        )
+        self.clusters[cluster_name] = cluster
+        return cluster
+
+    def save_clusters(self):
+        """Save clusters to JSON"""
+        data = {
+            "version": "1.0",
+            "updated_at": time.time(),
+            "clusters": {
+                name: cluster.model_dump(mode="json")
+                for name, cluster in self.clusters.items()
+            },
+        }
+        self.data_path.parent.mkdir(parents=True, exist_ok=True)
+        import json
+        with open(self.data_path, "w") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False, default=str)
+
+    # Alias for backward compatibility
+    def export_to_json(self, path: Path | str):
+        """Export clusters to JSON file"""
+        self.data_path = Path(path)
+        self.save_clusters()
+
+    def load_clusters(self):
+        """Load clusters from JSON"""
+        if not self.data_path.exists():
+            return
+        import json
+        with open(self.data_path) as f:
+            data = json.load(f)
+        for name, cluster_data in data.get("clusters", {}).items():
+            self.clusters[name] = HashtagCluster(**cluster_data)
+
+
+# Convenience functions
+def get_hashtags_for_fragrance(
+    fragrance_id: str,
+    occasion: Occasion | None = None,
+    season: Season | None = None,
+    count: int = 15,
+) -> list[str]:
+    builder = HashtagClusterBuilder()
+    fragrance = builder.profiler.get(fragrance_id)
+    if not fragrance:
+        raise ValueError(f"Fragrance {fragrance_id} not found")
+    return builder.select_hashtags(fragrance, occasion, season, count)
+
+
+def analyze_hashtag_set(tags: list[str]) -> dict:
+    builder = HashtagClusterBuilder()
+    return builder.get_hashtag_analytics(tags)
+
+
+# =============================================================================
+# Public API Aliases - Match expected exports from generators.__init__
+# =============================================================================
+
+# HashtagTier alias for ClusterType
+HashtagTier = ClusterType
+
+# HashtagCategory enum for categorizing hashtags
+class HashtagCategory(str, Enum):
+    """Categories for hashtag organization - matches visual_prompts expectations."""
+    FRAGRANCE_GENERAL = "fragrance_general"
+    OLFACTORY_FAMILY = "olfactory_family"
+    NOTE_SPECIFIC = "note_specific"
+    BRAND = "brand"
+    CONCENTRATION = "concentration"
+    OCCASION = "occasion"
+    SEASON = "season"
+    PRICE_TIER = "price_tier"
+    COMMUNITY = "community"
+    ACTIVITY = "activity"
+    MOOD_VIBE = "mood_vibe"
+    GEOGRAPHIC = "geographic"
+    CAMPAIGN = "campaign"
+    EDUCATIONAL = "educational"
+    UGC = "ugc"
+    CONTENT_TYPE = "content_type"
+
+
+# HashtagDatabase alias for HashtagClusterBuilder
+class HashtagDatabase(HashtagClusterBuilder):
+    """Alias for HashtagClusterBuilder matching expected API."""
+    pass
+
+
+# HashtagStrategy alias for HashtagRotationEngine
+class HashtagStrategy(HashtagRotationEngine):
+    """Alias for HashtagRotationEngine matching expected API."""
+    pass
+
+
+# Singleton instance for get_hashtag_database
+_hashtag_database_instance: HashtagDatabase | None = None
+
+
+def get_hashtag_database(data_path: Path | None = None) -> HashtagDatabase:
+    """Get a HashtagDatabase instance (singleton)."""
+    global _hashtag_database_instance
+    if _hashtag_database_instance is None:
+        _hashtag_database_instance = HashtagDatabase(data_path)
+    return _hashtag_database_instance
+
+
+if __name__ == "__main__":
+    builder = HashtagClusterBuilder()
+
+    print("=== Available Clusters ===")
+    for name, cluster in builder.clusters.items():
+        print(f"  {name}: {cluster.cluster_type.value} | {len(cluster.tags)} tags | priority {cluster.priority}")
+
+    print("\n=== Hashtags for AMBER_NOIR (date_night, autumn) ===")
+    amber = builder.profiler.get("AMBER_NOIR")
+    tags = builder.select_hashtags(amber, Occasion.DATE_NIGHT, Season.AUTUMN, 20)
+    for t in tags:
+        print(f"  {t}")
+
+    print("\n=== Analytics ===")
+    analytics = builder.get_hashtag_analytics(tags)
+    for k, v in analytics.items():
+        print(f"  {k}: {v}")
+
+    print("\n=== Hashtags for CITRUS_VERBENA (beach, summer) ===")
+    citrus = builder.profiler.get("CITRUS_VERBENA")
+    tags2 = builder.select_hashtags(citrus, Occasion.BEACH, Season.SUMMER, 15)
+    for t in tags2:
+        print(f"  {t}")
+
+    print("\n=== Hashtags for ROSE_SANDALWOOD (office, spring) ===")
+    rose = builder.profiler.get("ROSE_SANDALWOOD")
+    tags3 = builder.select_hashtags(rose, Occasion.OFFICE, Season.SPRING, 15)
+    for t in tags3:
+        print(f"  {t}")

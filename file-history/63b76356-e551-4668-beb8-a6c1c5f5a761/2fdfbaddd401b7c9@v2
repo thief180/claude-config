@@ -1,0 +1,138 @@
+import { randomUUID } from 'crypto';
+import { writeFile, mkdir } from 'fs/promises';
+import { join } from 'path';
+import { queries } from './db.js';
+
+const HF_API_URL = 'https://api-inference.huggingface.co/models';
+const HF_TOKEN = process.env.HF_TOKEN;
+
+if (!HF_TOKEN) {
+  console.warn('⚠️ HF_TOKEN no configurado. La generación de imágenes no funcionará.');
+}
+
+export const IMAGE_MODELS = {
+  'flux-schnell': 'black-forest-labs/FLUX.1-schnell',
+  'flux-dev': 'black-forest-labs/FLUX.1-dev',
+  'sdxl': 'stabilityai/stable-diffusion-xl-base-1.0',
+  'sdxl-turbo': 'stabilityai/sdxl-turbo',
+  'playground': 'playgroundai/playground-v2.5-1024px-aesthetic',
+  'realistic': 'SG161222/Realistic_Vision_V5.1_noVAE',
+} as const;
+
+export type ImageModel = keyof typeof IMAGE_MODELS;
+
+export interface ImageGenerationOptions {
+  width?: number;
+  height?: number;
+  steps?: number;
+  guidance?: number;
+}
+
+export interface GeneratedImage {
+  url: string;
+  width: number;
+  height: number;
+  model: ImageModel;
+  prompt: string;
+}
+
+export async function generateImage(
+  prompt: string,
+  model: ImageModel = 'flux-schnell',
+  options: ImageGenerationOptions = {}
+): Promise<GeneratedImage> {
+  if (!HF_TOKEN) {
+    throw new Error('HF_TOKEN no configurado en el servidor');
+  }
+
+  const modelId = IMAGE_MODELS[model];
+  const width = Math.min(Math.max(options.width || 1024, 256), 2048);
+  const height = Math.min(Math.max(options.height || 1024, 256), 2048);
+
+  const isFastModel = model.includes('turbo') || model.includes('schnell');
+  const steps = options.steps || (isFastModel ? 4 : 20);
+  const guidance = options.guidance || (isFastModel ? 3.5 : 7.5);
+
+  const payload = {
+    inputs: prompt,
+    parameters: {
+      width,
+      height,
+      num_inference_steps: steps,
+      guidance_scale: guidance,
+    }
+  };
+
+  console.log(`[HF] Generando imagen: model=${model}, prompt="${prompt.slice(0,50)}..."`);
+
+  const response = await fetch(`${HF_API_URL}/${modelId}`, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${HF_TOKEN}`,
+      'Content-Type': 'application/json',
+      'Accept': 'image/png',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.error(`[HF] Error ${response.status}:`, errorText);
+
+    if (response.status === 401) {
+      throw new Error('Token de Hugging Face inválido o sin permisos');
+    }
+    if (response.status === 403) {
+      throw new Error(`Modelo ${modelId} requiere aceptar términos en Hugging Face Hub`);
+    }
+    if (response.status === 503) {
+      throw new Error('Modelo cargando, intenta de nuevo en unos segundos');
+    }
+    throw new Error(`Error de Hugging Face: ${response.status} - ${errorText}`);
+  }
+
+  const buffer = await response.arrayBuffer();
+  const id = randomUUID();
+  const filename = `${id}.png`;
+
+  const publicDir = join(process.cwd(), 'public', 'images');
+  await mkdir(publicDir, { recursive: true });
+  await writeFile(join(publicDir, filename), Buffer.from(buffer));
+
+  const url = `/images/${filename}`;
+  console.log(`[HF] Imagen guardada: ${url}`);
+
+  return {
+    url,
+    width,
+    height,
+    model,
+    prompt
+  };
+}
+
+export async function saveImageRecord(
+  userId: string,
+  sessionId: string | null,
+  prompt: string,
+  model: ImageModel,
+  url: string,
+  width: number,
+  height: number
+): Promise<string> {
+  const id = randomUUID();
+  queries.saveImage.run(id, userId, sessionId, prompt, model, url, width, height);
+  return id;
+}
+
+export function getModelInfo(model: ImageModel) {
+  const info: Record<ImageModel, { name: string; description: string; speed: 'fast' | 'medium' | 'slow'; quality: 'good' | 'great' | 'excellent' }> = {
+    'flux-schnell': { name: 'FLUX.1 Schnell', description: 'Muy rápido, buena calidad general', speed: 'fast', quality: 'good' },
+    'flux-dev': { name: 'FLUX.1 Dev', description: 'Mejor calidad, más lento', speed: 'medium', quality: 'excellent' },
+    'sdxl': { name: 'SDXL Base', description: 'Clásico, calidad artística', speed: 'slow', quality: 'great' },
+    'sdxl-turbo': { name: 'SDXL Turbo', description: 'Ultra rápido, calidad decente', speed: 'fast', quality: 'good' },
+    'playground': { name: 'Playground v2.5', description: 'Estética mejorada', speed: 'medium', quality: 'great' },
+    'realistic': { name: 'Realistic Vision', description: 'Fotorrealismo', speed: 'medium', quality: 'great' },
+  };
+  return info[model];
+}

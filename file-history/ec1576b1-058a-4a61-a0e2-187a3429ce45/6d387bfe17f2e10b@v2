@@ -1,0 +1,364 @@
+"""
+Content Calendar - Scheduling, frequency caps, cross-posting, 4-3-2-1 mix
+Manages content pieces, campaigns, and scheduling with evidence tracking
+"""
+import json
+import tempfile
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from enum import Enum
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+from content.generators.caption_writer import CaptionPillar, DisclosureType
+from content.generators.fragrance_profiler import FragranceProfile, Occasion, Season
+
+
+class ContentStatus(str, Enum):
+    IDEA = "idea"
+    PLANNED = "planned"
+    READY_TO_POST = "ready_to_post"
+    SCHEDULED = "scheduled"
+    PUBLISHED = "published"
+    REJECTED = "rejected"
+    ARCHIVED = "archived"
+
+
+class Platform(str, Enum):
+    INSTAGRAM_FEED = "instagram_feed"
+    INSTAGRAM_REELS = "instagram_reels"
+    INSTAGRAM_STORIES = "instagram_stories"
+    FACEBOOK_FEED = "facebook_feed"
+    FACEBOOK_REELS = "facebook_reels"
+    FACEBOOK_STORIES = "facebook_stories"
+    THREADS = "threads"
+    BOTH = "both"
+
+
+class ContentFormat(str, Enum):
+    SINGLE_IMAGE = "single_image"
+    CAROUSEL = "carousel"
+    REEL = "reel"
+    STORY = "story"
+    LIVE = "live"
+
+
+# Keep ContentPillar as alias to CaptionPillar for backward compatibility
+ContentPillar = CaptionPillar
+
+
+class ContentPiece(BaseModel):
+    """A single piece of content in the calendar."""
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    title: str
+    pillar: ContentPillar
+    format: ContentFormat
+    platforms: list[Platform]
+    fragrance_id: str | None = None
+    campaign_id: str | None = None
+
+    # Scheduling
+    planned_date: date | None = None
+    scheduled_datetime: datetime | None = None
+    published_datetime: datetime | None = None
+
+    # Content
+    caption: str | None = None
+    hashtags: list[str] = Field(default_factory=list)
+    visual_prompts: list[str] = Field(default_factory=list)
+    image_urls: list[str] = Field(default_factory=list)
+
+    # Status & tracking
+    status: ContentStatus = ContentStatus.IDEA
+    version: int = 1
+    error_message: str | None = None
+
+    # Metadata
+    disclosure: DisclosureType = DisclosureType.NONE
+    brand_partner: str | None = None
+    season: Season | None = None
+    occasion: Occasion | None = None
+
+    # Analytics
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+    def is_ready_to_schedule(self) -> bool:
+        """Check if piece has all required fields for scheduling."""
+        return (
+            self.status == ContentStatus.READY_TO_POST
+            and self.caption is not None
+            and len(self.caption.strip()) > 0
+            and len(self.visual_prompts) > 0
+        )
+
+
+class Campaign(BaseModel):
+    """A marketing campaign with date range and fragrances."""
+    id: str = Field(default_factory=lambda: f"camp_{uuid4().hex[:8]}")
+    name: str
+    start_date: date
+    end_date: date
+    fragrance_ids: list[str] = Field(default_factory=list)
+    pillars: list[ContentPillar] = Field(default_factory=list)
+    status: str = "planning"
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+    def is_active(self, check_date: date | None = None) -> bool:
+        """Check if campaign is active on given date (default: today)."""
+        check_date = check_date or date.today()
+        return self.start_date <= check_date <= self.end_date
+
+    def days_remaining(self, from_date: date | None = None) -> int:
+        """Get days remaining in campaign."""
+        from_date = from_date or date.today()
+        if from_date > self.end_date:
+            return 0
+        if from_date < self.start_date:
+            return (self.end_date - self.start_date).days
+        return (self.end_date - from_date).days
+
+
+class ContentCalendar(BaseModel):
+    """Main content calendar managing pieces and campaigns."""
+    name: str = "Default Calendar"
+    content_pieces: dict[str, ContentPiece] = Field(default_factory=dict)
+    campaigns: dict[str, Campaign] = Field(default_factory=dict)
+
+    class Config:
+        arbitrary_types_allowed = True
+
+    def __init__(self, **data):
+        super().__init__(**data)
+        # Set default target mix for 4-3-2-1
+        self._target_mix = {
+            ContentPillar.EDUCATIONAL: 0.40,
+            ContentPillar.LIFESTYLE: 0.30,
+            ContentPillar.UGC: 0.20,
+            ContentPillar.PROMOTIONAL: 0.10,
+        }
+
+    def add_content(self, piece: ContentPiece) -> str:
+        """Add a content piece to the calendar."""
+        self.content_pieces[piece.id] = piece
+        piece.updated_at = datetime.utcnow()
+        return piece.id
+
+    def get_content(self, content_id: str) -> ContentPiece | None:
+        """Get a content piece by ID."""
+        return self.content_pieces.get(content_id)
+
+    def update_content(self, content_id: str, **kwargs) -> bool:
+        """Update a content piece."""
+        piece = self.content_pieces.get(content_id)
+        if not piece:
+            return False
+
+        for key, value in kwargs.items():
+            if hasattr(piece, key):
+                setattr(piece, key, value)
+
+        piece.version += 1
+        piece.updated_at = datetime.utcnow()
+        return True
+
+    def delete_content(self, content_id: str) -> bool:
+        """Delete a content piece."""
+        if content_id in self.content_pieces:
+            del self.content_pieces[content_id]
+            return True
+        return False
+
+    def get_content_by_date(self, target_date: date) -> list[ContentPiece]:
+        """Get all content pieces planned for a specific date."""
+        return [
+            p for p in self.content_pieces.values()
+            if p.planned_date == target_date
+        ]
+
+    def get_content_by_status(self, status: ContentStatus) -> list[ContentPiece]:
+        """Get all content pieces with a specific status."""
+        return [
+            p for p in self.content_pieces.values()
+            if p.status == status
+        ]
+
+    def get_content_by_fragrance(self, fragrance_id: str) -> list[ContentPiece]:
+        """Get all content pieces for a specific fragrance."""
+        return [
+            p for p in self.content_pieces.values()
+            if p.fragrance_id == fragrance_id
+        ]
+
+    def get_content_by_campaign(self, campaign_id: str) -> list[ContentPiece]:
+        """Get all content pieces for a specific campaign."""
+        return [
+            p for p in self.content_pieces.values()
+            if p.campaign_id == campaign_id
+        ]
+
+    def get_upcoming(self, days: int = 7) -> list[ContentPiece]:
+        """Get upcoming content pieces within N days."""
+        today = date.today()
+        end_date = today + timedelta(days=days)
+        return [
+            p for p in self.content_pieces.values()
+            if p.planned_date and today <= p.planned_date <= end_date
+            and p.status not in [ContentStatus.PUBLISHED, ContentStatus.REJECTED, ContentStatus.ARCHIVED]
+        ]
+
+    def add_campaign(self, campaign: Campaign) -> str:
+        """Add a campaign to the calendar."""
+        self.campaigns[campaign.id] = campaign
+        return campaign.id
+
+    def get_campaign(self, campaign_id: str) -> Campaign | None:
+        """Get a campaign by ID."""
+        return self.campaigns.get(campaign_id)
+
+    def get_active_campaigns(self, check_date: date | None = None) -> list[Campaign]:
+        """Get all active campaigns."""
+        check_date = check_date or date.today()
+        return [
+            c for c in self.campaigns.values()
+            if c.is_active(check_date)
+        ]
+
+    def get_content_mix_analysis(
+        self,
+        start_date: date,
+        end_date: date,
+    ) -> dict[str, Any]:
+        """Analyze content mix for a date range."""
+        pieces = [
+            p for p in self.content_pieces.values()
+            if p.planned_date and start_date <= p.planned_date <= end_date
+        ]
+
+        if not pieces:
+            return {
+                "total": 0,
+                "mix": {},
+                "percentages": {},
+                "deviations": {},
+            }
+
+        total = len(pieces)
+        mix_counts: dict[str, int] = {}
+
+        for piece in pieces:
+            pillar_key = piece.pillar.value
+            mix_counts[pillar_key] = mix_counts.get(pillar_key, 0) + 1
+
+        percentages = {k: v / total for k, v in mix_counts.items()}
+
+        # Calculate deviations from target (40/30/20/10)
+        deviations = {}
+        for pillar, target in self._target_mix.items():
+            actual = percentages.get(pillar.value, 0)
+            deviations[pillar.value] = actual - target
+
+        return {
+            "total": total,
+            "mix": mix_counts,
+            "percentages": percentages,
+            "deviations": deviations,
+        }
+
+    def export_to_json(self, path: Path) -> None:
+        """Export calendar to JSON file."""
+        data = {
+            "version": "1.0",
+            "name": self.name,
+            "exported_at": datetime.utcnow().isoformat(),
+            "content_pieces": [p.model_dump(mode="json") for p in self.content_pieces.values()],
+            "campaigns": [c.model_dump(mode="json") for c in self.campaigns.values()],
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False, default=str)
+
+    @classmethod
+    def load_from_json(cls, path: Path) -> "ContentCalendar":
+        """Load calendar from JSON file."""
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+
+        calendar = cls(name=data.get("name", "Loaded Calendar"))
+
+        for piece_data in data.get("content_pieces", []):
+            piece = ContentPiece(**piece_data)
+            calendar.content_pieces[piece.id] = piece
+
+        for camp_data in data.get("campaigns", []):
+            campaign = Campaign(**camp_data)
+            calendar.campaigns[campaign.id] = campaign
+
+        return calendar
+
+
+# Backward compatibility aliases (keep at bottom)
+ContentStatus = ContentStatus
+ContentFormat = ContentFormat
+ContentPillar = ContentPillar
+Platform = Platform
+DisclosureType = DisclosureType
+Season = Season
+Occasion = Occasion
+
+
+if __name__ == "__main__":
+    # Quick test
+    cal = ContentCalendar(name="Test Calendar")
+
+    piece = ContentPiece(
+        title="Test Piece",
+        pillar=ContentPillar.EDUCATIONAL,
+        format=ContentFormat.SINGLE_IMAGE,
+        platforms=[Platform.INSTAGRAM_FEED],
+        fragrance_id="frag-123",
+        planned_date=date.today() + timedelta(days=1),
+        status=ContentStatus.READY_TO_POST,
+        caption="Test caption",
+        visual_prompts=["prompt1", "prompt2"],
+        image_urls=["/fake/image.jpg"],
+    )
+
+    cal.add_content(piece)
+    print(f"Added piece: {piece.id}")
+    print(f"Ready to schedule: {piece.is_ready_to_schedule()}")
+
+    # Test mix analysis
+    today = date.today()
+    for i, pillar in enumerate([ContentPillar.EDUCATIONAL] * 4 + [ContentPillar.LIFESTYLE] * 3 + [ContentPillar.UGC] * 2 + [ContentPillar.PROMOTIONAL] * 1):
+        p = ContentPiece(
+            title=f"Mix Piece {i}",
+            pillar=pillar,
+            format=ContentFormat.SINGLE_IMAGE,
+            platforms=[Platform.INSTAGRAM_FEED],
+            planned_date=today + timedelta(days=i),
+        )
+        cal.add_content(p)
+
+    analysis = cal.get_content_mix_analysis(today, today + timedelta(days=9))
+    print(f"Mix analysis: {analysis}")
+
+    # Test export/import
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+        temp_path = Path(f.name)
+
+    cal.export_to_json(temp_path)
+    print(f"Exported to {temp_path}")
+
+    new_cal = ContentCalendar.load_from_json(temp_path)
+    print(f"Loaded calendar: {new_cal.name}, pieces: {len(new_cal.content_pieces)}")
+
+    temp_path.unlink(missing_ok=True)

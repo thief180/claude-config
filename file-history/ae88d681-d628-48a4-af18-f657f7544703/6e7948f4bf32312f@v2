@@ -1,0 +1,81 @@
+{
+  "version": "1.0",
+  "description": "Matching engine thresholds and weights for CV-JD scoring",
+  "weights": {
+    "hard_skills": 0.40,
+    "experience": 0.25,
+    "education": 0.10,
+    "soft_skills": 0.10,
+    "semantic": 0.15
+  },
+  "thresholds": {
+    "auto_apply": 70,
+    "manual_review_min": 50,
+    "manual_review_max": 69,
+    "reject": 50,
+    "ats_minimum": 85
+  },
+  "hard_skills": {
+    "exact_match_bonus": 1.0,
+    "partial_match_bonus": 0.5,
+    "category_match_bonus": 0.3,
+    "missing_penalty": -0.2,
+    "max_missing_skills": 5
+  },
+  "experience": {
+    "years_weight": 0.6,
+    "relevance_weight": 0.4,
+    "exact_match_years": 1.0,
+    "within_range_bonus": 0.8,
+    "over_qualified_penalty": -0.1,
+    "under_qualified_penalty": -0.3,
+    "max_years_bonus": 15
+  },
+  "education": {
+    "degree_match_bonus": 1.0,
+    "related_field_bonus": 0.5,
+    "no_degree_penalty": -0.2,
+    "certification_bonus": 0.15,
+    "max_certifications_bonus": 3
+  },
+  "soft_skills": {
+    "match_bonus": 0.2,
+    "max_skills_considered": 10,
+    "culture_fit_weight": 0.5
+  },
+  "semantic": {
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+    "similarity_threshold": 0.7,
+    "max_score": 1.0
+  },
+  "bonuses": {
+    "remote_work": 5,
+    "preferred_location": 5,
+    "salary_in_range": 5,
+    "company_size_match": 3,
+    "industry_match": 3,
+    "visa_sponsorship": 10,
+    "relocation_package": 5
+  },
+  "penalties": {
+    "red_flag_detected": -10,
+    "excluded_keyword": -15,
+    "excluded_company": -100,
+    "excluded_location": -100,
+    "contract_type_mismatch": -20,
+    "work_mode_mismatch": -15,
+    "salary_below_minimum": -20
+  },
+  "skill_normalization": {
+    "enabled": true,
+    "fuzzy_threshold": 0.85,
+    "synonyms_file": "skills_synonyms.json"
+  },
+  "cv_tailoring": {
+    "max_versions_per_job": 3,
+    "strategies": ["v1_technical", "v2_impact", "v3_hybrid"],
+    "max_skills_displayed": 15,
+    "max_experience_items": 5,
+    "max_projects_displayed": 3
+  }
+}

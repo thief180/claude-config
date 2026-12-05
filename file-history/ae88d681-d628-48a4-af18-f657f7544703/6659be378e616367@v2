@@ -1,0 +1,19 @@
+Hola {{recruiter_name}},
+
+Perfecto, me interesa avanzar. Tengo disponibilidad para la llamada de screening:
+
+**Disponibilidad:**
+{{#each available_slots}}- {{day}} {{date}}: {{time_range}} ({{timezone}})
+{{/each}}
+
+O agendamos directo en mi Calendly: {{calendly_link}}
+
+He adjuntado mi CV adaptado destacando {{key_matched_skills}} que vi en la descripción. También mi cover letter con más detalles sobre mi motivación.
+
+¿Cuál es el proceso y timeline estimado? ¿Con quién hablaría en la siguiente etapa?
+
+Quedo a la espera.
+
+Saludos,
+{{candidate_name}}
+{{phone}} | {{email}} | {{linkedin}}

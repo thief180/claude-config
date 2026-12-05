@@ -1,0 +1,85 @@
+{
+  "brand_name": "PerfumeBrand",
+  "tagline": "Discover Your Signature Scent",
+  "voice": {
+    "tone": "sophisticated, educational, sensory, inspiring",
+    "personality": "expert friend, not salesperson",
+    "language": "es",
+    "style_guide": "Use sensory language, describe olfactory experiences, avoid hyperbole"
+  },
+  "values": [
+    "authenticity",
+    "education",
+    "sustainability",
+    "inclusivity",
+    "craftsmanship"
+  ],
+  "forbidden_words": [
+    "cheap", "discount", "bargain", "knockoff", "dupe", "counterfeit", "fake", "replica",
+    "budget", "affordable", "inexpensive", "low cost", "economy", "cure", "heal",
+    "therapeutic", "medical", "guaranteed", "miracle", "perfect", "flawless"
+  ],
+  "required_disclosures": ["#ad", "#sponsored", "#gifted", "#affiliate", "#ownbrand"],
+  "content_pillars": {
+    "educational": {
+      "ratio": 0.30,
+      "description": "Teach fragrance knowledge: notes, families, application, history",
+      "kpis": ["save_rate > 5%", "share_rate > 1%", "comment_quality"],
+      "formats": ["carousel", "reel", "feed"],
+      "required_elements": ["olfactory_pyramid", "application_tips", "fragrance_facts"]
+    },
+    "lifestyle": {
+      "ratio": 0.40,
+      "description": "Aspirational content: mood, atmosphere, occasions, storytelling",
+      "kpis": ["engagement_rate > 4.5%", "reach", "video_views"],
+      "formats": ["reel", "feed", "story"],
+      "required_elements": ["seasonal_context", "occasion_tag", "emotional_hook"]
+    },
+    "ugc": {
+      "ratio": 0.10,
+      "description": "Community content: reviews, unboxings, layering combos",
+      "kpis": ["ugc_submissions", "share_rate > 2%", "community_growth"],
+      "formats": ["reel", "story", "feed"],
+      "required_elements": ["user_credit", "permission_confirmed", "authentic_voice"]
+    },
+    "promotional": {
+      "ratio": 0.10,
+      "description": "Product launches, offers, limited editions",
+      "kpis": ["roas > 4x", "conversion_rate", "click_through_rate"],
+      "formats": ["feed", "story", "reel"],
+      "required_elements": ["ftc_disclosure", "clear_cta", "link_in_bio"]
+    },
+    "behind_scenes": {
+      "ratio": 0.05,
+      "description": "Brand story: perfumer interviews, lab visits, ingredient sourcing",
+      "kpis": ["video_completion_rate", "profile_visits", "brand_affinity"],
+      "formats": ["reel", "story", "carousel"],
+      "required_elements": ["authentic_moments", "expert_insight", "transparency"]
+    },
+    "expert_tips": {
+      "ratio": 0.05,
+      "description": "Pro advice: layering, storage, application techniques",
+      "kpis": ["save_rate > 8%", "share_rate > 1.5%", "expert_authority"],
+      "formats": ["carousel", "reel", "feed"],
+      "required_elements": ["actionable_advice", "pro_credibility", "practical_demo"]
+    }
+  },
+  "visual_guidelines": {
+    "color_palette": {
+      "primary": "#1A1A2E",
+      "secondary": "#16213E",
+      "accent": "#E94560",
+      "gold": "#D4A843",
+      "cream": "#F5F0E1",
+      "white": "#FFFFFF"
+    },
+    "typography": {
+      "headings": "Playfair Display",
+      "body": "Inter",
+      "accent": "Cormorant Garamond"
+    },
+    "photography_style": "natural lighting, minimal composition, ingredient focus, texture detail",
+    "filters": "none - authentic representation only",
+    "logo_usage": "subtle watermark bottom right, never on product"
+  }
+}

@@ -1,0 +1,44 @@
+//! Penetration testing certification module
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Penetration test configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PentestConfig {
+    pub scope: Vec<String>,
+    pub rules_of_engagement: String,
+    pub report_template: Option<String>,
+}
+
+/// Penetration test evidence
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PentestEvidence {
+    pub test_id: String,
+    pub target: String,
+    pub findings: Vec<PentestFinding>,
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+}
+
+/// Individual finding from penetration test
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PentestFinding {
+    pub id: String,
+    pub title: String,
+    pub severity: String,
+    pub description: String,
+    pub evidence: Vec<String>,
+    pub remediation: Option<String>,
+}
+
+/// Run a penetration test
+pub async fn run_pentest(config: PentestConfig) -> Result<PentestEvidence> {
+    // Placeholder implementation
+    Ok(PentestEvidence {
+        test_id: uuid::Uuid::new_v4().to_string(),
+        target: config.scope.join(", "),
+        findings: Vec::new(),
+        timestamp: chrono::Utc::now(),
+    })
+}

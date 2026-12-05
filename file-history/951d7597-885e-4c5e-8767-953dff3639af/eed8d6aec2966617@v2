@@ -1,0 +1,214 @@
+import { useState, useRef, useCallback } from 'react';
+import { useHuntsStore } from './huntsStore';
+import { QueryBuilder } from './components/QueryBuilder';
+import { HuntResults } from './components/HuntResults';
+import { HuntHistory } from './components/HuntHistory';
+import { SavedHunts } from './components/SavedHunts';
+import { HuntScheduler } from './components/HuntScheduler';
+import { ExportPanel } from './components/ExportPanel';
+import type { HuntResult, SavedHunt, HuntSchedule } from './types';
+
+export function ThreatHunt() {
+  const {
+    currentQuery,
+    currentResult,
+    savedHunts,
+    historyResults,
+    isExecuting,
+    isValidating,
+    executeQuery,
+    saveQuery,
+    loadSavedHunt,
+    deleteSavedHunt,
+    runSavedHunt,
+    scheduleHunt,
+    unscheduleHunt,
+    exportResults,
+    setShowSchemaExplorer,
+    setShowValidationPanel,
+    showSchemaExplorer,
+    showValidationPanel,
+  } = useHuntsStore();
+
+  const [activeTab, setActiveTab] = useState<'builder' | 'results' | 'history' | 'saved'>('builder');
+  const [showScheduler, setShowScheduler] = useState<SavedHunt | null>(null);
+  const [showExport, setShowExport] = useState(false);
+  const huntResultsRef = useRef<React.RefObject<any>>(null);
+
+  const handleExecute = useCallback(() => {
+    executeQuery();
+    setActiveTab('results');
+  }, [executeQuery]);
+
+  const handleSave = useCallback(() => {
+    saveQuery();
+  }, [saveQuery]);
+
+  const handleRunSaved = useCallback(async (hunt: SavedHunt) => {
+    await runSavedHunt(hunt.id);
+    setActiveTab('results');
+  }, [runSavedHunt]);
+
+  const handleSchedule = useCallback((hunt: SavedHunt) => {
+    setShowScheduler(hunt);
+  }, []);
+
+  const handleSaveSchedule = useCallback((schedule: HuntSchedule) => {
+    if (showScheduler) {
+      scheduleHunt(showScheduler.id, schedule);
+      setShowScheduler(null);
+    }
+  }, [showScheduler, scheduleHunt]);
+
+  const handleUnschedule = useCallback((huntId: string) => {
+    unscheduleHunt(huntId);
+    if (showScheduler?.id === huntId) {
+      setShowScheduler(null);
+    }
+  }, [unscheduleHunt, showScheduler]);
+
+  const handleExport = useCallback(() => {
+    if (currentResult) {
+      setShowExport(true);
+    }
+  }, [currentResult]);
+
+  const handleExportComplete = useCallback(() => {
+    setShowExport(false);
+  }, []);
+
+  return (
+    <div className="flex flex-col h-full bg-white dark:bg-dark-card">
+      {/* Top Navigation Tabs */}
+      <div className="border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <nav className="flex" role="tablist" aria-label="Threat Hunt sections">
+          <button
+            role="tab"
+            aria-selected={activeTab === 'builder'}
+            onClick={() => setActiveTab('builder')}
+            className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'builder'
+                ? 'border-primary-500 text-primary-600 dark:text-primary-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+            }`}
+          >
+            Query Builder
+          </button>
+          <button
+            role="tab"
+            aria-selected={activeTab === 'results'}
+            onClick={() => setActiveTab('results')}
+            disabled={!currentResult}
+            className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
+              !currentResult
+                ? 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                : activeTab === 'results'
+                  ? 'border-primary-500 text-primary-600 dark:text-primary-400'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+            }`}
+          >
+            Results
+            {currentResult && (
+              <span className="ml-2 px-2 py-0.5 text-xs bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300 rounded-full">
+                {currentResult.resultCount}
+              </span>
+            )}
+          </button>
+          <button
+            role="tab"
+            aria-selected={activeTab === 'history'}
+            onClick={() => setActiveTab('history')}
+            className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'history'
+                ? 'border-primary-500 text-primary-600 dark:text-primary-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+            }`}
+          >
+            History
+            <span className="ml-2 px-2 py-0.5 text-xs bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-300 rounded-full">
+              {historyResults.length}
+            </span>
+          </button>
+          <button
+            role="tab"
+            aria-selected={activeTab === 'saved'}
+            onClick={() => setActiveTab('saved')}
+            className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'saved'
+                ? 'border-primary-500 text-primary-600 dark:text-primary-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+            }`}
+          >
+            Saved Hunts
+            <span className="ml-2 px-2 py-0.5 text-xs bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-300 rounded-full">
+              {savedHunts.length}
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      {/* Tab Panels */}
+      <div className="flex-1 flex flex-col overflow-hidden">
+        {/* Query Builder Tab */}
+        {activeTab === 'builder' && (
+          <div className="flex-1 flex flex-col" role="tabpanel" aria-label="Query Builder">
+            <QueryBuilder onExecute={handleExecute} onSave={handleSave} />
+          </div>
+        )}
+
+        {/* Results Tab */}
+        {activeTab === 'results' && (
+          <div className="flex-1 flex flex-col" role="tabpanel" aria-label="Results">
+            <HuntResults ref={huntResultsRef} result={currentResult} />
+          </div>
+        )}
+
+        {/* History Tab */}
+        {activeTab === 'history' && (
+          <div className="flex-1 flex flex-col" role="tabpanel" aria-label="History">
+            <HuntHistory
+              results={historyResults}
+              onReRun={handleRunSaved}
+              onViewDetails={(result) => {
+                // Could open a detail modal here
+                console.log('View details:', result);
+              }}
+            />
+          </div>
+        )}
+
+        {/* Saved Hunts Tab */}
+        {activeTab === 'saved' && (
+          <div className="flex-1 flex flex-col" role="tabpanel" aria-label="Saved Hunts">
+            <SavedHunts
+              onRun={handleRunSaved}
+              onSchedule={handleSchedule}
+              onUnschedule={handleUnschedule}
+              onDelete={deleteSavedHunt}
+              onLoad={loadSavedHunt}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Scheduler Modal */}
+      {showScheduler && (
+        <HuntScheduler
+          hunt={showScheduler}
+          onSave={handleSaveSchedule}
+          onCancel={() => setShowScheduler(null)}
+        />
+      )}
+
+      {/* Export Panel */}
+      <ExportPanel
+        isOpen={showExport}
+        onClose={handleExportComplete}
+        results={currentResult ? [currentResult] : historyResults}
+        defaultFileName={currentResult?.queryName || 'hunt-results'}
+      />
+    </div>
+  );
+}
+
+export default ThreatHunt;

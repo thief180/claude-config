@@ -1,0 +1,193 @@
+{
+  "version": "1.0",
+  "updated_at": "2024-11-21T00:00:00Z",
+  "visual_identity": {
+    "logo": {
+      "primary": "assets/logo/perfumebrand_primary.svg",
+      "secondary": "assets/logo/perfumebrand_secondary.svg",
+      "icon": "assets/logo/perfumebrand_icon.svg",
+      "clear_space": "1.5x logo height",
+      "minimum_size": "24px width"
+    },
+    "color_palette": {
+      "primary": {
+        "name": "Amber Gold",
+        "hex": "#C8A951",
+        "rgb": [200, 169, 81],
+        "usage": "Primary brand color, CTAs, accents, highlight covers"
+      },
+      "secondary": {
+        "name": "Deep Charcoal",
+        "hex": "#1A1A1A",
+        "rgb": [26, 26, 26],
+        "usage": "Primary text, backgrounds, borders"
+      },
+      "tertiary": {
+        "name": "Warm Ivory",
+        "hex": "#F5F0E8",
+        "rgb": [245, 240, 232],
+        "usage": "Backgrounds, card surfaces, negative space"
+      },
+      "accent": {
+        "name": "Rose Blush",
+        "hex": "#D4A5C0",
+        "rgb": [212, 165, 192],
+        "usage": "Floral family highlights, feminine touches, secondary CTAs"
+      },
+      "supporting": [
+        {
+          "name": "Sandalwood Brown",
+          "hex": "#8B7355",
+          "rgb": [139, 115, 85],
+          "usage": "Woody family, earthy accents"
+        },
+        {
+          "name": "Fresh Mint",
+          "hex": "#A5D6A7",
+          "rgb": [165, 214, 167],
+          "usage": "Fresh family, spring/summer campaigns"
+        },
+        {
+          "name": "Vanilla Cream",
+          "hex": "#FFF8E1",
+          "rgb": [255, 248, 225],
+          "usage": "Gourmand family, warm backgrounds"
+        }
+      ]
+    },
+    "family_palettes": {
+      "floral": {
+        "primary": ["#F8E8F0", "#E8B4D0", "#D4A5C0"],
+        "secondary": ["#FFFFFF", "#F5F5F5", "#FFF8F0"],
+        "accent": ["#C03980", "#E91E63", "#FF69B4"],
+        "mood_keywords": "soft, romantic, petals, bloom, delicate"
+      },
+      "oriental": {
+        "primary": ["#2C1810", "#4A2C2A", "#8B4513"],
+        "secondary": ["#1A1A1A", "#2D2D2D", "#FFD700"],
+        "accent": ["#FFD700", "#FFA500", "#CD853F"],
+        "mood_keywords": "warm, golden, amber, resinous, opulent, spice"
+      },
+      "woody": {
+        "primary": ["#3D2B1F", "#5D4E37", "#8B7355"],
+        "secondary": ["#1C1C1C", "#2F2F2F", "#D2B48C"],
+        "accent": ["#8B4513", "#A0522D", "#DEB887"],
+        "mood_keywords": "earthy, bark, moss, forest, grounding, dry"
+      },
+      "fresh": {
+        "primary": ["#E8F5E9", "#C8E6C9", "#A5D6A7"],
+        "secondary": ["#FFFFFF", "#F1F8E9", "#E0F7FA"],
+        "accent": ["#4CAF50", "#2E7D32", "#00BCD4"],
+        "mood_keywords": "crisp, green, citrus, water, air, clean, vibrant"
+      },
+      "gourmand": {
+        "primary": ["#FFF8E1", "#FFECB3", "#FFE082"],
+        "secondary": ["#FFFFFF", "#FFFDE7", "#FBE9E7"],
+        "accent": ["#FFB300", "#FFA000", "#E65100"],
+        "mood_keywords": "creamy, sweet, vanilla, caramel, edible, comforting"
+      },
+      "chypre": {
+        "primary": ["#2F2F2F", "#4A4A4A", "#6B5B4A"],
+        "secondary": ["#1A1A1A", "#2D2D2D", "#C0C0C0"],
+        "accent": ["#8B7355", "#A0937D", "#DAA520"],
+        "mood_keywords": "sophisticated, mossy, bergamot, patchouli, vintage, elegant"
+      },
+      "fougere": {
+        "primary": ["#1B3A2F", "#2E5D4A", "#4A7C59"],
+        "secondary": ["#0D1F1A", "#1A3326", "#A8D0A8"],
+        "accent": ["#7BA05B", "#8FBC8F", "#C0D0C0"],
+        "mood_keywords": "herbal, lavender, coumarin, barbershop, classic, green"
+      }
+    },
+    "typography": {
+      "display_font": {
+        "name": "Playfair Display",
+        "weights": ["400", "500", "600", "700"],
+        "usage": "Headlines, hero text, quote overlays, cover slides"
+      },
+      "body_font": {
+        "name": "Inter",
+        "weights": ["300", "400", "500", "600"],
+        "usage": "Body copy, captions, UI text, small details"
+      },
+      "accent_font": {
+        "name": "Cormorant Garamond",
+        "weights": ["400", "600"],
+        "usage": "Fragrance names, elegance touches, editorial quotes"
+      },
+      "hierarchy": {
+        "h1": "Playfair Display 700, 48px, line-height 1.2",
+        "h2": "Playfair Display 600, 36px, line-height 1.3",
+        "h3": "Playfair Display 500, 28px, line-height 1.3",
+        "body_large": "Inter 400, 18px, line-height 1.6",
+        "body": "Inter 400, 16px, line-height 1.6",
+        "caption": "Inter 400, 13px, line-height 1.5",
+        "overline": "Inter 500, 11px, letter-spacing 0.1em, uppercase"
+      }
+    },
+    "photography_style": {
+      "principles": [
+        "Negative space mínimo 30% para sensación premium",
+        "Botella hero en 40% de assets de campaña",
+        "Detalles de textura (tapa, líquido, atomizador) obligatorios",
+        "Presencia humana: lifestyle 70%, solo producto 30%",
+        "Iluminación que comunique familia olfativa en 3 segundos"
+      ],
+      "lighting_by_family": {
+        "floral": "Natural window light, soft shadows, ethereal",
+        "oriental": "Golden hour, warm rim light, volumetric",
+        "woody": "Dramatic chiaroscuro, side lighting, texture emphasis",
+        "fresh": "High key, bright, airy, natural sunlight",
+        "gourmand": "Soft studio, warm tones, appetizing",
+        "chypre": "Low key, moody, vintage film aesthetic",
+        "fougere": "Classic studio, clean, barbershop heritage"
+      },
+      "composition_rules": {
+        "feed_square": "Rule of thirds, centered hero, breathing room",
+        "feed_portrait": "Vertical hierarchy, top third for text overlay",
+        "reel": "9:16 safe zones: top 15% and bottom 20% clear for UI",
+        "story": "9:16, interactive elements in middle third",
+        "carousel": "Consistent layout across slides, slide number indicator"
+      }
+    },
+    "video_guidelines": {
+      "reel": {
+        "duration": "15-30 seconds optimal, max 90s",
+        "hook": "First 3 seconds: movement, color shift, or macro detail",
+        "structure": "Hook (0-3s) → Value (3-15s) → CTA (last 3s)",
+        "captions": "Always burned in, high contrast, readable at 50% size",
+        "music": "Licensed or original, match family mood",
+        "transitions": "Smooth, match cut on spray/pour motion"
+      },
+      "story": {
+        "duration": "Max 15s per frame",
+        "interactive": "Poll, quiz, slider, question sticker every 2-3 frames",
+        "sequence": "Hook → Context → Value → CTA → Swipe up/link"
+      }
+    },
+    "iconography": {
+      "style": "Minimal line art, 2px stroke, rounded caps",
+      "set": [
+        "spray_bottle", "droplet", "leaf", "flower", "wood",
+        "sun", "moon", "star", "sparkle", "layer",
+        "clock", "heart", "save", "share", "comment"
+      ],
+      "usage": "Story highlights, carousel navigation, infographic elements"
+    },
+    "templates": {
+      "feed_post": "templates/visual/feed_post.psd",
+      "reel_cover": "templates/visual/reel_cover.psd",
+      "story_template": "templates/visual/story_template.psd",
+      "carousel_slide": "templates/visual/carousel_slide.psd",
+      "highlight_cover": "templates/visual/highlight_cover.psd",
+      "ad_creative": "templates/visual/ad_creative.psd"
+    },
+    "accessibility": {
+      "alt_text_required": true,
+      "color_contrast_min": "4.5:1",
+      "text_min_size": "14px on mobile",
+      "video_captions_required": true,
+      "audio_description_for_reels": true
+    }
+  }
+}

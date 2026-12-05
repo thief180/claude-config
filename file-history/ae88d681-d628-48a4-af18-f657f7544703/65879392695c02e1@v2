@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["job_id", "title", "company", "location", "remote_type", "seniority", "employment_type", "description", "posted_date", "apply_method", "scraped_at", "source_hash"],
+  "properties": {
+    "job_id": {"type": "string"},
+    "title": {"type": "string"},
+    "company": {"type": "string"},
+    "company_id": {"type": "string"},
+    "location": {"type": "string"},
+    "remote_type": {"type": "string", "enum": ["remote", "hybrid", "onsite"]},
+    "seniority": {"type": "string"},
+    "employment_type": {"type": "string", "enum": ["full-time", "contract", "part-time", "internship"]},
+    "description": {"type": "string"},
+    "description_html": {"type": "string"},
+    "posted_date": {"type": "string", "format": "date-time"},
+    "applications_count": {"type": ["number", "null"]},
+    "skills": {"type": "array", "items": {"type": "string"}},
+    "benefits": {"type": "array", "items": {"type": "string"}},
+    "salary_range": {
+      "type": "object",
+      "properties": {
+        "min": {"type": ["number", "null"]},
+        "max": {"type": ["number", "null"]},
+        "currency": {"type": "string"}
+      }
+    },
+    "company_info": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "industry": {"type": "string"},
+        "size": {"type": "string"},
+        "followers": {"type": "number"},
+        "website": {"type": "string"}
+      }
+    },
+    "apply_method": {"type": "string", "enum": ["easy_apply", "external"]},
+    "apply_url": {"type": ["string", "null"]},
+    "scraped_at": {"type": "string", "format": "date-time"},
+    "source_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  }
+}

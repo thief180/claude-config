@@ -1,0 +1,696 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import type {
+  HuntQuery,
+  HuntResult,
+  SavedHunt,
+  HuntStatistics,
+  SchemaCategory,
+  QueryValidation,
+  QuerySuggestion,
+  HuntExportOptions,
+} from './types';
+
+interface HuntsState {
+  // Saved hunts
+  savedHunts: SavedHunt[];
+  currentQuery: string;
+  currentQueryName: string;
+  currentQueryDescription: string;
+  currentQueryTags: string[];
+  isPublic: boolean;
+
+  // Query builder state
+  schema: SchemaCategory[];
+  validation: QueryValidation | null;
+  suggestions: QuerySuggestion[];
+  isValidating: boolean;
+
+  // Execution state
+  isExecuting: boolean;
+  currentResult: HuntResult | null;
+  resultHistory: HuntResult[];
+  executionError: string | null;
+
+  // UI state
+  activeTab: 'builder' | 'saved' | 'history' | 'scheduled';
+  showSchemaExplorer: boolean;
+  showValidationPanel: boolean;
+
+  // Actions
+  setCurrentQuery: (query: string) => void;
+  setCurrentQueryName: (name: string) => void;
+  setCurrentQueryDescription: (desc: string) => void;
+  setCurrentQueryTags: (tags: string[]) => void;
+  setIsPublic: (isPublic: boolean) => void;
+  addTag: (tag: string) => void;
+  removeTag: (tag: string) => void;
+
+  // Validation
+  validateQuery: (query: string) => Promise<void>;
+  clearValidation: () => void;
+  fetchSuggestions: (prefix: string) => Promise<void>;
+
+  // Execution
+  executeQuery: (query?: string) => Promise<void>;
+  cancelExecution: () => void;
+  clearResult: () => void;
+
+  // Saved hunts management
+  saveHunt: (hunt: Omit<SavedHunt, 'id' | 'version' | 'createdAt' | 'updatedAt' | 'runCount' | 'avgDuration'>) => Promise<void>;
+  updateHunt: (id: string, updates: Partial<SavedHunt>) => Promise<void>;
+  deleteHunt: (id: string) => Promise<void>;
+  duplicateHunt: (id: string) => Promise<void>;
+  loadHunt: (id: string) => void;
+  fetchSavedHunts: () => Promise<void>;
+
+  // Schedule management
+  updateSchedule: (id: string, schedule: SavedHunt['schedule']) => Promise<void>;
+  toggleSchedule: (id: string, enabled: boolean) => Promise<void>;
+
+  // History
+  fetchHistory: (limit?: number) => Promise<void>;
+  clearHistory: () => void;
+
+  // Export
+  exportResults: (options: HuntExportOptions) => Promise<Blob>;
+
+  // Statistics
+  fetchStatistics: () => Promise<void>;
+  statistics: HuntStatistics | null;
+
+  // Schema
+  fetchSchema: () => Promise<void>;
+
+  // UI
+  setActiveTab: (tab: HuntsState['activeTab']) => void;
+  toggleSchemaExplorer: () => void;
+  toggleValidationPanel: () => void;
+
+  // Reset
+  resetQueryBuilder: () => void;
+}
+
+const MOCK_SCHEMA: SchemaCategory[] = [
+  {
+    name: 'Network',
+    description: 'Network-level fields',
+    fields: [
+      { name: 'source.ip', type: 'ip', description: 'Source IP address', examples: ['192.168.1.1', '10.0.0.1'], isFilterable: true, isAggregatable: true, category: 'Network' },
+      { name: 'destination.ip', type: 'ip', description: 'Destination IP address', examples: ['192.168.1.100', '8.8.8.8'], isFilterable: true, isAggregatable: true, category: 'Network' },
+      { name: 'source.port', type: 'number', description: 'Source port', examples: ['12345', '80', '443'], isFilterable: true, isAggregatable: true, category: 'Network' },
+      { name: 'destination.port', type: 'number', description: 'Destination port', examples: ['80', '443', '22'], isFilterable: true, isAggregatable: true, category: 'Network' },
+      { name: 'network.protocol', type: 'string', description: 'Network protocol', examples: ['tcp', 'udp', 'icmp'], isFilterable: true, isAggregatable: true, category: 'Network' },
+      { name: 'network.bytes', type: 'number', description: 'Total bytes transferred', examples: ['1024', '1500', '65535'], isFilterable: true, isAggregatable: true, category: 'Network' },
+      { name: 'network.packets', type: 'number', description: 'Total packets', examples: ['10', '100', '1000'], isFilterable: true, isAggregatable: true, category: 'Network' },
+    ],
+  },
+  {
+    name: 'DNS',
+    description: 'DNS-related fields',
+    fields: [
+      { name: 'dns.question.name', type: 'string', description: 'DNS query name', examples: ['example.com', 'malicious-domain.xyz'], isFilterable: true, isAggregatable: true, category: 'DNS' },
+      { name: 'dns.question.type', type: 'string', description: 'DNS query type', examples: ['A', 'AAAA', 'MX', 'TXT'], isFilterable: true, isAggregatable: true, category: 'DNS' },
+      { name: 'dns.answer.name', type: 'string', description: 'DNS answer name', examples: ['example.com', 'cdn.example.net'], isFilterable: true, isAggregatable: true, category: 'DNS' },
+      { name: 'dns.answer.data', type: 'string', description: 'DNS answer data', examples: ['93.184.216.34', 'mail.example.com'], isFilterable: true, isAggregatable: true, category: 'DNS' },
+      { name: 'dns.response_code', type: 'string', description: 'DNS response code', examples: ['NOERROR', 'NXDOMAIN', 'SERVFAIL'], isFilterable: true, isAggregatable: true, category: 'DNS' },
+    ],
+  },
+  {
+    name: 'HTTP',
+    description: 'HTTP-related fields',
+    fields: [
+      { name: 'http.request.method', type: 'string', description: 'HTTP method', examples: ['GET', 'POST', 'PUT', 'DELETE'], isFilterable: true, isAggregatable: true, category: 'HTTP' },
+      { name: 'http.request.uri', type: 'string', description: 'HTTP request URI', examples: ['/api/users', '/login', '/admin'], isFilterable: true, isAggregatable: true, category: 'HTTP' },
+      { name: 'http.request.headers.user-agent', type: 'string', description: 'User-Agent header', examples: ['Mozilla/5.0...', 'curl/7.68.0'], isFilterable: true, isAggregatable: false, category: 'HTTP' },
+      { name: 'http.response.status_code', type: 'number', description: 'HTTP response status', examples: ['200', '404', '500', '403'], isFilterable: true, isAggregatable: true, category: 'HTTP' },
+      { name: 'http.response.body.size', type: 'number', description: 'Response body size', examples: ['1024', '50000'], isFilterable: true, isAggregatable: true, category: 'HTTP' },
+    ],
+  },
+  {
+    name: 'TLS',
+    description: 'TLS/SSL fields',
+    fields: [
+      { name: 'tls.sni', type: 'string', description: 'Server Name Indication', examples: ['example.com', 'api.service.com'], isFilterable: true, isAggregatable: true, category: 'TLS' },
+      { name: 'tls.ja3', type: 'string', description: 'JA3 fingerprint', examples: ['771,4865-4867-4866...', '771,49195-49199...'], isFilterable: true, isAggregatable: true, category: 'TLS' },
+      { name: 'tls.version', type: 'string', description: 'TLS version', examples: ['TLS 1.2', 'TLS 1.3'], isFilterable: true, isAggregatable: true, category: 'TLS' },
+      { name: 'tls.cipher', type: 'string', description: 'Cipher suite', examples: ['TLS_AES_256_GCM_SHA384', 'TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384'], isFilterable: true, isAggregatable: true, category: 'TLS' },
+      { name: 'tls.cert.subject', type: 'string', description: 'Certificate subject', examples: ['CN=example.com', 'CN=*.google.com'], isFilterable: true, isAggregatable: false, category: 'TLS' },
+      { name: 'tls.cert.issuer', type: 'string', description: 'Certificate issuer', examples: ['Let\'s Encrypt', 'DigiCert'], isFilterable: true, isAggregatable: true, category: 'TLS' },
+    ],
+  },
+  {
+    name: 'Alerts',
+    description: 'Alert and detection fields',
+    fields: [
+      { name: 'alert.rule_id', type: 'string', description: 'Detection rule ID', examples: ['rule-arp-spoofing', 'rule-dns-tunneling'], isFilterable: true, isAggregatable: true, category: 'Alerts' },
+      { name: 'alert.rule_name', type: 'string', description: 'Detection rule name', examples: ['ARP Spoofing Detection', 'DNS Tunneling'], isFilterable: true, isAggregatable: true, category: 'Alerts' },
+      { name: 'alert.severity', type: 'string', description: 'Alert severity', examples: ['critical', 'high', 'medium', 'low', 'info'], isFilterable: true, isAggregatable: true, category: 'Alerts' },
+      { name: 'alert.status', type: 'string', description: 'Alert status', examples: ['new', 'acknowledged', 'investigating', 'resolved'], isFilterable: true, isAggregatable: true, category: 'Alerts' },
+      { name: 'alert.mitre_technique_id', type: 'string', description: 'MITRE technique ID', examples: ['T1557.001', 'T1071.004', 'T1048.003'], isFilterable: true, isAggregatable: true, category: 'Alerts' },
+      { name: 'alert.mitre_tactic', type: 'string', description: 'MITRE tactic', examples: ['credential-access', 'command-and-control', 'exfiltration'], isFilterable: true, isAggregatable: true, category: 'Alerts' },
+    ],
+  },
+  {
+    name: 'Host',
+    description: 'Host/endpoint fields',
+    fields: [
+      { name: 'host.name', type: 'string', description: 'Hostname', examples: ['workstation-01', 'server-db'], isFilterable: true, isAggregatable: true, category: 'Host' },
+      { name: 'host.os', type: 'string', description: 'Operating system', examples: ['Windows 10', 'Ubuntu 22.04', 'macOS 13'], isFilterable: true, isAggregatable: true, category: 'Host' },
+      { name: 'host.mac', type: 'string', description: 'MAC address', examples: ['00:11:22:33:44:55', 'aa:bb:cc:dd:ee:ff'], isFilterable: true, isAggregatable: true, category: 'Host' },
+      { name: 'host.ip', type: 'ip', description: 'Host IP', examples: ['192.168.1.50', '10.0.1.100'], isFilterable: true, isAggregatable: true, category: 'Host' },
+      { name: 'process.name', type: 'string', description: 'Process name', examples: ['powershell.exe', 'bash', 'chrome'], isFilterable: true, isAggregatable: true, category: 'Host' },
+      { name: 'process.cmdline', type: 'string', description: 'Process command line', examples: ['powershell -enc ...', 'curl http://evil.com'], isFilterable: true, isAggregatable: false, category: 'Host' },
+      { name: 'user.name', type: 'string', description: 'Username', examples: ['john.doe', 'admin', 'service-account'], isFilterable: true, isAggregatable: true, category: 'Host' },
+    ],
+  },
+  {
+    name: 'WiFi',
+    description: 'WiFi-specific fields',
+    fields: [
+      { name: 'wifi.bssid', type: 'string', description: 'BSSID', examples: ['00:11:22:33:44:55', 'aa:bb:cc:dd:ee:ff'], isFilterable: true, isAggregatable: true, category: 'WiFi' },
+      { name: 'wifi.ssid', type: 'string', description: 'SSID', examples: ['CorporateWiFi', 'GuestNetwork', 'EvilTwin'], isFilterable: true, isAggregatable: true, category: 'WiFi' },
+      { name: 'wifi.channel', type: 'number', description: 'Channel', examples: ['1', '6', '11', '36', '149'], isFilterable: true, isAggregatable: true, category: 'WiFi' },
+      { name: 'wifi.signal_dbm', type: 'number', description: 'Signal strength (dBm)', examples: ['-45', '-67', '-85'], isFilterable: true, isAggregatable: true, category: 'WiFi' },
+      { name: 'wifi.frame_type', type: 'string', description: 'Frame type', examples: ['beacon', 'probe-request', 'auth', 'assoc'], isFilterable: true, isAggregatable: true, category: 'WiFi' },
+      { name: 'wifi.vendor_oui', type: 'string', description: 'Vendor OUI', examples: ['00:11:22', 'aa:bb:cc'], isFilterable: true, isAggregatable: true, category: 'WiFi' },
+    ],
+  },
+  {
+    name: 'Time',
+    description: 'Time-based fields and functions',
+    fields: [
+      { name: '@timestamp', type: 'timestamp', description: 'Event timestamp', examples: ['2024-01-15T10:30:00Z', 'now-1h'], isFilterable: true, isAggregatable: false, category: 'Time' },
+      { name: 'event.ingested', type: 'timestamp', description: 'Ingestion timestamp', examples: ['2024-01-15T10:30:05Z'], isFilterable: true, isAggregatable: false, category: 'Time' },
+    ],
+  },
+];
+
+const MOCK_SAVED_HUNTS: SavedHunt[] = [
+  {
+    id: 'hunt-1',
+    name: 'DNS Tunneling Detection',
+    description: 'Detect potential DNS tunneling by analyzing high entropy subdomains and unusual query patterns',
+    query: 'dns.question.name entropy > 3.5 AND dns.question.type IN ("A", "AAAA", "TXT") | stats count by dns.question.name, source.ip | sort -count',
+    version: 3,
+    createdAt: '2024-01-10T10:00:00Z',
+    updatedAt: '2024-01-20T14:30:00Z',
+    createdBy: 'analyst-1',
+    tags: ['dns', 'tunneling', 'exfiltration', 'mitre:T1048.003'],
+    isPublic: true,
+    schedule: {
+      cron: '0 */6 * * *',
+      timezone: 'UTC',
+      enabled: true,
+      alertOnNewResults: true,
+      alertThreshold: 10,
+      lastRun: '2024-01-27T06:00:00Z',
+      nextRun: '2024-01-27T12:00:00Z',
+    },
+    lastResult: {
+      id: 'result-1',
+      queryId: 'hunt-1',
+      queryName: 'DNS Tunneling Detection',
+      executedAt: '2024-01-27T06:00:00Z',
+      executedBy: 'scheduler',
+      duration: 2340,
+      resultCount: 12,
+      results: [],
+      status: 'success',
+    },
+    runCount: 47,
+    avgDuration: 2100,
+  },
+  {
+    id: 'hunt-2',
+    name: 'Suspicious PowerShell Execution',
+    description: 'Find encoded PowerShell commands and suspicious cmdlets',
+    query: 'process.name:"powershell*" AND (process.cmdline:/(-enc|-encodedcommand|iex|invoke-expression|downloadstring|webclient)/i) | stats count by host.name, user.name, process.cmdline | sort -count',
+    version: 2,
+    createdAt: '2024-01-12T09:00:00Z',
+    updatedAt: '2024-01-25T11:00:00Z',
+    createdBy: 'analyst-2',
+    tags: ['powershell', 'execution', 'mitre:T1059.001', 'lolbas'],
+    isPublic: true,
+    schedule: {
+      cron: '0 * * * *',
+      timezone: 'UTC',
+      enabled: true,
+      alertOnNewResults: true,
+      alertThreshold: 5,
+      lastRun: '2024-01-27T10:00:00Z',
+      nextRun: '2024-01-27T11:00:00Z',
+    },
+    lastResult: {
+      id: 'result-2',
+      queryId: 'hunt-2',
+      queryName: 'Suspicious PowerShell Execution',
+      executedAt: '2024-01-27T10:00:00Z',
+      executedBy: 'scheduler',
+      duration: 1890,
+      resultCount: 3,
+      results: [],
+      status: 'success',
+    },
+    runCount: 124,
+    avgDuration: 1650,
+  },
+  {
+    id: 'hunt-3',
+    name: 'Unusual Outbound Connections',
+    description: 'Detect connections to rare destinations, high ports, or known bad IPs',
+    query: 'network.protocol:tcp AND destination.port >= 1024 AND destination.port NOT IN (443, 8080, 8443, 22, 3389) | stats count, sum(network.bytes) by destination.ip, destination.port, source.ip | where count > 100 | sort -count',
+    version: 1,
+    createdAt: '2024-01-15T14:00:00Z',
+    updatedAt: '2024-01-15T14:00:00Z',
+    createdBy: 'analyst-1',
+    tags: ['network', 'c2', 'beaconing', 'mitre:T1071'],
+    isPublic: false,
+    runCount: 8,
+    avgDuration: 4200,
+  },
+  {
+    id: 'hunt-4',
+    name: 'WiFi Evil Twin Detection',
+    description: 'Detect potential evil twin access points by analyzing BSSID/SSID mismatches',
+    query: 'wifi.frame_type:"beacon" | stats count, values(wifi.bssid) by wifi.ssid | where count(wifi.bssid) > 1 | eval suspicious=if(count(wifi.bssid)>1, true, false) | where suspicious=true',
+    version: 1,
+    createdAt: '2024-01-18T11:00:00Z',
+    updatedAt: '2024-01-18T11:00:00Z',
+    createdBy: 'analyst-3',
+    tags: ['wifi', 'evil-twin', 'mitre:T1557.001', 'rogue-ap'],
+    isPublic: true,
+    schedule: {
+      cron: '*/15 * * * *',
+      timezone: 'UTC',
+      enabled: true,
+      alertOnNewResults: true,
+      alertThreshold: 1,
+      lastRun: '2024-01-27T10:15:00Z',
+      nextRun: '2024-01-27T10:30:00Z',
+    },
+    lastResult: {
+      id: 'result-4',
+      queryId: 'hunt-4',
+      queryName: 'WiFi Evil Twin Detection',
+      executedAt: '2024-01-27T10:15:00Z',
+      executedBy: 'scheduler',
+      duration: 560,
+      resultCount: 0,
+      results: [],
+      status: 'success',
+    },
+    runCount: 542,
+    avgDuration: 520,
+  },
+];
+
+const MOCK_HISTORY: HuntResult[] = [
+  {
+    id: 'hist-1',
+    queryId: 'hunt-1',
+    queryName: 'DNS Tunneling Detection',
+    executedAt: '2024-01-27T06:00:00Z',
+    executedBy: 'scheduler',
+    duration: 2340,
+    resultCount: 12,
+    results: [
+      { id: 'r1', timestamp: '2024-01-27T05:45:00Z', source: 'sensor-1', fields: { 'dns.question.name': 'a1b2c3d4.malicious.xyz', 'source.ip': '192.168.1.50' }, severity: 'high' },
+      { id: 'r2', timestamp: '2024-01-27T05:42:00Z', source: 'sensor-2', fields: { 'dns.question.name': 'x9y8z7w6.evil.com', 'source.ip': '10.0.0.25' }, severity: 'high' },
+    ],
+    status: 'success',
+  },
+  {
+    id: 'hist-2',
+    queryId: 'hunt-2',
+    queryName: 'Suspicious PowerShell Execution',
+    executedAt: '2024-01-27T10:00:00Z',
+    executedBy: 'scheduler',
+    duration: 1890,
+    resultCount: 3,
+    results: [
+      { id: 'r3', timestamp: '2024-01-27T09:55:00Z', source: 'agent-win-01', fields: { 'process.name': 'powershell.exe', 'process.cmdline': 'powershell -enc SQBuAHYAbwBrAGUA...', 'host.name': 'WORKSTATION-05', 'user.name': 'john.doe' }, severity: 'critical' },
+    ],
+    status: 'success',
+  },
+  {
+    id: 'hist-3',
+    queryId: 'hunt-3',
+    queryName: 'Unusual Outbound Connections',
+    executedAt: '2024-01-26T22:00:00Z',
+    executedBy: 'analyst-1',
+    duration: 4200,
+    resultCount: 27,
+    results: [],
+    status: 'success',
+  },
+  {
+    id: 'hist-4',
+    queryId: 'hunt-4',
+    queryName: 'WiFi Evil Twin Detection',
+    executedAt: '2024-01-27T10:15:00Z',
+    executedBy: 'scheduler',
+    duration: 560,
+    resultCount: 0,
+    results: [],
+    status: 'success',
+  },
+];
+
+const MOCK_STATISTICS: HuntStatistics = {
+  totalQueries: 4,
+  totalRuns: 721,
+  totalResults: 42,
+  avgDuration: 2140,
+  topQueries: [
+    { queryId: 'hunt-4', name: 'WiFi Evil Twin Detection', runCount: 542, avgResults: 0.1 },
+    { queryId: 'hunt-2', name: 'Suspicious PowerShell Execution', runCount: 124, avgResults: 2.3 },
+    { queryId: 'hunt-1', name: 'DNS Tunneling Detection', runCount: 47, avgResults: 8.2 },
+    { queryId: 'hunt-3', name: 'Unusual Outbound Connections', runCount: 8, avgResults: 15.5 },
+  ],
+  recentRuns: MOCK_HISTORY,
+  scheduledCount: 3,
+  errorRate: 0.02,
+};
+
+export const useHuntsStore = create<HuntsState>()(
+  persist(
+    (set, get) => ({
+      // Initial state
+      savedHunts: MOCK_SAVED_HUNTS,
+      currentQuery: '',
+      currentQueryName: '',
+      currentQueryDescription: '',
+      currentQueryTags: [],
+      isPublic: false,
+      schema: MOCK_SCHEMA,
+      validation: null,
+      suggestions: [],
+      isValidating: false,
+      isExecuting: false,
+      currentResult: null,
+      resultHistory: MOCK_HISTORY,
+      executionError: null,
+      activeTab: 'builder',
+      showSchemaExplorer: false,
+      showValidationPanel: true,
+      statistics: MOCK_STATISTICS,
+
+      // Query builder actions
+      setCurrentQuery: (query) => set({ currentQuery: query }),
+      setCurrentQueryName: (name) => set({ currentQueryName: name }),
+      setCurrentQueryDescription: (desc) => set({ currentQueryDescription: desc }),
+      setCurrentQueryTags: (tags) => set({ currentQueryTags: tags }),
+      setIsPublic: (isPublic) => set({ isPublic }),
+      addTag: (tag) => set((state) => ({ currentQueryTags: [...new Set([...state.currentQueryTags, tag])] })),
+      removeTag: (tag) => set((state) => ({ currentQueryTags: state.currentQueryTags.filter(t => t !== tag) })),
+
+      // Validation
+      validateQuery: async (query) => {
+        set({ isValidating: true });
+        await new Promise(r => setTimeout(r, 500));
+
+        // Simple mock validation
+        const errors: QueryValidation['errors'] = [];
+        const warnings: QueryValidation['warnings'] = [];
+
+        if (!query.trim()) {
+          errors.push({ line: 1, column: 1, message: 'Query cannot be empty', code: 'EMPTY_QUERY' });
+        }
+
+        if (query.includes('|') && !query.includes('stats') && !query.includes('where') && !query.includes('sort')) {
+          warnings.push({ line: 1, column: query.indexOf('|'), message: 'Pipe used without aggregation command', code: 'PIPE_NO_AGG' });
+        }
+
+        const hasRegex = /\/.*\/[gimsuy]*/.test(query);
+        if (hasRegex) {
+          warnings.push({ line: 1, column: query.indexOf('/'), message: 'Regex patterns may impact performance', code: 'REGEX_PERF' });
+        }
+
+        const validation: QueryValidation = {
+          valid: errors.length === 0,
+          errors,
+          warnings,
+          estimatedComplexity: query.length > 200 ? 'high' : query.length > 100 ? 'medium' : 'low',
+          estimatedDuration: Math.min(query.length * 10, 30000),
+        };
+
+        set({ validation, isValidating: false });
+      },
+
+      clearValidation: () => set({ validation: null }),
+
+      fetchSuggestions: async (prefix) => {
+        // Mock suggestions based on prefix
+        const allSuggestions: QuerySuggestion[] = [
+          // Keywords
+          { text: 'stats', type: 'keyword', description: 'Aggregate statistics', insertText: 'stats ' },
+          { text: 'where', type: 'keyword', description: 'Filter results', insertText: 'where ' },
+          { text: 'sort', type: 'keyword', description: 'Sort results', insertText: 'sort ' },
+          { text: 'eval', type: 'keyword', description: 'Create calculated fields', insertText: 'eval ' },
+          { text: 'lookup', type: 'keyword', description: 'Enrich with external data', insertText: 'lookup ' },
+          { text: 'timechart', type: 'keyword', description: 'Time series chart', insertText: 'timechart ' },
+          { text: 'top', type: 'keyword', description: 'Top values', insertText: 'top ' },
+          { text: 'rare', type: 'keyword', description: 'Rare values', insertText: 'rare ' },
+
+          // Functions
+          { text: 'count()', type: 'function', description: 'Count events', insertText: 'count()' },
+          { text: 'sum()', type: 'function', description: 'Sum values', insertText: 'sum()' },
+          { text: 'avg()', type: 'function', description: 'Average values', insertText: 'avg()' },
+          { text: 'min()', type: 'function', description: 'Minimum value', insertText: 'min()' },
+          { text: 'max()', type: 'function', description: 'Maximum value', insertText: 'max()' },
+          { text: 'values()', type: 'function', description: 'Unique values', insertText: 'values()' },
+          { text: 'dc()', type: 'function', description: 'Distinct count', insertText: 'dc()' },
+          { text: 'entropy()', type: 'function', description: 'Calculate entropy', insertText: 'entropy()' },
+
+          // Operators
+          { text: 'AND', type: 'operator', description: 'Logical AND', insertText: ' AND ' },
+          { text: 'OR', type: 'operator', description: 'Logical OR', insertText: ' OR ' },
+          { text: 'NOT', type: 'operator', description: 'Logical NOT', insertText: ' NOT ' },
+          { text: 'IN', type: 'operator', description: 'In list', insertText: ' IN ()' },
+          { text: 'LIKE', type: 'operator', description: 'Pattern match', insertText: ' LIKE ' },
+
+          // Fields from schema
+          ...MOCK_SCHEMA.flatMap(cat => cat.fields.map(f => ({
+            text: f.name,
+            type: 'field' as const,
+            description: f.description,
+            insertText: f.name,
+          }))),
+        ];
+
+        const filtered = allSuggestions
+          .filter(s => s.text.toLowerCase().includes(prefix.toLowerCase()))
+          .slice(0, 20);
+
+        set({ suggestions: filtered });
+      },
+
+      // Execution
+      executeQuery: async (query) => {
+        const q = query || get().currentQuery;
+        if (!q.trim()) return;
+
+        set({ isExecuting: true, executionError: null });
+
+        try {
+          await new Promise(r => setTimeout(r, 1500));
+
+          // Mock result
+          const result: HuntResult = {
+            id: `result-${Date.now()}`,
+            queryId: 'ad-hoc',
+            queryName: get().currentQueryName || 'Ad-hoc Query',
+            executedAt: new Date().toISOString(),
+            executedBy: 'current-user',
+            duration: Math.floor(Math.random() * 3000) + 500,
+            resultCount: Math.floor(Math.random() * 20),
+            results: [],
+            status: 'success',
+          };
+
+          set({
+            currentResult: result,
+            resultHistory: [result, ...get().resultHistory].slice(0, 100),
+            isExecuting: false
+          });
+        } catch (error) {
+          set({ executionError: 'Query execution failed', isExecuting: false });
+        }
+      },
+
+      cancelExecution: () => set({ isExecuting: false }),
+      clearResult: () => set({ currentResult: null, executionError: null }),
+
+      // Saved hunts
+      saveHunt: async (hunt) => {
+        const newHunt: SavedHunt = {
+          ...hunt,
+          id: `hunt-${Date.now()}`,
+          version: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          runCount: 0,
+          avgDuration: 0,
+        };
+        set({ savedHunts: [newHunt, ...get().savedHunts] });
+        get().resetQueryBuilder();
+      },
+
+      updateHunt: async (id, updates) => {
+        set({
+          savedHunts: get().savedHunts.map(h =>
+            h.id === id ? { ...h, ...updates, updatedAt: new Date().toISOString(), version: h.version + 1 } : h
+          )
+        });
+      },
+
+      deleteHunt: async (id) => {
+        set({ savedHunts: get().savedHunts.filter(h => h.id !== id) });
+      },
+
+      duplicateHunt: async (id) => {
+        const hunt = get().savedHunts.find(h => h.id === id);
+        if (hunt) {
+          const newHunt: SavedHunt = {
+            ...hunt,
+            id: `hunt-${Date.now()}`,
+            name: `${hunt.name} (Copy)`,
+            version: 1,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            runCount: 0,
+            avgDuration: 0,
+            schedule: undefined,
+            lastResult: undefined,
+          };
+          set({ savedHunts: [newHunt, ...get().savedHunts] });
+        }
+      },
+
+      loadHunt: (id) => {
+        const hunt = get().savedHunts.find(h => h.id === id);
+        if (hunt) {
+          set({
+            currentQuery: hunt.query,
+            currentQueryName: hunt.name,
+            currentQueryDescription: hunt.description,
+            currentQueryTags: hunt.tags,
+            isPublic: hunt.isPublic,
+            activeTab: 'builder',
+          });
+        }
+      },
+
+      fetchSavedHunts: async () => {
+        // Already loaded in initial state
+      },
+
+      // Schedule
+      updateSchedule: async (id, schedule) => {
+        set({
+          savedHunts: get().savedHunts.map(h =>
+            h.id === id ? { ...h, schedule, updatedAt: new Date().toISOString() } : h
+          )
+        });
+      },
+
+      toggleSchedule: async (id, enabled) => {
+        set({
+          savedHunts: get().savedHunts.map(h =>
+            h.id === id ? { ...h, schedule: h.schedule ? { ...h.schedule, enabled } : undefined, updatedAt: new Date().toISOString() } : h
+          )
+        });
+      },
+
+      // History
+      fetchHistory: async (limit = 100) => {
+        // Already loaded
+      },
+
+      clearHistory: () => set({ resultHistory: [] }),
+
+      // Export
+      exportResults: async (options) => {
+        const results = get().currentResult?.results || [];
+        let content: string;
+
+        switch (options.format) {
+          case 'json':
+            content = JSON.stringify(results, null, 2);
+            break;
+          case 'csv':
+            if (results.length === 0) content = '';
+            else {
+              const headers = Object.keys(results[0].fields);
+              const rows = results.map(r => headers.map(h => JSON.stringify(r.fields[h] || '')).join(','));
+              content = [headers.join(','), ...rows].join('\n');
+            }
+            break;
+          case 'stix':
+            content = JSON.stringify({
+              type: 'bundle',
+              id: `bundle--${crypto.randomUUID()}`,
+              spec_version: '2.1',
+              objects: results.map(r => ({
+                type: 'observed-data',
+                id: `observed-data--${crypto.randomUUID()}`,
+                created: r.timestamp,
+                modified: r.timestamp,
+                first_observed: r.timestamp,
+                last_observed: r.timestamp,
+                number_observed: 1,
+                objects: {
+                  '0': { type: 'network-traffic', ...r.fields },
+                },
+              })),
+            }, null, 2);
+            break;
+          default:
+            content = JSON.stringify(results, null, 2);
+        }
+
+        return new Blob([content], { type: options.format === 'csv' ? 'text/csv' : 'application/json' });
+      },
+
+      // Statistics
+      fetchStatistics: async () => {
+        // Already loaded
+      },
+
+      // Schema
+      fetchSchema: async () => {
+        // Already loaded
+      },
+
+      // UI
+      setActiveTab: (tab) => set({ activeTab: tab }),
+      toggleSchemaExplorer: () => set({ showSchemaExplorer: !get().showSchemaExplorer }),
+      toggleValidationPanel: () => set({ showValidationPanel: !get().showValidationPanel }),
+
+      // Reset
+      resetQueryBuilder: () => set({
+        currentQuery: '',
+        currentQueryName: '',
+        currentQueryDescription: '',
+        currentQueryTags: [],
+        isPublic: false,
+        validation: null,
+        currentResult: null,
+        executionError: null,
+      }),
+    }),
+    {
+      name: 'netsword-hunts',
+      partialize: (state) => ({
+        savedHunts: state.savedHunts,
+        currentQuery: state.currentQuery,
+        currentQueryName: state.currentQueryName,
+        currentQueryDescription: state.currentQueryDescription,
+        currentQueryTags: state.currentQueryTags,
+        isPublic: state.isPublic,
+        activeTab: state.activeTab,
+      }),
+    }
+  )
+);

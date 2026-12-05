@@ -1,0 +1,346 @@
+# Perfume Marketing Automation
+
+Professional Instagram/Facebook perfume marketing automation with Claude CLI integration. Built for high-performance content generation, compliance validation, and analytics-driven optimization.
+
+## 🏗️ Architecture Overview
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         PERFUME MARKETING AUTOMATION                          │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
+│  │  CONTENT     │  │  SCHEDULER   │  │  ANALYTICS   │  │  ENGAGEMENT  │   │
+│  │  GENERATION  │──│  & POSTER    │──│  ENGINE      │──│  MANAGER     │   │
+│  └──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘   │
+│        │                  │                  │                  │          │
+│        ▼                  ▼                  ▼                  ▼          │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │                     COMPLIANCE & BRAND SAFETY LAYER                   │  │
+│  │  FTC Disclosure │ Meta Policies │ GDPR │ Brand Guidelines │ Claims  │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│                                    │                                        │
+│                                    ▼                                        │
+│  ┌──────────────────────────────────────────────────────────────────────┐  │
+│  │                      INSTAGRAM/ FACEBOOK API CLIENT                   │  │
+│  │  Graph API v20+ │ Marketing API v20+ │ Webhooks │ Rate Limiting      │  │
+│  └──────────────────────────────────────────────────────────────────────┘  │
+│                                    │                                        │
+│                    ┌───────────────┼───────────────┐                       │
+│                    ▼               ▼               ▼                       │
+│  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐     │
+│  │  PostgreSQL  │ │    Redis     │ │  Evidence    │ │  Monitoring  │     │
+│  │  (Content,   │ │  (Rate Limit,│ │  (WORM Store,│ │  (Prometheus,│     │
+│  │   Analytics) │ │   Queue,     │ │   Chain of   │ │   Grafana,   │     │
+│  │              │ │   Cache)     │ │   Custody)   │ │   Loki)      │     │
+│  └──────────────┘ └──────────────┘ └──────────────┘ └──────────────┘     │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+## ✨ Features
+
+### 🎯 Content Generation
+- **Fragrance Profiler**: Curated database of 6 fragrances with full olfactory pyramids
+- **Hook Generator**: 10 viral hook formulas optimized for Instagram formats
+- **Caption Writer**: Jinja2 templates per pillar/format with auto-hashtags & FTC disclosure
+- **Hashtag Clusters**: Macro/niche/micro/branded clusters with rotation engine
+- **Visual Prompts**: Midjourney/DALL-E prompts by olfactory family & format
+
+### 📅 Smart Scheduling
+- **Optimal Timing**: ML-based best posting times per audience segment
+- **Frequency Caps**: Prevents audience fatigue (max 1 feed/day, 3 stories/day, 4 reels/week)
+- **Cross-Posting**: Instagram → Facebook with format adaptation
+- **4-3-2-1 Mix**: Educational 30%, Lifestyle 40%, UGC 10%, Promotional 10%, Behind-scenes 5%, Expert-tips 5%
+
+### 📊 Analytics & Optimization
+- **Performance Tracker**: Real-time Insights API sync with content/fragrance/campaign breakdowns
+- **A/B Testing**: Statistical significance (z-test), sequential testing, sample size calculator
+- **Attribution**: 6 models (first/last touch, linear, time-decay, position-based, data-driven)
+- **Dashboards**: Grafana dashboards for content performance, audience insights, ROI
+
+### 🛡️ Compliance & Safety
+- **Pre-Publication Hooks**: Brand safety, rate limits, content compliance validation
+- **FTC Disclosure**: Auto-injection of #ad/#sponsored/#gifted/#affiliate/#ownbrand
+- **Meta Policy**: Blocks medical claims, absolute superlatives, misleading claims
+- **GDPR**: PII detection, UGC rights management, data retention policies
+- **Evidence Chain**: Immutable audit trail with SHA-256 hashes, append-only logs
+
+### 🤖 Agent System (8 Specialized Subagents)
+| Agent | Purpose |
+|-------|---------|
+| `content-strategist` | Campaign planning, pillars, seasonal calendar |
+| `visual-designer` | Concept art, Reel storyboards, carousel layouts |
+| `copywriter` | Captions, hooks, CTAs, olfactory descriptions |
+| `hashtag-researcher` | Cluster analysis, reach tracking, rotation |
+| `scheduler-optimizer` | Best times, frequency, cross-posting, calendar |
+| `analytics-engineer` | Insights API, A/B testing, attribution, dashboards |
+| `engagement-manager` | DM automation, comment moderation, UGC curation |
+| `compliance-validator` | FTC, Meta, GDPR, brand guidelines validation |
+
+## 🚀 Quick Start
+
+### Prerequisites
+- Python 3.11+
+- Poetry 1.7+
+- Docker & Docker Compose
+- PostgreSQL 15+ (or use Docker)
+- Redis 7+ (or use Docker)
+- Meta Developer Account (for API credentials)
+
+### Installation
+
+```bash
+# Clone repository
+git clone <repository-url>
+cd perfume-marketing-automation
+
+# Run setup script (creates venv, installs deps, starts services, seeds DB)
+./scripts/setup.sh
+
+# Or manually:
+# 1. Copy environment file
+cp .env.example .env
+# 2. Edit .env with your credentials
+# 3. Start services
+docker-compose up -d
+# 4. Install dependencies
+poetry install --with dev,test
+# 5. Run migrations
+poetry run alembic upgrade head
+# 6. Seed database
+poetry run python scripts/seed_database.py
+# 7. Validate structure
+poetry run python scripts/validate_structure.py
+```
+
+### Configuration
+
+Edit `.env` with your credentials:
+
+```bash
+# Meta API (required)
+META_APP_ID=your_app_id
+META_APP_SECRET=your_app_secret
+INSTAGRAM_BUSINESS_ACCOUNT_ID=your_ig_business_id
+FACEBOOK_PAGE_ID=your_fb_page_id
+
+# Database (auto-configured for Docker)
+DATABASE_URL=postgresql://perfume_user:perfume_pass@localhost:5432/perfume_marketing
+
+# Redis (auto-configured for Docker)
+REDIS_URL=redis://localhost:6379/0
+
+# Security
+SECRET_KEY=your-32-char-secret-key
+WEBHOOK_VERIFY_TOKEN=your-webhook-token
+
+# Optional: Composio for API management
+COMPOSIO_API_KEY=your_composio_key
+```
+
+## 📁 Project Structure
+
+```
+perfume-marketing-automation/
+├── .claude/                      # Claude Code configuration
+│   ├── agents/                   # 8 specialized subagents
+│   ├── hooks/                    # 5 validation/audit hooks
+│   ├── settings.json             # Hook & MCP configuration
+│   └── CLAUDE.md                 # Engineering rules
+├── content/                      # Content generation pipeline
+│   ├── generators/               # 5 content generators
+│   ├── scheduler/                # Calendar & auto-poster
+│   └── templates/                # Jinja2 templates (7 formats)
+├── instagram/                    # Instagram/Facebook API client
+│   ├── client.py                 # Graph API + Marketing API
+│   ├── auth.py                   # OAuth 2.0 flow
+│   ├── models.py                 # Pydantic models
+│   ├── webhooks.py               # Real-time webhook handler
+│   └── rate_limiter.py           # Redis token bucket
+├── analytics/                    # Analytics engine
+│   ├── performance_tracker.py    # Insights sync & metrics
+│   ├── ab_testing.py             # Statistical A/B testing
+│   └── attribution.py            # Multi-touch attribution
+├── data/                         # Curated data files
+│   ├── perfume_database.json     # 6 fragrances with full specs
+│   ├── brand_guidelines.json     # Voice, values, pillars
+│   ├── brand_visual_guidelines.json
+│   └── compliance_rules.json     # FTC, Meta, GDPR, brand rules
+├── schemas/                      # JSON schemas
+│   ├── content_schema.json       # Content piece validation
+│   └── analytics_schema.json     # Analytics events validation
+├── scripts/                      # Operational scripts
+│   ├── setup.sh                  # One-command setup
+│   ├── validate_structure.py     # Project validation
+│   ├── seed_database.py          # DB seeding
+│   └── validate_*.py             # Pre-commit validators
+├── evidence/                     # Immutable audit trail (WORM)
+│   ├── raw/                      # Raw API responses, generations
+│   ├── processed/                # Validated, enriched content
+│   └── screenshots/              # Published content captures
+├── monitoring/                   # Observability stack
+│   ├── prometheus/               # Metrics & alerting rules
+│   └── grafana/                  # Dashboards & datasources
+├── nginx/                        # Reverse proxy config
+├── migrations/                   # Alembic database migrations
+├── tests/                        # Unit & integration tests
+├── docs/                         # Architecture, methodology, runbook
+├── .github/workflows/            # CI/CD pipelines
+├── Dockerfile                    # Multi-stage build
+├── docker-compose.yml            # Local development
+├── docker-compose.prod.yml       # Production override
+├── pyproject.toml                # Poetry config + tool settings
+├── Makefile                      # Common commands
+└── README.md                     # This file
+```
+
+## 🎨 Content Methodology
+
+### 4-3-2-1 Pillar Framework
+| Pillar | Ratio | Purpose | KPI Target |
+|--------|-------|---------|------------|
+| Educational | 30% | Teach fragrance knowledge | Save rate >5% |
+| Lifestyle | 40% | Aspirational, emotional | Engagement >4.5% |
+| UGC | 10% | Community, social proof | Share rate >1% |
+| Promotional | 10% | Drive sales | ROAS >4x |
+| Behind Scenes | 5% | Authenticity, trust | Comment quality |
+| Expert Tips | 5% | Authority, expertise | Save rate >5% |
+
+### 10 Viral Hook Formulas
+1. **Question Hook** - "What if your scent could tell a story?"
+2. **Statement Hook** - "Most people apply perfume wrong. Here's why."
+3. **Story Hook** - "The night I discovered Amber Noir changed everything..."
+4. **Contrast Hook** - "Cheap vs Luxury: Can you smell the difference?"
+5. **List Hook** - "3 fragrance mistakes ruining your longevity"
+6. **Secret Hook** - "The perfumer's trick for 12+ hour wear"
+7. **Challenge Hook** - "Try this layering combo and thank me later"
+8. **Data Hook** - "92% of people miss this note in Vanille Oud"
+9. **Visual Hook** - "Watch this color change when notes bloom"
+10. **Urgency Hook** - "Last chance: Spring collection ends Friday"
+
+### Perfume Domain Knowledge
+- **7 Olfactory Families**: Floral, Oriental, Woody, Fresh, Gourmand, Chypre, Fougère
+- **Note Pyramid**: Top (0-15min) → Heart (15min-4h) → Base (4h+)
+- **Seasonal Mapping**: Spring→Floral Fresh, Summer→Aquatic Citrus, Autumn→Woody Spicy, Winter→Oriental Gourmand
+- **9 Occasions**: Daily, Office, Date Night, Formal, Gym, Beach, Wedding, Travel, Layering
+
+## 🔧 Development Commands
+
+```bash
+# Show all available commands
+make help
+
+# Development
+make dev              # Start dev environment
+make up               # Start all services
+make down             # Stop all services
+make logs             # View service logs
+make shell            # Enter app container
+
+# Code Quality
+make lint             # Run ruff linter
+make format           # Format code with ruff
+make type-check       # Run mypy type checker
+make security         # Run bandit + safety
+
+# Testing
+make test             # Run unit tests
+make test-integration # Run integration tests
+make test-coverage    # Run tests with coverage report
+
+# Content Generation
+make generate         # Generate sample content
+make validate         # Validate all content
+
+# Database
+make migrate          # Run migrations
+make seed             # Seed database
+make db-shell         # PostgreSQL shell
+
+# Deployment
+make build            # Build Docker image
+make deploy-staging   # Deploy to staging
+make deploy-prod      # Deploy to production
+```
+
+## 🧪 Testing
+
+```bash
+# Run all tests
+make test
+
+# Run with coverage
+make test-coverage
+
+# Run specific test file
+poetry run pytest tests/unit/test_fragrance_profiler.py -v
+
+# Run with specific marker
+poetry run pytest -m "not slow" -v
+```
+
+## 📦 Deployment
+
+### Docker (Production)
+```bash
+# Build production image
+docker build -t perfume-marketing:prod --target production .
+
+# Run with production compose
+docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+```
+
+### Kubernetes
+```bash
+# Apply manifests
+kubectl apply -f k8s/
+
+# Check status
+kubectl get pods -n perfume-production
+```
+
+### CI/CD Pipeline
+- **CI**: Runs on every push/PR (lint, type-check, security, unit/integration tests, schema validation)
+- **CD**: Deploys to staging on main branch, production on version tags
+- **Blue-Green**: Zero-downtime production deployments
+- **Rollback**: Automatic on deployment failure
+
+## 🔒 Security
+
+- **Secrets**: Never committed, managed via Docker secrets / Kubernetes secrets
+- **Dependencies**: Scanned with Safety + Bandit on every PR
+- **Secrets Detection**: TruffleHog scans for leaked credentials
+- **Container Security**: Multi-stage builds, non-root user, distroless base
+- **Network**: Private networks, no direct DB/Redis exposure
+- **Rate Limiting**: Token bucket prevents API abuse
+
+## 📚 Documentation
+
+- [Architecture](docs/architecture.md) - System design & data flows
+- [Methodology](docs/methodology.md) - Content strategy & frameworks
+- [Runbook](docs/runbook.md) - Operations, troubleshooting, incidents
+
+## 🤝 Contributing
+
+1. Fork the repository
+2. Create feature branch (`git checkout -b feature/amazing-feature`)
+3. Make changes with tests
+4. Run validation: `make validate`
+5. Commit with conventional commits: `git commit -m "feat: add amazing feature"`
+6. Push and open PR
+
+## 📄 License
+
+Proprietary - PerfumeBrand Team
+
+## 🆘 Support
+
+- **Documentation**: Check `docs/` folder
+- **Issues**: GitHub Issues
+- **Runbook**: `docs/runbook.md` for operational procedures
+- **Logs**: `docker-compose logs -f app` or check Grafana/Loki
+
+---
+
+Built with ❤️ for perfume marketing excellence.

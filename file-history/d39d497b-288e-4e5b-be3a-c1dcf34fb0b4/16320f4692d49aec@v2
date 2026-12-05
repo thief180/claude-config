@@ -1,0 +1,64 @@
+# Resources for Understanding netsword
+
+## Primary Sources (Internal)
+
+| Resource | Type | Description |
+|----------|------|-------------|
+| `C:/projects/net/engine/Cargo.toml` | Code | Workspace root with all 12 crates defined |
+| `C:/projects/net/engine/crates/*/src/lib.rs` | Code | Each crate's public API and module structure |
+| `C:/projects/net/manifest.json` | Config | Project manifest with 75 steps, acceptance criteria |
+| `C:/projects/net/graphify-out/GRAPH_REPORT.md` | Analysis | Knowledge graph: 4081 nodes, 222 communities, god nodes, surprising connections |
+| `C:/projects/net/graphify-out/graph.html` | Visualization | Interactive graph of codebase relationships |
+| `C:/projects/net/NIGHTLY_LOG.md` | Log | Complete implementation log for all 53 steps |
+
+## Architecture References
+
+| Resource | Type | Description |
+|----------|------|-------------|
+| `docs/architecture/ARCHITECTURE.md` | Docs | High-level architecture with ASCII diagrams, all 10 components, data flows, security architecture, deployment models |
+| `docs/deployment/DEPLOYMENT.md` | Docs | Standalone, distributed, K8s, cloud deployment guides |
+| `docs/api/API.md` | Docs | Complete REST API reference with auth, endpoints, SDKs |
+| `docs/threat-model/THREAT_MODEL.md` | Docs | STRIDE threat model, MITRE ATT&CK mapping, attack trees |
+
+## Technical Deep Dives
+
+### eBPF/XDP
+- [eBPF.io](https://ebpf.io/) — Official eBPF documentation
+- [XDP Tutorial](https://xdp-tutorial.readthedocs.io/) — XDP packet processing
+- [AF_XDP](https://www.kernel.org/doc/html/latest/networking/af_xdp.html) — Zero-copy socket
+
+### Rust Systems Programming
+- [Rustonomicon](https://doc.rust-lang.org/nomicon/) — Unsafe Rust, FFI, concurrency
+- [async Rust](https://rust-lang.github.io/async-book/) — Async patterns used in crates
+
+### SPIFFE/SPIRE & mTLS
+- [SPIFFE](https://spiffe.io/) — Secure identity framework
+- [SPIRE](https://spiffe.io/docs/latest/spire-overview/) — SPIFFE Runtime Environment
+
+### Detection Engineering
+- [Sigma Rules](https://github.com/SigmaHQ/sigma) — Generic rule format
+- [Hyperscan](https://www.hyperscan.io/) — High-performance regex matching
+- [MITRE ATT&CK](https://attack.mitre.org/) — Adversary tactics/techniques
+
+### Dashboard Tech Stack
+- [Zustand](https://github.com/pmndrs/zustand) — State management
+- [React Flow](https://reactflow.dev/) — Topology visualization
+- [Recharts](https://recharts.org/) — Charts for alerts/compliance
+
+## Community & Wisdom Sources
+
+| Community | Platform | Focus |
+|-----------|----------|-------|
+| eBPF Slack | Slack | Kernel networking, XDP, eBPF |
+| Rust Networking WG | Zulip | Rust network programming |
+| Detection Engineering | Discord/Slack | Sigma, rules, FP tuning |
+| SPIFFE/SPIRE | Slack | Identity, mTLS, zero trust |
+
+## Key Files to Study First
+
+1. `engine/Cargo.toml` — Workspace dependencies, feature flags
+2. `engine/crates/capture/src/lib.rs` — Packet capture entry point
+3. `engine/crates/detection/src/engine.rs` — Detection engine core
+4. `engine/crates/control-plane/src/server.rs` — Control plane REST API
+5. `engine/crates/agents/src/framework.rs` — Agent registry & fleet
+5. `dashboard/src/stores/dashboardStore.ts` — Unified dashboard state

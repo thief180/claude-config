@@ -1,0 +1,55 @@
+import { useEffect } from 'react';
+import { useAuth } from './hooks/useAuth';
+import { useChat } from './hooks/useChat';
+import { useImages } from './hooks/useImages';
+import { useTheme } from './hooks/useTheme';
+import { AuthForm } from './components/AuthForm';
+import { Chat } from './components/Chat';
+import { Bot } from 'lucide-react';
+
+function App() {
+  const { user, checkAuth, loading: authLoading } = useAuth();
+  const { loadSessions } = useChat();
+  const { loadModels } = useImages();
+  const { initialize: initializeTheme } = useTheme();
+
+  // Initialize theme on mount
+  useEffect(() => {
+    initializeTheme();
+  }, [initializeTheme]);
+
+  useEffect(() => {
+    checkAuth();
+  }, [checkAuth]);
+
+  useEffect(() => {
+    if (user) {
+      loadSessions();
+      loadModels();
+    }
+  }, [user, loadSessions, loadModels]);
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-primary)]">
+        <div className="flex flex-col items-center gap-4 text-[var(--accent-cyan)]">
+          <div className="relative">
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[var(--accent-cyan)] to-[var(--accent-purple)] flex items-center justify-center shadow-neon-cyan-sm animate-pulse">
+              <Bot className="w-8 h-8 text-[var(--fg-inverse)]" />
+            </div>
+            <div className="absolute inset-0 rounded-2xl bg-gradient-to-br from-[var(--accent-cyan)] to-[var(--accent-purple)] opacity-30 blur-xl animate-pulse" style={{ animationDelay: '0.5s' }} />
+          </div>
+          <p className="text-body text-[var(--fg-secondary)]">Cargando...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthForm />;
+  }
+
+  return <Chat />;
+}
+
+export default App;

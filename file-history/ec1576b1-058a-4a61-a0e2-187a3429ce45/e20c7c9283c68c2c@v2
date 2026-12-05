@@ -1,0 +1,40 @@
+{# Reel Frame Template - Individual Frame for Storyboard #}
+{% set fragrance = fragrance_data %}
+{% set family_visual = olfactory_visual_mapping[fragrance.family] %}
+{% set frame_num = frame_number %}
+{% set total_frames = total_frames_count %}
+
+**FRAME {{ frame_num }} / {{ total_frames }}**
+
+🎬 **Visual Concept:**
+{{ visual_description | default("
+" ~ fragrance.family ~ " aesthetic: " ~ family_visual.colors[0] ~ " background, " ~ family_visual.textures[0] ~ " texture, " ~ family_visual.elements[0] ~ " as hero element") }}
+
+📝 **Text Overlay:**
+"{{ text_overlay | default(fragrance.top_notes[0] if frame_num == 1 else (fragrance.heart_notes[0] if frame_num == 2 else (fragrance.base_notes[0] if frame_num == 3 else fragrance.name))) }}"
+
+⏱ **Duration:** {{ duration | default(3) }}s
+
+🎯 **Camera:** {{ camera_angle | default("Slow push-in macro" if frame_num <= 2 else "Smooth pull-back reveal") }}
+💡 **Lighting:** {{ lighting | default("Soft natural, side lighting for texture") }}
+
+{% if frame_num == 1 %}
+🔊 **Audio Cue:** Bottle cap click → Spray *pfft* → Inhale *ahh*
+{% elif frame_num == total_frames %}
+🔊 **Audio Cue:** Music swell → "{{ cta_audio | default('Discover your signature scent. Link in bio.') }}"
+{% else %}
+🔊 **Audio Cue:** Ambient texture + subtle note highlight chime
+{% endif %}
+
+🎨 **Brand Elements:**
+• Logo: Bottom right, 5% margin, {{ "cream" if frame_num % 2 == 1 else "white" }}
+• {{ disclosure_tag or "#ad" }}: Top left, 8% margin, semi-transparent bg
+• Color accent line: {{ family_visual.colors[1] }} — {{ "left border" if frame_num % 2 == 1 else "right border" }}
+
+---
+
+**Technical Specs:**
+• Resolution: 1080x1920 (9:16)
+• Safe zone: Center 80% (top 150px, bottom 350px clear)
+• Format: MP4, H.264, 30fps
+• Text: {{ typography.headings.font_family }}, {{ typography.hierarchy.h3.size }}, {{ "white" if frame_num <= 2 else "cream" }}

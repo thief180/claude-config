@@ -1,0 +1,49 @@
+#!/bin/bash
+# Interactive permission acceptance for all 14 agents
+# Run in WSL terminal: ./accept-interactive.sh
+# For each session, press Down+Enter to accept, then script moves to next
+
+SESSIONS=(
+    "kbeauty-planner:fable-5.2"
+    "kbeauty-gen-1:sonnet-5.5"
+    "kbeauty-gen-2:sonnet-5.5"
+    "kbeauty-gen-3:sonnet-5.5"
+    "kbeauty-eval-1:haiku-5.5"
+    "kbeauty-eval-2:haiku-5.5"
+    "kbeauty-social:sonnet-5.5"
+    "kbeauty-content-1:sonnet-5.5"
+    "kbeauty-content-2:sonnet-5.5"
+    "kbeauty-research-1:sonnet-5.5"
+    "kbeauty-research-2:sonnet-5.5"
+    "kbeauty-lead-1:haiku-5.5"
+    "kbeauty-lead-2:haiku-5.5"
+    "kbeauty-devops:sonnet-5.5"
+)
+
+echo "═══════════════════════════════════════════════════════════════"
+echo "  Interactive Permission Acceptance for 14 Agents"
+echo "═══════════════════════════════════════════════════════════════"
+echo ""
+echo "For each session:"
+echo "  1. Script attaches to session"
+echo "  2. Press Down Arrow + Enter to select 'Yes, I accept'"
+echo "  3. Press Ctrl+B then D to detach and continue to next"
+echo ""
+echo "Press Enter to start..."
+read
+
+for entry in "${SESSIONS[@]}"; do
+    session="${entry%%:*}"
+    model="${entry##*:}"
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  Session: $session (model: $model)"
+    echo "  Action: Press Down+Enter to accept, then Ctrl+B D to detach"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    tmux attach -t "$session"
+    echo "  → Detached from $session"
+done
+
+echo ""
+echo "✅ All done! Agents should now be running."
+echo "Check: tmux list-sessions"

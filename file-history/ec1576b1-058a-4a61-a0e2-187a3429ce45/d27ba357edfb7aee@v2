@@ -1,0 +1,529 @@
+"""
+Performance Tracker - Instagram/Facebook Insights API integration
+Tracks engagement metrics, follower growth, content performance, ROI
+"""
+import asyncio
+import logging
+from datetime import datetime, timedelta
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from content.scheduler.content_calendar import ContentCalendar, PostStatus
+from instagram.client import InstagramGraphClient
+from instagram.models import MediaInsights, UserInsights
+from instagram.rate_limiter import RateLimiter
+
+logger = logging.getLogger(__name__)
+
+
+class MetricPeriod(str, Enum):
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    QUARTER = "quarter"
+    YEAR = "year"
+    LIFETIME = "lifetime"
+
+
+class ContentPerformance(BaseModel):
+    post_id: str
+    fragrance_id: str
+    pillar: str
+    content_type: str
+    platform: str
+    published_at: datetime
+    # Engagement metrics
+    likes: int = 0
+    comments: int = 0
+    shares: int = 0
+    saves: int = 0
+    reach: int = 0
+    impressions: int = 0
+    video_views: int = 0
+    video_watch_time: float = 0.0  # seconds
+    # Calculated rates
+    engagement_rate: float = 0.0
+    save_rate: float = 0.0
+    share_rate: float = 0.0
+    comment_rate: float = 0.0
+    # Quality metrics
+    hook_rate: float = 0.0  # 3-second video retention
+    completion_rate: float = 0.0  # Video completion
+    # Follower impact
+    follower_gain: int = 0
+    profile_visits: int = 0
+    website_clicks: int = 0
+    # ROI
+    estimated_value: float = 0.0
+    cost_per_engagement: float = 0.0
+
+
+class FragrancePerformance(BaseModel):
+    fragrance_id: str
+    total_posts: int = 0
+    total_reach: int = 0
+    total_engagement: int = 0
+    avg_engagement_rate: float = 0.0
+    best_post_id: str | None = None
+    best_engagement_rate: float = 0.0
+    pillar_breakdown: dict[str, dict] = Field(default_factory=dict)
+    type_breakdown: dict[str, dict] = Field(default_factory=dict)
+    seasonality: dict[str, float] = Field(default_factory=dict)
+
+
+class AudienceInsights(BaseModel):
+    date: datetime
+    total_followers: int
+    follower_growth: int
+    gender_split: dict[str, float]  # male, female, other
+    age_split: dict[str, float]  # 13-17, 18-24, 25-34, 35-44, 45-54, 55-64, 65+
+    top_cities: list[dict[str, Any]]
+    top_countries: list[dict[str, Any]]
+    active_hours: dict[int, int]  # hour -> active count
+    active_days: dict[int, int]  # day_of_week -> active count
+    online_followers: int = 0
+
+
+class PerformanceTracker:
+    def __init__(
+        self,
+        client: InstagramGraphClient,
+        rate_limiter: RateLimiter,
+        calendar: ContentCalendar,
+        instagram_user_id: str,
+        facebook_page_id: str | None = None,
+    ):
+        self.client = client
+        self.rate_limiter = rate_limiter
+        self.calendar = calendar
+        self.instagram_user_id = instagram_user_id
+        self.facebook_page_id = facebook_page_id
+        self._cache: dict[str, Any] = {}
+        self._cache_ttl = 300  # 5 minutes
+
+    async def fetch_media_insights(
+        self,
+        media_id: str,
+        metrics: list[str] | None = None,
+    ) -> MediaInsights:
+        """Fetch insights for a single media"""
+        if metrics is None:
+            metrics = [
+                "engagement", "impressions", "reach", "saved",
+                "video_views", "video_watch_time", "replies",
+                "shares", "profile_visits", "website_clicks",
+                "follows", "navigation", "reach_rate",
+            ]
+
+        await self.rate_limiter.check_ig_hourly()
+        return await self.client.get_media_insights(media_id, metrics)
+
+    async def fetch_user_insights(
+        self,
+        metrics: list[str] | None = None,
+        period: MetricPeriod = MetricPeriod.DAY,
+    ) -> UserInsights:
+        """Fetch account-level insights"""
+        if metrics is None:
+            metrics = [
+                "follower_count", "impressions", "reach",
+                "profile_views", "website_clicks", "email_contacts",
+                "phone_call_clicks", "text_message_clicks",
+                "get_directions_clicks", "audience_gender_age",
+                "audience_locale", "audience_city", "audience_country",
+                "online_followers",
+            ]
+
+        await self.rate_limiter.check_ig_hourly()
+        return await self.client.get_user_insights(self.instagram_user_id, metrics, period.value)
+
+    async def sync_post_performance(self, post_id: str) -> ContentPerformance | None:
+        """Sync performance data for a published post"""
+        post = self.calendar.posts.get(post_id)
+        if not post or post.status != PostStatus.PUBLISHED:
+            return None
+
+        if not post.instagram_post_id:
+            logger.warning(f"Post {post_id} has no Instagram post ID")
+            return None
+
+        try:
+            insights = await self.fetch_media_insights(post.instagram_post_id)
+
+            # Map insights to performance model
+            perf = ContentPerformance(
+                post_id=post_id,
+                fragrance_id=post.fragrance_id,
+                pillar=post.pillar.value,
+                content_type=post.content_type.value,
+                platform="instagram",
+                published_at=post.published_at or post.scheduled_at,
+                likes=insights.likes or 0,
+                comments=insights.comments or 0,
+                shares=insights.shares or 0,
+                saves=insights.saved or 0,
+                reach=insights.reach or 0,
+                impressions=insights.impressions or 0,
+                video_views=insights.video_views or 0,
+                video_watch_time=insights.video_watch_time or 0.0,
+                follower_gain=insights.follows or 0,
+                profile_visits=insights.profile_visits or 0,
+                website_clicks=insights.website_clicks or 0,
+            )
+
+            # Calculate rates
+            if perf.reach > 0:
+                perf.engagement_rate = (perf.likes + perf.comments + perf.shares + perf.saves) / perf.reach
+                perf.save_rate = perf.saves / perf.reach
+                perf.share_rate = perf.shares / perf.reach
+                perf.comment_rate = perf.comments / perf.reach
+
+            if perf.video_views > 0 and perf.video_watch_time > 0:
+                perf.hook_rate = min(1.0, 3.0 / (perf.video_watch_time / perf.video_views)) if perf.video_watch_time > 0 else 0
+                perf.completion_rate = min(1.0, perf.video_watch_time / (perf.video_views * 30))  # Assume 30s avg
+
+            # Estimate value (simplified)
+            perf.estimated_value = (
+                perf.likes * 0.05 +
+                perf.comments * 0.15 +
+                perf.shares * 0.30 +
+                perf.saves * 0.25 +
+                perf.profile_visits * 0.50 +
+                perf.website_clicks * 2.00
+            )
+            total_engagement = perf.likes + perf.comments + perf.shares + perf.saves
+            perf.cost_per_engagement = 0.0  # Would need ad spend data
+
+            # Update post metrics
+            post.metrics = perf.model_dump()
+            post.updated_at = datetime.utcnow()
+            self.calendar.save()
+
+            return perf
+
+        except Exception as e:
+            logger.error(f"Failed to sync performance for {post_id}: {e}")
+            return None
+
+    async def sync_all_published_posts(self, days_back: int = 30) -> list[ContentPerformance]:
+        """Sync performance for all recently published posts"""
+        since = datetime.utcnow() - timedelta(days=days_back)
+        posts = [
+            p for p in self.calendar.posts.values()
+            if p.status == PostStatus.PUBLISHED
+            and p.published_at and p.published_at >= since
+            and p.instagram_post_id
+        ]
+
+        results = []
+        for post in posts:
+            perf = await self.sync_post_performance(post.id)
+            if perf:
+                results.append(perf)
+            await asyncio.sleep(0.5)  # Rate limit courtesy
+
+        return results
+
+    async def get_fragrance_performance(
+        self,
+        fragrance_id: str,
+        days: int = 90,
+    ) -> FragrancePerformance:
+        """Aggregate performance for a fragrance"""
+        since = datetime.utcnow() - timedelta(days=days)
+        posts = [
+            p for p in self.calendar.posts.values()
+            if p.fragrance_id == fragrance_id
+            and p.status == PostStatus.PUBLISHED
+            and p.published_at and p.published_at >= since
+            and p.metrics
+        ]
+
+        if not posts:
+            return FragrancePerformance(fragrance_id=fragrance_id)
+
+        total_reach = sum(p.metrics.get("reach", 0) for p in posts)
+        total_engagement = sum(
+            p.metrics.get("likes", 0) + p.metrics.get("comments", 0) +
+            p.metrics.get("shares", 0) + p.metrics.get("saves", 0)
+            for p in posts
+        )
+
+        engagement_rates = [p.metrics.get("engagement_rate", 0) for p in posts if p.metrics.get("reach", 0) > 0]
+        avg_engagement = sum(engagement_rates) / len(engagement_rates) if engagement_rates else 0
+
+        best_post = max(posts, key=lambda p: p.metrics.get("engagement_rate", 0)) if posts else None
+
+        # Pillar breakdown
+        pillar_breakdown = {}
+        for pillar in ["educational", "lifestyle", "ugc", "promotional", "behind_scenes", "expert_tips"]:
+            pillar_posts = [p for p in posts if p.pillar.value == pillar]
+            if pillar_posts:
+                pillar_reach = sum(p.metrics.get("reach", 0) for p in pillar_posts)
+                pillar_eng = sum(
+                    p.metrics.get("likes", 0) + p.metrics.get("comments", 0) +
+                    p.metrics.get("shares", 0) + p.metrics.get("saves", 0)
+                    for p in pillar_posts
+                )
+                pillar_breakdown[pillar] = {
+                    "posts": len(pillar_posts),
+                    "reach": pillar_reach,
+                    "engagement": pillar_eng,
+                    "avg_engagement_rate": pillar_eng / pillar_reach if pillar_reach > 0 else 0,
+                }
+
+        # Type breakdown
+        type_breakdown = {}
+        for ctype in ["feed", "reel", "story", "carousel"]:
+            type_posts = [p for p in posts if p.content_type.value == ctype]
+            if type_posts:
+                type_reach = sum(p.metrics.get("reach", 0) for p in type_posts)
+                type_eng = sum(
+                    p.metrics.get("likes", 0) + p.metrics.get("comments", 0) +
+                    p.metrics.get("shares", 0) + p.metrics.get("saves", 0)
+                    for p in type_posts
+                )
+                type_breakdown[ctype] = {
+                    "posts": len(type_posts),
+                    "reach": type_reach,
+                    "engagement": type_eng,
+                    "avg_engagement_rate": type_eng / type_reach if type_reach > 0 else 0,
+                }
+
+        return FragrancePerformance(
+            fragrance_id=fragrance_id,
+            total_posts=len(posts),
+            total_reach=total_reach,
+            total_engagement=total_engagement,
+            avg_engagement_rate=avg_engagement,
+            best_post_id=best_post.id if best_post else None,
+            best_engagement_rate=best_post.metrics.get("engagement_rate", 0) if best_post else 0,
+            pillar_breakdown=pillar_breakdown,
+            type_breakdown=type_breakdown,
+        )
+
+    async def get_campaign_performance(self, campaign_id: str) -> dict:
+        """Get comprehensive campaign performance"""
+        campaign = self.calendar.get_campaign(campaign_id)
+        if not campaign:
+            return {}
+
+        posts = [
+            p for p in self.calendar.posts.values()
+            if p.campaign_id == campaign_id
+            and p.status == PostStatus.PUBLISHED
+            and p.metrics
+        ]
+
+        if not posts:
+            return {"campaign_id": campaign_id, "posts": 0}
+
+        total_reach = sum(p.metrics.get("reach", 0) for p in posts)
+        total_engagement = sum(
+            p.metrics.get("likes", 0) + p.metrics.get("comments", 0) +
+            p.metrics.get("shares", 0) + p.metrics.get("saves", 0)
+            for p in posts
+        )
+
+        total_follower_gain = sum(p.metrics.get("follower_gain", 0) for p in posts)
+        total_profile_visits = sum(p.metrics.get("profile_visits", 0) for p in posts)
+        total_website_clicks = sum(p.metrics.get("website_clicks", 0) for p in posts)
+
+        # By fragrance
+        fragrance_perf = {}
+        for frag_id in campaign.fragrance_ids:
+            frag_posts = [p for p in posts if p.fragrance_id == frag_id]
+            if frag_posts:
+                frag_perf = await self.get_fragrance_performance(frag_id, days=365)
+                fragrance_perf[frag_id] = frag_perf.model_dump()
+
+        # By pillar
+        pillar_perf = {}
+        for pillar in campaign.pillars:
+            pillar_posts = [p for p in posts if p.pillar == pillar]
+            if pillar_posts:
+                pillar_reach = sum(p.metrics.get("reach", 0) for p in pillar_posts)
+                pillar_eng = sum(
+                    p.metrics.get("likes", 0) + p.metrics.get("comments", 0) +
+                    p.metrics.get("shares", 0) + p.metrics.get("saves", 0)
+                    for p in pillar_posts
+                )
+                pillar_perf[pillar.value] = {
+                    "posts": len(pillar_posts),
+                    "reach": pillar_reach,
+                    "engagement": pillar_eng,
+                    "engagement_rate": pillar_eng / pillar_reach if pillar_reach > 0 else 0,
+                }
+
+        return {
+            "campaign_id": campaign_id,
+            "campaign_name": campaign.name,
+            "period": f"{campaign.start_date.date()} to {campaign.end_date.date()}",
+            "total_posts": len(posts),
+            "total_reach": total_reach,
+            "total_engagement": total_engagement,
+            "overall_engagement_rate": total_engagement / total_reach if total_reach > 0 else 0,
+            "follower_gain": total_follower_gain,
+            "profile_visits": total_profile_visits,
+            "website_clicks": total_website_clicks,
+            "estimated_value": sum(p.metrics.get("estimated_value", 0) for p in posts),
+            "by_fragrance": fragrance_perf,
+            "by_pillar": pillar_perf,
+        }
+
+    async def get_audience_insights(self, period: MetricPeriod = MetricPeriod.WEEK) -> AudienceInsights:
+        """Fetch audience demographics and behavior"""
+        insights = await self.fetch_user_insights(period=period)
+
+        return AudienceInsights(
+            date=datetime.utcnow(),
+            total_followers=insights.follower_count or 0,
+            follower_growth=0,  # Would need historical comparison
+            gender_split=insights.audience_gender_age or {},
+            age_split={},  # Parsed from audience_gender_age
+            top_cities=insights.audience_city or [],
+            top_countries=insights.audience_country or [],
+            active_hours=insights.online_followers_by_hour or {},
+            active_days={},
+            online_followers=insights.online_followers or 0,
+        )
+
+    async def get_content_recommendations(self) -> dict:
+        """Generate data-driven content recommendations"""
+        # Get recent performance
+        perf_data = await self.sync_all_published_posts(30)
+
+        if not perf_data:
+            return {"error": "No performance data available"}
+
+        # Best performing pillars
+        pillar_perf = {}
+        for p in perf_data:
+            if p.pillar not in pillar_perf:
+                pillar_perf[p.pillar] = {"reach": 0, "engagement": 0, "count": 0}
+            pillar_perf[p.pillar]["reach"] += p.reach
+            pillar_perf[p.pillar]["engagement"] += p.likes + p.comments + p.shares + p.saves
+            pillar_perf[p.pillar]["count"] += 1
+
+        for pillar, data in pillar_perf.items():
+            data["engagement_rate"] = data["engagement"] / data["reach"] if data["reach"] > 0 else 0
+
+        best_pillar = max(pillar_perf.items(), key=lambda x: x[1]["engagement_rate"])[0] if pillar_perf else "educational"
+
+        # Best performing content types
+        type_perf = {}
+        for p in perf_data:
+            if p.content_type not in type_perf:
+                type_perf[p.content_type] = {"reach": 0, "engagement": 0, "count": 0}
+            type_perf[p.content_type]["reach"] += p.reach
+            type_perf[p.content_type]["engagement"] += p.likes + p.comments + p.shares + p.saves
+            type_perf[p.content_type]["count"] += 1
+
+        for ctype, data in type_perf.items():
+            data["engagement_rate"] = data["engagement"] / data["reach"] if data["reach"] > 0 else 0
+
+        best_type = max(type_perf.items(), key=lambda x: x[1]["engagement_rate"])[0] if type_perf else "reel"
+
+        # Best fragrances
+        frag_perf = {}
+        for p in perf_data:
+            if p.fragrance_id not in frag_perf:
+                frag_perf[p.fragrance_id] = {"reach": 0, "engagement": 0, "count": 0}
+            frag_perf[p.fragrance_id]["reach"] += p.reach
+            frag_perf[p.fragrance_id]["engagement"] += p.likes + p.comments + p.shares + p.saves
+            frag_perf[p.fragrance_id]["count"] += 1
+
+        for frag, data in frag_perf.items():
+            data["engagement_rate"] = data["engagement"] / data["reach"] if data["reach"] > 0 else 0
+
+        best_fragrance = max(frag_perf.items(), key=lambda x: x[1]["engagement_rate"])[0] if frag_perf else None
+
+        # Hook formula performance (would need hook tracking)
+        hook_recommendations = [
+            "Use curiosity_gap hooks for educational content",
+            "Sensory_promise works best for lifestyle Reels",
+            "Contrarian hooks drive saves on expert_tips",
+        ]
+
+        return {
+            "best_pillar": best_pillar,
+            "best_content_type": best_type,
+            "best_fragrance": best_fragrance,
+            "pillar_performance": pillar_perf,
+            "type_performance": type_perf,
+            "fragrance_performance": frag_perf,
+            "hook_recommendations": hook_recommendations,
+            "posting_frequency_recommendation": {
+                "feed": 3,
+                "reel": 4,
+                "story": 7,
+                "carousel": 1,
+            },
+            "optimal_times": {
+                "feed": "12:00, 18:00",
+                "reel": "18:00, 20:00",
+                "story": "09:00, 12:00, 20:00",
+            },
+        }
+
+    async def generate_weekly_report(self) -> dict:
+        """Generate weekly performance report"""
+        since = datetime.utcnow() - timedelta(days=7)
+        posts = [
+            p for p in self.calendar.posts.values()
+            if p.status == PostStatus.PUBLISHED
+            and p.published_at and p.published_at >= since
+        ]
+
+        await self.sync_all_published_posts(7)
+
+        total_posts = len(posts)
+        total_reach = sum(p.metrics.get("reach", 0) for p in posts)
+        total_engagement = sum(
+            p.metrics.get("likes", 0) + p.metrics.get("comments", 0) +
+            p.metrics.get("shares", 0) + p.metrics.get("saves", 0)
+            for p in posts
+        )
+
+        top_posts = sorted(
+            [p for p in posts if p.metrics.get("reach", 0) > 0],
+            key=lambda p: p.metrics.get("engagement_rate", 0),
+            reverse=True
+        )[:5]
+
+        return {
+            "period": f"{(datetime.utcnow() - timedelta(days=7)).date()} to {datetime.utcnow().date()}",
+            "total_posts": total_posts,
+            "total_reach": total_reach,
+            "total_engagement": total_engagement,
+            "avg_engagement_rate": total_engagement / total_reach if total_reach > 0 else 0,
+            "top_posts": [
+                {
+                    "id": p.id,
+                    "fragrance": p.fragrance_id,
+                    "type": p.content_type.value,
+                    "pillar": p.pillar.value,
+                    "reach": p.metrics.get("reach", 0),
+                    "engagement_rate": p.metrics.get("engagement_rate", 0),
+                }
+                for p in top_posts
+            ],
+            "posts_by_type": {
+                t: sum(1 for p in posts if p.content_type.value == t)
+                for t in ["feed", "reel", "story", "carousel"]
+            },
+            "posts_by_pillar": {
+                p: sum(1 for p in posts if p.pillar.value == p)
+                for p in ["educational", "lifestyle", "ugc", "promotional", "behind_scenes", "expert_tips"]
+            },
+        }
+
+
+async def main():
+    print("PerformanceTracker module loaded.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

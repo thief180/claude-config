@@ -1,0 +1,27 @@
+import re
+
+with open('sites/laborum/debug_www_laborum_cl.html', 'r', encoding='utf-8') as f:
+    html = f.read()
+
+# Find forms
+forms = re.findall(r'<form[^>]*>.*?</form>', html, re.IGNORECASE | re.DOTALL)
+for i, form in enumerate(forms[:5]):
+    print(f'Form {i}: {form[:500]}')
+    print()
+
+# Find input with name=busqueda
+matches = re.findall(r'<input[^>]*name=["\']busqueda["\'][^>]*>', html, re.IGNORECASE)
+for m in matches:
+    print(f'Search input: {m}')
+
+# Find job-related classes
+class_matches = re.findall(r'class="([^"]*)"', html)
+unique_classes = set()
+for c in class_matches:
+    for part in c.split():
+        if any(kw in part.lower() for kw in ['job', 'offer', 'empleo', 'trabajo', 'card', 'listing', 'result', 'vacant', 'vacante']):
+            unique_classes.add(part)
+
+print('\nRelevant class names:')
+for c in sorted(unique_classes):
+    print(f'  {c}')

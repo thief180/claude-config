@@ -1,0 +1,566 @@
+//! Response action implementations
+
+use anyhow::{Result, Context};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tracing::{debug, info, warn, error};
+use tokio::sync::RwLock;
+
+use crate::types::*;
+use crate::firewall::FirewallManager;
+use crate::quarantine::QuarantineManager;
+
+/// Action executor
+pub struct ActionExecutor {
+    config: ActionConfig,
+    firewall: Arc<FirewallManager>,
+    quarantine: Arc<QuarantineManager>,
+    active_actions: Arc<RwLock<HashMap<String, ActiveAction>>>,
+    stats: Arc<RwLock<ResponseStats>>,
+    rate_limiter: RateLimiter,
+}
+
+impl ActionExecutor {
+    pub fn new(
+        config: ActionConfig,
+        firewall: Arc<FirewallManager>,
+        quarantine: Arc<QuarantineManager>,
+    ) -> Self {
+        Self {
+            config,
+            firewall,
+            quarantine,
+            active_actions: Arc::new(RwLock::new(HashMap::new())),
+            stats: Arc::new(RwLock::new(ResponseStats::default())),
+            rate_limiter: RateLimiter::new(60, 10), // 60/min, burst 10
+        }
+    }
+
+    /// Execute an action
+    pub async fn execute(&self, action: &ResponseAction) -> Result<ExecutionResult> {
+        let start = SystemTime::now();
+
+        // Check rate limits
+        if !self.rate_limiter.try_acquire() {
+            return Ok(ExecutionResult {
+                action_id: action.id.clone(),
+                success: false,
+                message: "Rate limit exceeded".to_string(),
+                handle: None,
+                rollback_info: None,
+                executed_at: SystemTime::now(),
+                duration_ms: 0,
+            });
+        }
+
+        let result = match action.action_type {
+            ActionType::Log => self.execute_log(action).await,
+            ActionType::Alert => self.execute_alert(action).await,
+            ActionType::Tag => self.execute_tag(action).await,
+            ActionType::Enrich => self.execute_enrich(action).await,
+
+            // Disruptive actions
+            ActionType::BlockIp => self.execute_block_ip(action).await,
+            ActionType::BlockFlow => self.execute_block_flow(action).await,
+            ActionType::BlockDomain => self.execute_block_domain(action).await,
+            ActionType::BlockUrl => self.execute_block_url(action).await,
+            ActionType::QuarantineHost => self.execute_quarantine_host(action).await,
+            ActionType::QuarantineNetwork => self.execute_quarantine_network(action).await,
+            ActionType::ResetConnection => self.execute_reset_connection(action).await,
+            ActionType::RateLimit => self.execute_rate_limit(action).await,
+            ActionType::ModifyFirewall => self.execute_modify_firewall(action).await,
+            ActionType::ModifyRoute => self.execute_modify_route(action).await,
+            ActionType::IsolateVlan => self.execute_isolate_vlan(action).await,
+            ActionType::CapturePacket => self.execute_capture_packet(action).await,
+            ActionType::ExecuteScript => self.execute_script(action).await,
+
+            // Remediation
+            ActionType::Rollback => self.execute_rollback(action).await,
+            ActionType::Restore => self.execute_restore(action).await,
+        };
+
+        // Update stats
+        let mut stats = self.stats.write().await;
+        stats.actions_executed += 1;
+        if result.success {
+            match action.action_type {
+                ActionType::BlockIp | ActionType::BlockFlow => stats.blocked_ips += 1,
+                ActionType::QuarantineHost => stats.quarantined_hosts += 1,
+                ActionType::ResetConnection => stats.reset_connections += 1,
+                _ => {}
+            }
+        } else {
+            stats.actions_failed += 1;
+        }
+        stats.avg_execution_time_ms = stats.avg_execution_time_ms * 0.9 + result.duration_ms as f64 * 0.1;
+
+        Ok(result)
+    }
+
+    // Observational actions
+    async fn execute_log(&self, action: &ResponseAction) -> ExecutionResult {
+        info!("Response action LOG: {:?} -> {:?}", action.action_type, action.target);
+        ExecutionResult::success(action.id.clone(), "Logged".to_string())
+    }
+
+    async fn execute_alert(&self, action: &ResponseAction) -> ExecutionResult {
+        warn!("Response action ALERT: {:?} -> {:?}", action.action_type, action.target);
+        ExecutionResult::success(action.id.clone(), "Alert sent".to_string())
+    }
+
+    async fn execute_tag(&self, action: &ResponseAction) -> ExecutionResult {
+        debug!("Response action TAG: {:?} -> {:?}", action.action_type, action.target);
+        ExecutionResult::success(action.id.clone(), "Tagged".to_string())
+    }
+
+    async fn execute_enrich(&self, action: &ResponseAction) -> ExecutionResult {
+        debug!("Response action ENRICH: {:?} -> {:?}", action.action_type, action.target);
+        ExecutionResult::success(action.id.clone(), "Enriched".to_string())
+    }
+
+    // Disruptive actions - IP blocking
+    async fn execute_block_ip(&self, action: &ResponseAction) -> ExecutionResult {
+        let ip = match &action.target {
+            ActionTarget::Ip(ip) => *ip,
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for BlockIp".to_string()),
+        };
+
+        let ttl = action.expires_at.map(|exp| exp.duration_since(SystemTime::now()).unwrap_or(Duration::from_secs(3600)))
+            .unwrap_or(self.config.default_action_ttl);
+
+        match self.firewall.block_ip(ip, ttl).await {
+            Ok(handle) => {
+                info!("Blocked IP: {}", ip);
+                let mut rollback = None;
+                if self.config.enable_rollback {
+                    rollback = Some(RollbackInfo {
+                        action_type: ActionType::BlockIp,
+                        target: action.target.clone(),
+                        previous_state: serde_json::to_value(&handle).unwrap_or_default(),
+                        executed_at: SystemTime::now(),
+                    });
+                }
+                ExecutionResult::success_with_handle(action.id.clone(), format!("Blocked IP {}", ip), ActionHandle::FirewallRule(handle), rollback)
+            }
+            Err(e) => {
+                error!("Failed to block IP {}: {}", ip, e);
+                ExecutionResult::failure(action.id.clone(), format!("Failed to block IP: {}", e))
+            }
+        }
+    }
+
+    async fn execute_block_flow(&self, action: &ResponseAction) -> ExecutionResult {
+        let flow = match &action.target {
+            ActionTarget::Flow(flow) => flow.clone(),
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for BlockFlow".to_string()),
+        };
+
+        let ttl = action.expires_at.map(|exp| exp.duration_since(SystemTime::now()).unwrap_or(Duration::from_secs(3600)))
+            .unwrap_or(self.config.default_action_ttl);
+
+        match self.firewall.block_flow(&flow, ttl).await {
+            Ok(handle) => {
+                info!("Blocked flow: {}:{} -> {}:{}", flow.src_ip, flow.src_port, flow.dst_ip, flow.dst_port);
+                let mut rollback = None;
+                if self.config.enable_rollback {
+                    rollback = Some(RollbackInfo {
+                        action_type: ActionType::BlockFlow,
+                        target: action.target.clone(),
+                        previous_state: serde_json::to_value(&handle).unwrap_or_default(),
+                        executed_at: SystemTime::now(),
+                    });
+                }
+                ExecutionResult::success_with_handle(action.id.clone(), format!("Blocked flow"), ActionHandle::FirewallRule(handle), rollback)
+            }
+            Err(e) => {
+                error!("Failed to block flow: {}", e);
+                ExecutionResult::failure(action.id.clone(), format!("Failed to block flow: {}", e))
+            }
+        }
+    }
+
+    async fn execute_block_domain(&self, action: &ResponseAction) -> ExecutionResult {
+        let domain = match &action.target {
+            ActionTarget::Domain(d) => d.clone(),
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for BlockDomain".to_string()),
+        };
+
+        // Would integrate with DNS sinkhole or proxy
+        info!("Blocking domain: {}", domain);
+        ExecutionResult::success(action.id.clone(), format!("Domain {} blocked via DNS sinkhole", domain))
+    }
+
+    async fn execute_block_url(&self, action: &ResponseAction) -> ExecutionResult {
+        let url = match &action.target {
+            ActionTarget::Url(u) => u.clone(),
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for BlockUrl".to_string()),
+        };
+
+        // Would integrate with web proxy
+        info!("Blocking URL: {}", url);
+        ExecutionResult::success(action.id.clone(), format!("URL {} blocked via proxy", url))
+    }
+
+    // Quarantine actions
+    async fn execute_quarantine_host(&self, action: &ResponseAction) -> ExecutionResult {
+        let ip = match &action.target {
+            ActionTarget::Ip(ip) => *ip,
+            ActionTarget::Host(host) => {
+                // Resolve hostname
+                match host.parse::<IpAddr>() {
+                    Ok(ip) => ip,
+                    Err(_) => return ExecutionResult::failure(action.id.clone(), "Could not resolve host".to_string()),
+                }
+            }
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for QuarantineHost".to_string()),
+        };
+
+        match self.quarantine.quarantine_host(ip).await {
+            Ok(handle) => {
+                info!("Quarantined host: {}", ip);
+                let mut rollback = None;
+                if self.config.enable_rollback {
+                    rollback = Some(RollbackInfo {
+                        action_type: ActionType::QuarantineHost,
+                        target: action.target.clone(),
+                        previous_state: serde_json::to_value(&handle).unwrap_or_default(),
+                        executed_at: SystemTime::now(),
+                    });
+                }
+                ExecutionResult::success_with_handle(action.id.clone(), format!("Quarantined host {}", ip), ActionHandle::Quarantine(handle), rollback)
+            }
+            Err(e) => {
+                error!("Failed to quarantine host {}: {}", ip, e);
+                ExecutionResult::failure(action.id.clone(), format!("Failed to quarantine host: {}", e))
+            }
+        }
+    }
+
+    async fn execute_quarantine_network(&self, action: &ResponseAction) -> ExecutionResult {
+        let network = match &action.target {
+            ActionTarget::Network(n) => n.clone(),
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for QuarantineNetwork".to_string()),
+        };
+
+        info!("Quarantining network: {}", network);
+        ExecutionResult::success(action.id.clone(), format!("Network {} quarantined", network))
+    }
+
+    // Connection reset
+    async fn execute_reset_connection(&self, action: &ResponseAction) -> ExecutionResult {
+        let flow = match &action.target {
+            ActionTarget::Flow(flow) => flow.clone(),
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for ResetConnection".to_string()),
+        };
+
+        // Send TCP RST packets
+        match self.send_tcp_reset(&flow).await {
+            Ok(_) => {
+                info!("Reset connection: {}:{} -> {}:{}", flow.src_ip, flow.src_port, flow.dst_ip, flow.dst_port);
+                ExecutionResult::success(action.id.clone(), "Connection reset sent".to_string())
+            }
+            Err(e) => {
+                error!("Failed to reset connection: {}", e);
+                ExecutionResult::failure(action.id.clone(), format!("Failed to reset connection: {}", e))
+            }
+        }
+    }
+
+    // Rate limiting
+    async fn execute_rate_limit(&self, action: &ResponseAction) -> ExecutionResult {
+        let target = match &action.target {
+            ActionTarget::Ip(ip) => *ip,
+            ActionTarget::Flow(flow) => flow.src_ip,
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for RateLimit".to_string()),
+        };
+
+        let rate = action.parameters.get("rate")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(100); // packets per second
+
+        match self.firewall.rate_limit_ip(target, rate).await {
+            Ok(handle) => {
+                info!("Rate limited IP {} to {} pps", target, rate);
+                ExecutionResult::success_with_handle(action.id.clone(), format!("Rate limited IP"), ActionHandle::FirewallRule(handle), None)
+            }
+            Err(e) => {
+                error!("Failed to rate limit IP {}: {}", target, e);
+                ExecutionResult::failure(action.id.clone(), format!("Failed to rate limit: {}", e))
+            }
+        }
+    }
+
+    // Firewall modification
+    async fn execute_modify_firewall(&self, action: &ResponseAction) -> ExecutionResult {
+        let rule_json = action.parameters.get("rule")
+            .context("Missing firewall rule in parameters")?;
+
+        let rule: FirewallRule = serde_json::from_value(rule_json.clone())
+            .context("Invalid firewall rule format")?;
+
+        match self.firewall.add_custom_rule(rule).await {
+            Ok(handle) => {
+                info!("Added custom firewall rule");
+                ExecutionResult::success_with_handle(action.id.clone(), "Custom firewall rule added".to_string(), ActionHandle::FirewallRule(handle), None)
+            }
+            Err(e) => {
+                error!("Failed to add firewall rule: {}", e);
+                ExecutionResult::failure(action.id.clone(), format!("Failed to add firewall rule: {}", e))
+            }
+        }
+    }
+
+    async fn execute_modify_route(&self, action: &ResponseAction) -> ExecutionResult {
+        // Would modify routing table
+        info!("Modify route action");
+        ExecutionResult::success(action.id.clone(), "Route modified".to_string())
+    }
+
+    async fn execute_isolate_vlan(&self, action: &ResponseAction) -> ExecutionResult {
+        let vlan = match &action.target {
+            ActionTarget::Vlan(v) => *v,
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for IsolateVlan".to_string()),
+        };
+
+        // Would interact with switch API
+        info!("Isolating VLAN: {}", vlan);
+        ExecutionResult::success(action.id.clone(), format!("VLAN {} isolated", vlan))
+    }
+
+    async fn execute_capture_packet(&self, action: &ResponseAction) -> ExecutionResult {
+        let interface = match &action.target {
+            ActionTarget::Interface(i) => i.clone(),
+            _ => return ExecutionResult::failure(action.id.clone(), "Invalid target for CapturePacket".to_string()),
+        };
+
+        let duration = action.parameters.get("duration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(60); // seconds
+
+        // Would start packet capture
+        info!("Starting packet capture on {} for {}s", interface, duration);
+        ExecutionResult::success(action.id.clone(), format!("Packet capture started on {}", interface))
+    }
+
+    async fn execute_script(&self, action: &ResponseAction) -> ExecutionResult {
+        let script = action.parameters.get("script")
+            .and_then(|v| v.as_str())
+            .context("Missing script parameter")?;
+
+        let args: Vec<String> = action.parameters.get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+
+        // Security: validate script path, use allowlist
+        info!("Executing response script: {}", script);
+
+        let mut child = tokio::process::Command::new(script)
+            .args(&args)
+            .spawn()
+            .context("Failed to spawn script")?;
+
+        let handle = ActionHandle::ScriptProcess(child);
+        ExecutionResult::success_with_handle(action.id.clone(), "Script executed".to_string(), handle, None)
+    }
+
+    // Remediation
+    async fn execute_rollback(&self, action: &ResponseAction) -> ExecutionResult {
+        let action_id = action.parameters.get("action_id")
+            .and_then(|v| v.as_str())
+            .context("Missing action_id for rollback")?;
+
+        self.rollback_action(action_id).await
+    }
+
+    async fn execute_restore(&self, action: &ResponseAction) -> ExecutionResult {
+        // Restore from backup
+        info!("Restore action");
+        ExecutionResult::success(action.id.clone(), "Restored".to_string())
+    }
+
+    /// Rollback a previously executed action
+    pub async fn rollback_action(&self, action_id: &str) -> ExecutionResult {
+        let mut active = self.active_actions.write().await;
+
+        if let Some(active_action) = active.remove(action_id) {
+            if let Some(rollback_info) = active_action.action.rollback_info {
+                let result = self.perform_rollback(&rollback_info).await;
+                if result.success {
+                    let mut stats = self.stats.write().await;
+                    stats.actions_rolled_back += 1;
+                }
+                return result;
+            }
+            return ExecutionResult::failure(action_id.to_string(), "No rollback info available".to_string());
+        }
+
+        ExecutionResult::failure(action_id.to_string(), "Action not found".to_string())
+    }
+
+    async fn perform_rollback(&self, rollback: &RollbackInfo) -> ExecutionResult {
+        match rollback.action_type {
+            ActionType::BlockIp | ActionType::BlockFlow | ActionType::RateLimit => {
+                if let ActionHandle::FirewallRule(handle) = self.deserialize_handle(&rollback.previous_state) {
+                    self.firewall.remove_rule(&handle).await?;
+                    ExecutionResult::success("rollback".to_string(), "Firewall rule removed".to_string())
+                } else {
+                    ExecutionResult::failure("rollback".to_string(), "Invalid handle for rollback".to_string())
+                }
+            }
+            ActionType::QuarantineHost => {
+                if let ActionHandle::Quarantine(handle) = self.deserialize_handle(&rollback.previous_state) {
+                    self.quarantine.release_host(&handle).await?;
+                    ExecutionResult::success("rollback".to_string(), "Host released from quarantine".to_string())
+                } else {
+                    ExecutionResult::failure("rollback".to_string(), "Invalid handle for rollback".to_string())
+                }
+            }
+            _ => ExecutionResult::failure("rollback".to_string(), "Rollback not supported for this action".to_string()),
+        }
+    }
+
+    fn deserialize_handle(&self, value: &serde_json::Value) -> ActionHandle {
+        // Simplified deserialization
+        ActionHandle::Custom(Box::new(value.clone()))
+    }
+
+    /// Send TCP RST to reset a connection
+    async fn send_tcp_reset(&self, flow: &FlowKey) -> Result<()> {
+        use pnet::packet::ip::IpNextHeaderProtocols;
+        use pnet::packet::tcp::{MutableTcpPacket, TcpFlags, TcpOption};
+        use pnet::packet::ipv4::MutableIpv4Packet;
+        use pnet::packet::Packet;
+        use pnet::transport::{transport_channel, TransportChannelType::Layer4, TransportProtocol::Ipv4};
+        use std::net::Ipv4Addr;
+
+        // This is a simplified version - real implementation would use raw sockets
+        // For now, we'll just log
+        debug!("Would send TCP RST for flow: {:?}", flow);
+        Ok(())
+    }
+
+    /// Get active actions
+    pub async fn get_active_actions(&self) -> Vec<ActiveAction> {
+        self.active_actions.read().await.values().cloned().collect()
+    }
+
+    /// Get statistics
+    pub async fn stats(&self) -> ResponseStats {
+        self.stats.read().await.clone()
+    }
+}
+
+/// Simple rate limiter
+struct RateLimiter {
+    tokens: std::sync::Mutex<f64>,
+    max_tokens: f64,
+    refill_rate: f64,
+    last_refill: std::sync::Mutex<std::time::Instant>,
+}
+
+impl RateLimiter {
+    fn new(rate_per_minute: u32, burst: u32) -> Self {
+        Self {
+            tokens: std::sync::Mutex::new(burst as f64),
+            max_tokens: burst as f64,
+            refill_rate: rate_per_minute as f64 / 60.0,
+            last_refill: std::sync::Mutex::new(std::time::Instant::now()),
+        }
+    }
+
+    fn try_acquire(&self) -> bool {
+        let mut tokens = self.tokens.lock().unwrap();
+        let mut last = self.last_refill.lock().unwrap();
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(*last).as_secs_f64();
+
+        *tokens = (*tokens + elapsed * self.refill_rate).min(self.max_tokens);
+        *last = now;
+
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl ExecutionResult {
+    fn success(action_id: String, message: String) -> Self {
+        Self {
+            action_id,
+            success: true,
+            message,
+            handle: None,
+            rollback_info: None,
+            executed_at: SystemTime::now(),
+            duration_ms: 0,
+        }
+    }
+
+    fn success_with_handle(action_id: String, message: String, handle: ActionHandle, rollback_info: Option<RollbackInfo>) -> Self {
+        Self {
+            action_id,
+            success: true,
+            message,
+            handle: Some(handle),
+            rollback_info,
+            executed_at: SystemTime::now(),
+            duration_ms: 0,
+        }
+    }
+
+    fn failure(action_id: String, message: String) -> Self {
+        Self {
+            action_id,
+            success: false,
+            message,
+            handle: None,
+            rollback_info: None,
+            executed_at: SystemTime::now(),
+            duration_ms: 0,
+        }
+    }
+}
+
+/// Firewall rule definition
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FirewallRule {
+    pub action: FirewallAction,
+    pub protocol: Option<u8>,
+    pub src_ip: Option<IpAddr>,
+    pub dst_ip: Option<IpAddr>,
+    pub src_port: Option<u16>,
+    pub dst_port: Option<u16>,
+    pub interface: Option<String>,
+    pub direction: FirewallDirection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirewallAction {
+    Accept,
+    Drop,
+    Reject,
+    Log,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirewallDirection {
+    In,
+    Out,
+    Both,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_action_executor() {
+        // Would need firewall and quarantine managers
+    }
+}

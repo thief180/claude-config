@@ -1,0 +1,17 @@
+# Variables de entorno para Claude Web UI
+# Copia este archivo a .env y rellena los valores
+
+# Secreto JWT (mínimo 32 caracteres, genera uno con: openssl rand -base64 32)
+JWT_SECRET=tu-secreto-super-seguro-aqui-minimo-32-caracteres
+
+# Token de Hugging Face (gratis en https://huggingface.co/settings/tokens)
+HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+# Puerto del servidor (default: 3000)
+PORT=3000
+
+# Entorno (development/production)
+NODE_ENV=development
+
+# URL del cliente para CORS (en desarrollo)
+CLIENT_URL=http://localhost:5173

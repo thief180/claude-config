@@ -1,0 +1,47 @@
+[package]
+name = "netsword-control-plane"
+version = "0.1.0"
+edition = "2021"
+description = "Control plane: mTLS/SPIFFE identity, RBAC, MFA, audit logging, config management, disaster recovery"
+license = "BSL-1.1"
+repository = "https://github.com/netsword/netsword"
+categories = ["security", "network", "control-plane"]
+keywords = ["mtls", "spiffe", "rbac", "mfa", "audit", "config"]
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+tokio = { version = "1.0", features = ["sync", "time", "macros", "fs", "net", "tls", "rustls"] }
+tracing = "0.1"
+dashmap = "5.5"
+parking_lot = "0.12"
+uuid = { version = "1.0", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+rustls = { version = "0.23", features = ["std", "dangerous_configuration", "logging"] }
+tokio-rustls = "0.26"
+rcgen = { version = "0.11", features = ["pem"] }
+x509-parser = "0.16"
+pem = "1.0"
+# SPIFFE/SPIRE
+spiffe = { version = "0.4", features = ["x509-svid", "jwt-svid"] }
+# Database for audit/config
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite", "chrono", "uuid", "json"] }
+# Config
+figment = { version = "0.11", features = ["toml", "env", "serde"] }
+# MFA
+totp-lite = "2.0"
+base32 = "0.9"
+# Web framework
+axum = { version = "0.7", features = ["macros", "json", "ws"] }
+tower = { version = "0.4", features = ["util"] }
+tower-http = { version = "0.5", features = ["cors", "trace", "auth", "limit"] }
+# Serialization
+prost = "0.13"
+prost-types = "0.13"
+
+[dev-dependencies]
+tempfile = "3.0"
+mockall = "0.13"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }

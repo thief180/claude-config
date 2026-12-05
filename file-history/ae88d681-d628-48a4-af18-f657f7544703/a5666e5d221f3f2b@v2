@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["application_id", "job_id", "title", "company", "status", "match_score", "cv_version", "cl_version", "applied_at", "status_changed_at", "artifacts", "is_retry"],
+  "properties": {
+    "application_id": {"type": "string", "format": "uuid"},
+    "job_id": {"type": "string"},
+    "parent_application_id": {"type": ["string", "null"], "format": "uuid"},
+    "title": {"type": "string"},
+    "company": {"type": "string"},
+    "status": {"type": "string", "enum": ["submitted", "viewed", "interviewing", "offer", "rejected", "withdrawn", "expired"]},
+    "previous_status": {"type": ["string", "null"]},
+    "match_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "cv_version": {"type": "string"},
+    "cl_version": {"type": "string"},
+    "applied_at": {"type": "string", "format": "date-time"},
+    "status_changed_at": {"type": "string", "format": "date-time"},
+    "artifacts": {
+      "type": "object",
+      "required": ["cv_pdf", "cl_pdf", "screenshot", "job_snapshot"],
+      "properties": {
+        "cv_pdf": {"type": "object", "required": ["path", "sha256"], "properties": {"path": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}},
+        "cl_pdf": {"type": "object", "required": ["path", "sha256"], "properties": {"path": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}},
+        "screenshot": {"type": "object", "required": ["path", "sha256"], "properties": {"path": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}},
+        "job_snapshot": {"type": "object", "required": ["path", "sha256"], "properties": {"path": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}}
+      }
+    },
+    "linkedin_application_id": {"type": ["string", "null"]},
+    "notes": {"type": ["string", "null"]},
+    "is_retry": {"type": "boolean"}
+  }
+}

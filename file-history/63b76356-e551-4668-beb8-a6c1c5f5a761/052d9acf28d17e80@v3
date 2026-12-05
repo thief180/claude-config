@@ -1,0 +1,78 @@
+import { Router, Request, Response } from 'express';
+import { z } from 'zod';
+import { register, login, getUserFromToken, authMiddleware, User } from '../auth.js';
+
+export const authRouter = Router();
+
+const registerSchema = z.object({
+  email: z.string().email('Email inválido'),
+  password: z.string().min(8, 'Mínimo 8 caracteres'),
+  name: z.string().max(100).optional(),
+});
+
+const loginSchema = z.object({
+  email: z.string().email('Email inválido'),
+  password: z.string().min(1, 'Contraseña requerida'),
+});
+
+const cookieOptions = {
+  httpOnly: true,
+  secure: false, // HTTP localhost necesita secure: false
+  sameSite: 'lax' as const,
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+  path: '/'
+};
+
+function setAuthCookie(res: Response, token: string) {
+  res.cookie('token', token, cookieOptions);
+}
+
+function clearAuthCookie(res: Response) {
+  res.clearCookie('token', { ...cookieOptions, maxAge: 0 });
+}
+
+authRouter.post('/register', async (req: Request, res: Response) => {
+  try {
+    const data = registerSchema.parse(req.body);
+    const result = await register(data.email, data.password, data.name);
+    setAuthCookie(res, result.token);
+    res.status(201).json({ user: result.user });
+  } catch (e: any) {
+    const status = e.message.includes('ya registrado') ? 409 : 400;
+    res.status(status).json({ error: e.message });
+  }
+});
+
+authRouter.post('/login', async (req: Request, res: Response) => {
+  try {
+    const data = loginSchema.parse(req.body);
+    const result = await login(data.email, data.password);
+    setAuthCookie(res, result.token);
+    res.json({ user: result.user });
+  } catch (e: any) {
+    res.status(401).json({ error: e.message });
+  }
+});
+
+authRouter.post('/logout', (_req: Request, res: Response) => {
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+
+authRouter.get('/me', (req: Request, res: Response) => {
+  const token = req.cookies?.token;
+  const user = token ? getUserFromToken(token) : null;
+  if (!user) return res.status(401).json({ error: 'No autenticado' });
+  res.json({ user });
+});
+
+declare global {
+  namespace Express {
+    interface Request {
+      userId?: string;
+      userEmail?: string;
+    }
+  }
+}
+
+export const requireAuth = authMiddleware;

@@ -1,0 +1,42 @@
+[package]
+name = "netsword-capture"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "AF_XDP and eBPF packet capture for netsword engine"
+
+[features]
+default = ["xdp", "ebpf"]
+xdp = ["dep:aya", "dep:libbpf-rs", "dep:xdp"]
+ebpf = ["dep:aya", "dep:aya-log", "dep:libbpf-rs"]
+fuzz = ["dep:arbitrary"]
+
+[dependencies]
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+bytes = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time", "macros"] }
+nix = { workspace = true }
+libc = { workspace = true }
+async-trait = { workspace = true }
+num_cpus = { workspace = true }
+serde = { workspace = true }
+
+# AF_XDP
+xdp = { workspace = true, optional = true, features = [] }
+
+# eBPF
+aya = { workspace = true, optional = true }
+aya-log = { workspace = true, optional = true }
+libbpf-rs = { workspace = true, optional = true }
+arbitrary = { workspace = true, optional = true }
+
+# Config
+netsword-config = { path = "../config" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+pcap = { workspace = true }
+criterion = { workspace = true }
+arbitrary = { workspace = true }

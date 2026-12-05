@@ -1,0 +1,315 @@
+//! Client fingerprinting: client profiling, MAC randomization detection
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info};
+
+use crate::monitor::{WifiFrame, RadiotapParsed};
+
+/// Client fingerprinter
+pub struct ClientFingerprinter {
+    config: FingerprintingConfig,
+    client_profiles: Arc<RwLock<HashMap<String, ClientProfile>>>,
+    probe_cache: Arc<RwLock<HashMap<String, ProbeCacheEntry>>>,
+}
+
+/// Client profile
+#[derive(Debug, Clone)]
+struct ClientProfile {
+    mac: String,
+    hashed_mac: Option<String>,
+    first_seen: SystemTime,
+    last_seen: SystemTime,
+    ssids: Vec<String>,
+    vendor_ies: Vec<VendorIE>,
+    capabilities: ClientCapabilities,
+    device_type: Option<DeviceType>,
+    os_fingerprint: Option<String>,
+    mac_randomized: bool,
+    sequence_numbers: Vec<u16>,
+    probe_count: u64,
+}
+
+/// Vendor-specific Information Element
+#[derive(Debug, Clone)]
+struct VendorIE {
+    oui: [u8; 3],
+    data: Vec<u8>,
+}
+
+/// Client capabilities
+#[derive(Debug, Clone, Default)]
+struct ClientCapabilities {
+    ht_capabilities: bool,
+    vht_capabilities: bool,
+    he_capabilities: bool,
+    wmm: bool,
+    power_save: bool,
+    rx_stbc: u8,
+    tx_stbc: bool,
+    max_amsdu: u8,
+    max_ampdu: u8,
+}
+
+/// Device type classification
+#[derive(Debug, Clone, PartialEq)]
+enum DeviceType {
+    Smartphone,
+    Laptop,
+    Tablet,
+    IoT,
+    AccessPoint,
+    Unknown,
+}
+
+/// Probe request cache entry
+#[derive(Debug, Clone)]
+struct ProbeCacheEntry {
+    ssid: String,
+    seen_count: u32,
+    first_seen: SystemTime,
+    last_seen: SystemTime,
+    signal_dbm: i32,
+    directed: bool,
+}
+
+/// Client fingerprinting configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FingerprintingConfig {
+    pub enabled: bool,
+    pub mac_randomization_detection: bool,
+    pub probe_analysis: bool,
+    pub mac_hashing: bool,
+    pub retention_secs: u64,
+}
+
+impl Default for FingerprintingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mac_randomization_detection: true,
+            probe_analysis: true,
+            mac_hashing: false,
+            retention_secs: 3600,
+        }
+    }
+}
+
+impl ClientFingerprinter {
+    /// Create a new client fingerprinter
+    pub fn new(config: FingerprintingConfig) -> Self {
+        info!("Initializing client fingerprinter");
+        Self {
+            config,
+            client_profiles: Arc::new(RwLock::new(HashMap::new())),
+            probe_cache: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Process a WiFi frame for client fingerprinting
+    pub async fn process_frame(&self, frame: &WifiFrame) -> Result<Vec<FingerprintingAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled {
+            return Ok(alerts);
+        }
+
+        // Process probe requests for fingerprinting
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(4) {
+            alerts.extend(self.process_probe_request(frame).await?);
+        }
+
+        // Process association requests for capability fingerprinting
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(0) {
+            alerts.extend(self.process_assoc_request(frame).await?);
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process probe request frame
+    async fn process_probe_request(&self, frame: &WifiFrame) -> Result<Vec<FingerprintingAlert>> {
+        let mut alerts = Vec::new();
+
+        let src_mac = frame.src_mac.as_ref().map(|m| m.to_string()).unwrap_or_default();
+
+        // MAC randomization detection
+        if self.config.mac_randomization_detection {
+            if self.is_mac_randomized(&src_mac) {
+                alerts.push(FingerprintingAlert {
+                    alert_type: FingerprintingAlertType::MacRandomizationDetected,
+                    client_mac: src_mac.clone(),
+                    channel: frame.channel,
+                    timestamp: SystemTime::now(),
+                    details: format!("MAC randomization detected for {}", src_mac),
+                    confidence: 0.8,
+                });
+            }
+        }
+
+        // Probe request analysis
+        if self.config.probe_analysis {
+            let ssids = self.extract_ssids(&frame.frame);
+            for ssid in ssids {
+                self.update_probe_cache(&src_mac, &ssid, frame.signal_dbm.unwrap_or(0)).await;
+            }
+        }
+
+        // Update client profile
+        self.update_client_profile(frame).await;
+
+        Ok(alerts)
+    }
+
+    /// Process association request frame
+    async fn process_assoc_request(&self, frame: &WifiFrame) -> Result<Vec<FingerprintingAlert>> {
+        let mut alerts = Vec::new();
+
+        // Extract capabilities from association request
+        // Update client profile with HT/VHT/HE capabilities
+
+        self.update_client_profile(frame).await;
+
+        Ok(alerts)
+    }
+
+    /// Check if MAC address is randomized (locally administered bit set)
+    fn is_mac_randomized(&self, mac: &str) -> bool {
+        if let Ok(bytes) = mac.parse::<macaddr::MacAddr6>() {
+            let octets = bytes.bytes();
+            // Locally administered bit is bit 1 of first octet
+            (octets[0] & 0x02) != 0
+        } else {
+            false
+        }
+    }
+
+    /// Extract SSIDs from probe request
+    fn extract_ssids(&self, frame: &[u8]) -> Vec<String> {
+        let mut ssids = Vec::new();
+        // Simplified SSID extraction from tagged parameters
+        // In real implementation, parse all tagged parameters
+        if frame.len() > 24 {
+            // Skip 802.11 header (24 bytes) and look for SSID IE (element ID 0)
+            let mut offset = 24;
+            while offset + 1 < frame.len() {
+                let element_id = frame[offset];
+                let element_len = frame[offset + 1] as usize;
+                if element_id == 0 && element_len > 0 && offset + 2 + element_len <= frame.len() {
+                    let ssid = String::from_utf8_lossy(&frame[offset + 2..offset + 2 + element_len]).to_string();
+                    ssids.push(ssid);
+                }
+                offset += 2 + element_len;
+            }
+        }
+        ssids
+    }
+
+    /// Update probe cache
+    async fn update_probe_cache(&self, mac: &str, ssid: &str, signal: i32) {
+        let mut cache = self.probe_cache.write().await;
+        let key = format!("{}:{}", mac, ssid);
+        let entry = cache.entry(key).or_insert_with(|| ProbeCacheEntry {
+            ssid: ssid.to_string(),
+            seen_count: 0,
+            first_seen: SystemTime::now(),
+            last_seen: SystemTime::now(),
+            signal_dbm: signal,
+            directed: !ssid.is_empty(),
+        });
+        entry.seen_count += 1;
+        entry.last_seen = SystemTime::now();
+        entry.signal_dbm = signal;
+    }
+
+    /// Update client profile
+    async fn update_client_profile(&self, frame: &WifiFrame) {
+        let src_mac = frame.src_mac.as_ref().map(|m| m.to_string()).unwrap_or_default();
+
+        let mut profiles = self.client_profiles.write().await;
+        let profile = profiles.entry(src_mac.clone()).or_insert_with(|| ClientProfile {
+            mac: src_mac.clone(),
+            hashed_mac: None,
+            first_seen: SystemTime::now(),
+            last_seen: SystemTime::now(),
+            ssids: Vec::new(),
+            vendor_ies: Vec::new(),
+            capabilities: ClientCapabilities::default(),
+            device_type: None,
+            os_fingerprint: None,
+            mac_randomized: false,
+            sequence_numbers: Vec::new(),
+            probe_count: 0,
+        });
+
+        profile.last_seen = SystemTime::now();
+
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(4) {
+            profile.probe_count += 1;
+        }
+
+        // Detect MAC randomization
+        if self.config.mac_randomization_detection {
+            profile.mac_randomized = self.is_mac_randomized(&src_mac);
+        }
+
+        // Hash MAC if privacy mode enabled
+        if self.config.mac_hashing && profile.hashed_mac.is_none() {
+            use sha2::{Sha256, Digest};
+            let mut hasher = Sha256::new();
+            hasher.update(src_mac.as_bytes());
+            profile.hashed_mac = Some(format!("{:x}", hasher.finalize()));
+        }
+    }
+}
+
+/// Fingerprinting alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FingerprintingAlertType {
+    MacRandomizationDetected,
+    NewDeviceProfile,
+    DeviceTypeChanged,
+    SuspiciousProbePattern,
+}
+
+/// Fingerprinting alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FingerprintingAlert {
+    pub alert_type: FingerprintingAlertType,
+    pub client_mac: String,
+    pub channel: u32,
+    pub timestamp: SystemTime,
+    pub details: String,
+    pub confidence: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_client_fingerprinter_creation() {
+        let config = FingerprintingConfig::default();
+        let fingerprinter = ClientFingerprinter::new(config);
+        assert!(fingerprinter.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_mac_randomization_detection() {
+        let config = FingerprintingConfig::default();
+        let fingerprinter = ClientFingerprinter::new(config);
+
+        // Locally administered MAC (randomized)
+        assert!(fingerprinter.is_mac_randomized("02:00:00:00:00:00"));
+        assert!(fingerprinter.is_mac_randomized("06:00:00:00:00:00"));
+
+        // Globally administered MAC (not randomized)
+        assert!(!fingerprinter.is_mac_randomized("00:11:22:33:44:55"));
+        assert!(!fingerprinter.is_mac_randomized("aa:bb:cc:dd:ee:ff"));
+    }
+}

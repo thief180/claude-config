@@ -1,0 +1,172 @@
+import { ZoomIn, ZoomOut, Maximize, RotateCcw, Download, RefreshCw, Search, X, Filter, SlidersHorizontal, ChevronDown } from 'lucide-react';
+import { useState, useRef } from 'react';
+
+interface TopologyToolbarProps {
+  layout: string;
+  setLayout: (layout: string) => void;
+  searchQuery: string;
+  setSearchQuery: (query: string) => void;
+  activeLayers: string[];
+  layers: string[];
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onFit: () => void;
+  onExport: () => void;
+  isLoading: boolean;
+  onRefresh: () => void;
+}
+
+const layouts = [
+  { id: 'cose-bilkent', name: 'Force Directed (CoSE-Bilkent)', icon: '🕸️' },
+  { id: 'fcose', name: 'Force Directed (fCoSE)', icon: '🕸️' },
+  { id: 'dagre', name: 'Hierarchical (Dagre)', icon: '📊' },
+  { id: 'grid', name: 'Grid', icon: '⬜' },
+  { id: 'circle', name: 'Circle', icon: '⭕' },
+  { id: 'concentric', name: 'Concentric', icon: '🎯' },
+];
+
+export function TopologyToolbar({
+  layout,
+  setLayout,
+  searchQuery,
+  setSearchQuery,
+  activeLayers,
+  layers,
+  onZoomIn,
+  onZoomOut,
+  onFit,
+  onExport,
+  isLoading,
+  onRefresh,
+}: TopologyToolbarProps) {
+  const [showLayoutMenu, setShowLayoutMenu] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div
+      className="flex flex-col sm:flex-row items-start sm:items-center gap-3 p-4 bg-white dark:bg-dark-card border-b border-slate-200 dark:border-dark-border"
+      role="toolbar"
+      aria-label="Topology visualization controls"
+    >
+      {/* Search */}
+      <div className={`relative w-full sm:w-64 transition-all duration-200 ${showSearch ? 'w-full sm:w-80' : ''}`}>
+        <label htmlFor="topology-search" className="sr-only">Search nodes</label>
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" aria-hidden="true" />
+        <input
+          ref={searchInputRef}
+          id="topology-search"
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onFocus={() => setShowSearch(true)}
+          onBlur={() => setShowSearch(false)}
+          placeholder="Search nodes (IP, MAC, hostname)..."
+          className="input pl-10 pr-8 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-dark-card"
+          aria-describedby="search-hint"
+        />
+        <span id="search-hint" className="sr-only">Type to filter nodes by label, IP address, or MAC address</span>
+        {searchQuery && (
+          <button
+            onClick={() => setSearchQuery('')}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 focus:outline-none focus:ring-2 focus:ring-primary-500 rounded"
+            aria-label="Clear search"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Layout selector */}
+      <div className="relative">
+        <button
+          onClick={() => setShowLayoutMenu(!showLayoutMenu)}
+          className="btn-secondary flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-dark-card"
+          aria-expanded={showLayoutMenu}
+          aria-haspopup="listbox"
+          aria-label="Select graph layout algorithm"
+        >
+          <RotateCcw className="w-4 h-4" aria-hidden="true" />
+          <span className="hidden sm:inline">
+            {layouts.find((l) => l.id === layout)?.name || layout}
+          </span>
+          <ChevronDown className="w-4 h-4" aria-hidden="true" />
+        </button>
+
+        {showLayoutMenu && (
+          <div
+            className="absolute right-0 mt-2 w-56 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg shadow-lg py-1 z-50 animate-in"
+            role="listbox"
+            aria-label="Layout options"
+          >
+            {layouts.map((l) => (
+              <button
+                key={l.id}
+                onClick={() => { setLayout(l.id); setShowLayoutMenu(false); }}
+                role="option"
+                aria-selected={layout === l.id}
+                className={`w-full px-4 py-2 text-left text-sm flex items-center gap-2 transition-colors ${
+                  layout === l.id
+                    ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                } focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800`}
+              >
+                <span aria-hidden="true">{l.icon}</span>
+                <span>{l.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* View controls */}
+      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg" role="group" aria-label="Zoom controls">
+        <button
+          onClick={onZoomOut}
+          className="p-2 rounded hover:bg-white dark:hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500"
+          aria-label="Zoom out"
+          disabled={isLoading}
+        >
+          <ZoomOut className="w-4 h-4" aria-hidden="true" />
+        </button>
+        <button
+          onClick={onZoomIn}
+          className="p-2 rounded hover:bg-white dark:hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500"
+          aria-label="Zoom in"
+          disabled={isLoading}
+        >
+          <ZoomIn className="w-4 h-4" aria-hidden="true" />
+        </button>
+        <button
+          onClick={onFit}
+          className="p-2 rounded hover:bg-white dark:hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-500"
+          aria-label="Fit to view"
+          disabled={isLoading}
+        >
+          <Maximize className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Actions */}
+      <div className="flex items-center gap-2 ml-auto" role="group" aria-label="Actions">
+        <button
+          onClick={onRefresh}
+          disabled={isLoading}
+          className="btn-secondary focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-dark-card"
+          aria-label="Refresh topology data"
+        >
+          <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          <span className="hidden sm:inline">Refresh</span>
+        </button>
+        <button
+          onClick={onExport}
+          className="btn-secondary focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-dark-card"
+          aria-label="Export topology as PNG image"
+        >
+          <Download className="w-4 h-4" aria-hidden="true" />
+          <span className="hidden sm:inline">Export</span>
+        </button>
+      </div>
+    </div>
+  );
+}

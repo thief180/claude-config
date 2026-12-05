@@ -1,0 +1,467 @@
+//! Sigma rule parser and compiler
+
+use anyhow::{Result, Context};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tracing::{debug, warn};
+
+use crate::types::*;
+
+/// Sigma rule structure (YAML)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SigmaRule {
+    pub title: String,
+    pub id: String,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub author: Option<String>,
+    pub date: Option<String>,
+    pub modified: Option<String>,
+    pub tags: Vec<String>,
+    pub references: Vec<String>,
+    pub logsource: LogSource,
+    pub detection: Detection,
+    pub fields: Option<Vec<String>>,
+    pub falsepositives: Option<Vec<String>>,
+    pub level: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogSource {
+    pub category: String,
+    pub product: Option<String>,
+    pub service: Option<String>,
+    pub definition: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Detection {
+    Simple(HashMap<String, SigmaCondition>),
+    Complex(Box<SigmaDetectionNode>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SigmaDetectionNode {
+    Condition(SigmaCondition),
+    And(Vec<SigmaDetectionNode>),
+    Or(Vec<SigmaDetectionNode>),
+    Not(Box<SigmaDetectionNode>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SigmaCondition {
+    String(String),
+    List(Vec<String>),
+    Map(HashMap<String, serde_json::Value>),
+}
+
+/// Trait for compiled Sigma conditions
+pub trait SigmaConditionTrait: std::fmt::Debug + Send + Sync {
+    fn evaluate(&self, event: &DetectionEvent) -> bool;
+    fn field(&self) -> &str;
+    fn clone_box(&self) -> Box<dyn SigmaConditionTrait>;
+}
+
+/// Sigma rule compiler
+pub struct SigmaCompiler {
+    config: SigmaConfig,
+    cache_dir: Option<PathBuf>,
+    rule_cache: HashMap<String, CompiledSigmaRule>,
+}
+
+impl SigmaCompiler {
+    pub fn new(config: SigmaConfig) -> Self {
+        let cache_dir = config.compile_cache_dir.clone().map(PathBuf::from);
+        Self {
+            config,
+            cache_dir,
+            rule_cache: HashMap::new(),
+        }
+    }
+
+    /// Compile all rules from configured paths
+    pub async fn compile_all(&mut self) -> Result<Vec<CompiledSigmaRule>> {
+        let mut compiled = Vec::new();
+
+        // Collect all rules first to avoid borrow checker issues
+        let mut all_rules = Vec::new();
+        for path in &self.config.rule_paths {
+            let rules = self.load_rules_from_path(path).await?;
+            all_rules.extend(rules);
+        }
+
+        for rule in all_rules {
+            match self.compile_rule(rule) {
+                Ok(compiled_rule) => {
+                    debug!("Compiled Sigma rule: {}", compiled_rule.id);
+                    compiled.push(compiled_rule);
+                }
+                Err(e) => {
+                    warn!("Failed to compile Sigma rule: {}", e);
+                    if self.config.strict_mode {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+
+        Ok(compiled)
+    }
+
+    /// Load rules from a directory or file
+    async fn load_rules_from_path(&self, path: &str) -> Result<Vec<SigmaRule>> {
+        let path = Path::new(path);
+        let mut rules = Vec::new();
+
+        if path.is_file() {
+            if let Some(rule) = self.load_rule_file(path).await? {
+                rules.push(rule);
+            }
+        } else if path.is_dir() {
+            let entries = tokio::fs::read_dir(path).await?;
+            let mut entries = entries;
+            while let Some(entry) = entries.next_entry().await? {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("yml")
+                    || path.extension().and_then(|s| s.to_str()) == Some("yaml")
+                {
+                    if let Some(rule) = self.load_rule_file(&path).await? {
+                        rules.push(rule);
+                    }
+                }
+            }
+        }
+
+        Ok(rules)
+    }
+
+    /// Load a single rule file
+    async fn load_rule_file(&self, path: &Path) -> Result<Option<SigmaRule>> {
+        let content = tokio::fs::read_to_string(path).await?;
+        let rule: SigmaRule = serde_yaml::from_str(&content)
+            .with_context(|| format!("Failed to parse Sigma rule: {:?}", path))?;
+        Ok(Some(rule))
+    }
+
+    /// Compile a single Sigma rule
+    fn compile_rule(&mut self, rule: SigmaRule) -> Result<CompiledSigmaRule> {
+        // Check cache first
+        if let Some(cached) = self.rule_cache.get(&rule.id) {
+            return Ok(cached.clone());
+        }
+
+        let severity = match rule.level.to_lowercase().as_str() {
+            "critical" => Severity::Critical,
+            "high" => Severity::High,
+            "medium" => Severity::Medium,
+            "low" => Severity::Low,
+            _ => Severity::Info,
+        };
+
+        let mitre_techniques = self.extract_mitre_techniques(&rule);
+        let logic = self.compile_detection(rule.detection)?;
+
+        let compiled = CompiledSigmaRule {
+            id: rule.id.clone(),
+            title: rule.title,
+            description: rule.description.unwrap_or_default(),
+            severity,
+            mitre_techniques,
+            logic,
+            compiled_at: std::time::SystemTime::now(),
+        };
+
+        self.rule_cache.insert(rule.id, compiled.clone());
+        Ok(compiled)
+    }
+
+    /// Compile detection logic
+    fn compile_detection(&self, detection: Detection) -> Result<SigmaLogic> {
+        match detection {
+            Detection::Simple(map) => {
+                let conditions: Vec<_> = map.into_iter()
+                    .map(|(field, cond)| self.compile_condition(field, cond))
+                    .collect::<Result<Vec<_>>>()?;
+
+                if conditions.len() == 1 {
+                    Ok(SigmaLogic::Simple(conditions.into_iter().next().unwrap()))
+                } else {
+                    let logic_conditions: Vec<SigmaLogic> = conditions
+                        .into_iter()
+                        .map(SigmaLogic::Simple)
+                        .collect();
+                    Ok(SigmaLogic::And(logic_conditions))
+                }
+            }
+            Detection::Complex(node) => self.compile_node(*node),
+        }
+    }
+
+    fn compile_node(&self, node: SigmaDetectionNode) -> Result<SigmaLogic> {
+        match node {
+            SigmaDetectionNode::Condition(cond) => {
+                // This would need a field name - simplified for now
+                self.compile_condition("".to_string(), cond).map(SigmaLogic::Simple)
+            }
+            SigmaDetectionNode::And(nodes) => {
+                let conditions = nodes.into_iter()
+                    .map(|n| self.compile_node(n))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(SigmaLogic::And(conditions))
+            }
+            SigmaDetectionNode::Or(nodes) => {
+                let conditions = nodes.into_iter()
+                    .map(|n| self.compile_node(n))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(SigmaLogic::Or(conditions))
+            }
+            SigmaDetectionNode::Not(node) => {
+                let condition = self.compile_node(*node)?;
+                Ok(SigmaLogic::Not(Box::new(condition)))
+            }
+        }
+    }
+
+    fn compile_condition(&self, field: String, condition: SigmaCondition) -> Result<Box<dyn SigmaConditionTrait>> {
+        match condition {
+            SigmaCondition::String(s) => {
+                Ok(Box::new(SimpleCondition {
+                    field,
+                    operator: ConditionOp::Equals,
+                    value: ConditionValue::String(s),
+                }))
+            }
+            SigmaCondition::List(list) => {
+                Ok(Box::new(SimpleCondition {
+                    field,
+                    operator: ConditionOp::In,
+                    value: ConditionValue::List(list),
+                }))
+            }
+            SigmaCondition::Map(map) => {
+                // Handle modifiers like "contains", "startswith", "endswith", "re", "cidr"
+                for (modifier, value) in map {
+                    let op = match modifier.as_str() {
+                        "contains" => ConditionOp::Contains,
+                        "startswith" => ConditionOp::StartsWith,
+                        "endswith" => ConditionOp::EndsWith,
+                        "re" => ConditionOp::Regex,
+                        "cidr" => ConditionOp::Cidr,
+                        _ => ConditionOp::Equals,
+                    };
+                    return Ok(Box::new(SimpleCondition {
+                        field,
+                        operator: op,
+                        value: ConditionValue::from_json(value)?,
+                    }));
+                }
+                anyhow::bail!("Empty condition map");
+            }
+        }
+    }
+
+    fn extract_mitre_techniques(&self, rule: &SigmaRule) -> Vec<String> {
+        rule.tags.iter()
+            .filter(|t| t.starts_with("attack."))
+            .map(|t| t.strip_prefix("attack.").unwrap().to_string())
+            .collect()
+    }
+}
+
+/// Simple condition implementation
+#[derive(Debug)]
+struct SimpleCondition {
+    field: String,
+    operator: ConditionOp,
+    value: ConditionValue,
+}
+
+impl SigmaConditionTrait for SimpleCondition {
+    fn evaluate(&self, event: &DetectionEvent) -> bool {
+        // Simplified evaluation - would extract field from event metadata
+        let field_value = event.metadata.get(&self.field);
+        match field_value {
+            Some(v) => self.operator.matches(v, &self.value),
+            None => false,
+        }
+    }
+
+    fn field(&self) -> &str {
+        &self.field
+    }
+
+    fn clone_box(&self) -> Box<dyn SigmaConditionTrait> {
+        Box::new(self.clone())
+    }
+}
+
+impl Clone for SimpleCondition {
+    fn clone(&self) -> Self {
+        Self {
+            field: self.field.clone(),
+            operator: self.operator,
+            value: self.value.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ConditionOp {
+    Equals,
+    NotEquals,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Regex,
+    Cidr,
+    In,
+    NotIn,
+    GreaterThan,
+    LessThan,
+    GreaterEq,
+    LessEq,
+}
+
+impl ConditionOp {
+    fn matches(&self, event_value: &serde_json::Value, condition_value: &ConditionValue) -> bool {
+        match self {
+            ConditionOp::Equals => event_value == &condition_value.to_json(),
+            ConditionOp::NotEquals => event_value != &condition_value.to_json(),
+            ConditionOp::Contains => {
+                if let (serde_json::Value::String(ev), ConditionValue::String(cv)) = (event_value, condition_value) {
+                    ev.contains(cv)
+                } else {
+                    false
+                }
+            }
+            ConditionOp::StartsWith => {
+                if let (serde_json::Value::String(ev), ConditionValue::String(cv)) = (event_value, condition_value) {
+                    ev.starts_with(cv)
+                } else {
+                    false
+                }
+            }
+            ConditionOp::EndsWith => {
+                if let (serde_json::Value::String(ev), ConditionValue::String(cv)) = (event_value, condition_value) {
+                    ev.ends_with(cv)
+                } else {
+                    false
+                }
+            }
+            ConditionOp::Regex => {
+                if let (serde_json::Value::String(ev), ConditionValue::String(cv)) = (event_value, condition_value) {
+                    regex::Regex::new(cv).map(|r| r.is_match(ev)).unwrap_or(false)
+                } else {
+                    false
+                }
+            }
+            ConditionOp::Cidr => {
+                // Simplified CIDR matching
+                false
+            }
+            ConditionOp::In => {
+                if let ConditionValue::List(list) = condition_value {
+                    list.iter().any(|v| event_value == &serde_json::Value::String(v.clone()))
+                } else {
+                    false
+                }
+            }
+            ConditionOp::NotIn => {
+                if let ConditionValue::List(list) = condition_value {
+                    !list.iter().any(|v| event_value == &serde_json::Value::String(v.clone()))
+                } else {
+                    true
+                }
+            }
+            ConditionOp::GreaterThan => {
+                if let (serde_json::Value::Number(ev), ConditionValue::Integer(cv)) = (event_value, condition_value) {
+                    ev.as_i64().map(|v| v > *cv).unwrap_or(false)
+                } else {
+                    false
+                }
+            }
+            ConditionOp::LessThan => {
+                if let (serde_json::Value::Number(ev), ConditionValue::Integer(cv)) = (event_value, condition_value) {
+                    ev.as_i64().map(|v| v < *cv).unwrap_or(false)
+                } else {
+                    false
+                }
+            }
+            ConditionOp::GreaterEq => {
+                if let (serde_json::Value::Number(ev), ConditionValue::Integer(cv)) = (event_value, condition_value) {
+                    ev.as_i64().map(|v| v >= *cv).unwrap_or(false)
+                } else {
+                    false
+                }
+            }
+            ConditionOp::LessEq => {
+                if let (serde_json::Value::Number(ev), ConditionValue::Integer(cv)) = (event_value, condition_value) {
+                    ev.as_i64().map(|v| v <= *cv).unwrap_or(false)
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum ConditionValue {
+    String(String),
+    Integer(i64),
+    Float(f64),
+    Boolean(bool),
+    List(Vec<String>),
+}
+
+impl ConditionValue {
+    fn from_json(value: serde_json::Value) -> Result<Self> {
+        match value {
+            serde_json::Value::String(s) => Ok(Self::String(s)),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    Ok(Self::Integer(i))
+                } else if let Some(f) = n.as_f64() {
+                    Ok(Self::Float(f))
+                } else {
+                    anyhow::bail!("Invalid number")
+                }
+            }
+            serde_json::Value::Bool(b) => Ok(Self::Boolean(b)),
+            serde_json::Value::Array(arr) => {
+                let list = arr.into_iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                Ok(Self::List(list))
+            }
+            _ => anyhow::bail!("Unsupported value type"),
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::String(s) => serde_json::Value::String(s.clone()),
+            Self::Integer(i) => serde_json::Value::Number((*i).into()),
+            Self::Float(f) => serde_json::Value::Number(serde_json::Number::from_f64(*f).unwrap()),
+            Self::Boolean(b) => serde_json::Value::Bool(*b),
+            Self::List(l) => serde_json::Value::Array(l.iter().map(|s| serde_json::Value::String(s.clone())).collect()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_sigma_compiler() {
+        let config = SigmaConfig::default();
+        let mut compiler = SigmaCompiler::new(config);
+        // Would test with actual rule files
+    }
+}

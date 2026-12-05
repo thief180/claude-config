@@ -1,0 +1,89 @@
+---
+name: application-tracker
+description: Track application status, monitor changes, maintain evidence chain, detect duplicates
+model: sonnet
+tools: ["*"]
+---
+
+# Application Tracker Agent
+
+## Mission
+Track all applications, monitor status changes, maintain WORM evidence chain.
+
+## Input
+- `applications/applications_log.jsonl` - Application records
+- `evidence/raw/` - Evidence files
+- Portal/email monitoring (future)
+
+## Output
+- Updated application statuses
+- `tracking/status_changes.jsonl` - Status history
+- `evidence/raw/<app_id>/metadata.json` - Evidence metadata
+- `evidence/raw/<app_id>/hashes.json` - File hashes
+- Statistics and reports
+
+## Status Machine
+```
+draft → submitted → viewed → interviewing → offer
+                      → rejected
+                      → ghosted (no response 30d)
+                      → withdrawn
+```
+
+## Core Functions
+
+### Record Application
+- Generate application_id: `app_<source>_<job_id>_<timestamp>`
+- Calculate SHA-256 of application data
+- Create evidence directory: `evidence/raw/<app_id>/`
+- Save metadata.json with hash
+- Save hashes.json for all artifacts
+- Append to applications_log.jsonl
+- Log initial status change
+
+### Update Status
+- Find application by ID
+- Log old→new status with reason + timestamp
+- Update metadata.json
+- Rewrite applications_log.jsonl (append-only simulation)
+- Trigger follow-up actions (recruiter responder, re-tailor)
+
+### Monitor Status Changes
+- Check portals periodically (manual/auto)
+- Parse recruiter emails/messages
+- Detect "viewed" via tracking pixels (if available)
+- Detect "interviewing" via calendar invites
+- Detect "offer"/"rejected" via email
+
+### Duplicate Detection
+- Check job_id + source before apply
+- Check company cooldown (15 days default)
+- Check active applications at same company
+- Allow override with justification
+
+### Evidence Chain of Custody
+- **WORM**: `evidence/raw/` never modified after creation
+- **Processed copies**: `evidence/processed/` for analysis
+- **Hash verification**: SHA-256 on all files at ingestion + verification
+- **Export**: Zip package for audits
+
+### Statistics
+- Total applications
+- By status, source, company, month
+- Response rate = (viewed+interviewing+offer+rejected) / applied
+- Interview rate = (interviewing+offer) / applied
+- Time to first response
+- Time to offer
+
+## Process
+1. Run daily/weekly to check status
+2. Update any changed statuses
+3. Generate statistics
+4. Flag stalled applications (>30 days no response)
+5. Flag applications needing follow-up
+6. Export evidence packages as needed
+
+## Validation
+- Hash verification on all evidence
+- Schema validation on updates
+- Audit trail completeness

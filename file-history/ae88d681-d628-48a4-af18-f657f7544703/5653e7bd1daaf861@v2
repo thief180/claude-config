@@ -1,0 +1,124 @@
+import json
+from datetime import datetime
+from core.models import Job, JobSource
+
+# Create test analyzed jobs with proper descriptions
+test_jobs = [
+    {
+        'job_id': 'test-1',
+        'source': 'computrabajo',
+        'title': 'Senior Python Developer',
+        'company': 'TechCorp Argentina',
+        'url': 'https://ar.computrabajo.com/ofertas-de-trabajo/test-1',
+        'location': 'Buenos Aires, Argentina',
+        'country': 'ar',
+        'description': 'We are looking for a Senior Python Developer with 5+ years of experience. Required: Python, FastAPI, Django, React, PostgreSQL, Redis, AWS, Docker, Kubernetes. You will build scalable microservices and lead a team of 3 developers.',
+        'requirements': ['Python', 'FastAPI', 'Django', 'React', 'PostgreSQL', 'Redis', 'AWS', 'Docker', 'Kubernetes', 'Git', 'CI/CD'],
+        'salary_min': 80000,
+        'salary_max': 120000,
+        'salary_currency': 'USD',
+        'salary_period': 'yearly',
+        'contract_type': 'full_time',
+        'experience_level': 'senior',
+        'work_mode': 'remote',
+        'posted_date': '2026-11-01',
+        'expires_date': '2026-12-01',
+        'raw_data': {}
+    },
+    {
+        'job_id': 'test-2',
+        'source': 'computrabajo',
+        'title': 'Full Stack Developer (React/Python)',
+        'company': 'FinTech Solutions',
+        'url': 'https://ar.computrabajo.com/ofertas-de-trabajo/test-2',
+        'location': 'Buenos Aires, Argentina',
+        'country': 'ar',
+        'description': 'Full Stack Developer needed for fintech platform. Stack: React, TypeScript, Python, FastAPI, PostgreSQL, AWS. Experience with payment systems a plus.',
+        'requirements': ['React', 'TypeScript', 'Python', 'FastAPI', 'PostgreSQL', 'AWS', 'Docker', 'Git'],
+        'salary_min': 60000,
+        'salary_max': 90000,
+        'salary_currency': 'USD',
+        'salary_period': 'yearly',
+        'contract_type': 'full_time',
+        'experience_level': 'mid',
+        'work_mode': 'hybrid',
+        'posted_date': '2026-11-05',
+        'expires_date': '2026-12-05',
+        'raw_data': {}
+    },
+    {
+        'job_id': 'test-3',
+        'source': 'computrabajo',
+        'title': 'DevOps Engineer',
+        'company': 'CloudTech',
+        'url': 'https://ar.computrabajo.com/ofertas-de-trabajo/test-3',
+        'location': 'Buenos Aires, Argentina',
+        'country': 'ar',
+        'description': 'DevOps Engineer with AWS, Kubernetes, Terraform, Docker, CI/CD (GitHub Actions/GitLab CI), Python/Go scripting. Experience with monitoring (Prometheus, Grafana) and logging (ELK).',
+        'requirements': ['AWS', 'Kubernetes', 'Terraform', 'Docker', 'GitHub Actions', 'GitLab CI', 'Python', 'Go', 'Prometheus', 'Grafana', 'ELK'],
+        'salary_min': 70000,
+        'salary_max': 110000,
+        'salary_currency': 'USD',
+        'salary_period': 'yearly',
+        'contract_type': 'full_time',
+        'experience_level': 'senior',
+        'work_mode': 'remote',
+        'posted_date': '2026-11-10',
+        'expires_date': '2026-12-10',
+        'raw_data': {}
+    }
+]
+
+# Save as analyzed jobs format
+with open('output/analysis/jobs_analyzed.jsonl', 'w') as f:
+    for job_data in test_jobs:
+        job = Job(**job_data)
+        analyzed = {
+            'job': job.to_dict(),
+            'requirements': [],
+            'hard_skills': job_data['requirements'],
+            'soft_skills': ['communication', 'teamwork', 'problem solving'],
+            'tools': ['Git', 'Docker', 'Jira', 'GitHub Actions'],
+            'methodologies': ['Agile', 'Scrum', 'CI/CD'],
+            'certifications': ['AWS Certified', 'CKA'],
+            'languages': ['English', 'Spanish'],
+            'education_requirements': ['Bachelor in CS'],
+            'experience_years_min': 5 if job_data['experience_level'] == 'senior' else 3,
+            'experience_years_max': 10,
+            'seniority': job_data['experience_level'],
+            'seniority_confidence': 0.9,
+            'work_mode': job_data['work_mode'],
+            'contract_type': job_data['contract_type'],
+            'location_details': job_data['location'],
+            'remote_policy': 'Remote friendly',
+            'salary': {
+                'min_annual': job_data['salary_min'],
+                'max_annual': job_data['salary_max'],
+                'currency': job_data['salary_currency'],
+                'period': job_data['salary_period'],
+                'source': 'stated',
+                'confidence': 0.8,
+                'breakdown': {}
+            },
+            'company_info': {
+                'name': job_data['company'],
+                'domain': '',
+                'size': 'enterprise',
+                'industry': 'technology',
+                'glassdoor_rating': 4.2,
+                'glassdoor_reviews': 100,
+                'crunchbase_funding': '',
+                'tech_stack': job_data['requirements'],
+                'culture_signals': ['remote-first', 'learning budget'],
+                'benefits': ['health insurance', 'learning budget']
+            },
+            'culture_signals': ['remote-first', 'learning budget'],
+            'red_flags': [],
+            'green_flags': ['remote-first', 'learning budget', 'mentorship'],
+            'analyzed_at': datetime.now().isoformat(),
+            'analyzer_version': '1.0',
+            'analysis_confidence': 0.9
+        }
+        f.write(json.dumps(analyzed, ensure_ascii=False) + '\n')
+
+print('Created test analyzed jobs')

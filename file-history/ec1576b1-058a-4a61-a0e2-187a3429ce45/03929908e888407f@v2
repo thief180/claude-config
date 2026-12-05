@@ -1,0 +1,218 @@
+"""
+Instagram/Facebook Webhook Handler
+Real-time event processing for comments, mentions, story replies, live events.
+"""
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional
+
+from aiohttp import web
+from pydantic import BaseModel, Field
+
+from .models import WebhookPayload, WebhookEntry, Comment, Media
+
+logger = logging.getLogger(__name__)
+
+
+class WebhookConfig(BaseModel):
+    verify_token: str = Field(..., env="IG_WEBHOOK_VERIFY_TOKEN")
+    app_secret: str = Field(..., env="IG_APP_SECRET")
+    host: str = Field(default="0.0.0.0", env="WEBHOOK_HOST")
+    port: int = Field(default=8000, env="WEBHOOK_PORT")
+    path: str = Field(default="/webhook", env="WEBHOOK_PATH")
+
+
+@dataclass
+class WebhookEvent:
+    object_type: str
+    entry_id: str
+    timestamp: datetime
+    changes: List[Dict]
+    raw: Dict
+
+
+class WebhookHandler:
+    def __init__(self, config: Optional[WebhookConfig] = None):
+        self.config = config or WebhookConfig(
+            verify_token=os.getenv("IG_WEBHOOK_VERIFY_TOKEN", ""),
+            app_secret=os.getenv("IG_APP_SECRET", ""),
+        )
+        self._handlers: Dict[str, List[Callable]] = {}
+        self._app = web.Application()
+        self._setup_routes()
+
+    def _setup_routes(self):
+        self._app.router.add_get(self.config.path, self._verify_webhook)
+        self._app.router.add_post(self.config.path, self._receive_webhook)
+        self._app.router.add_get("/health", self._health_check)
+
+    async def _verify_webhook(self, request: web.Request) -> web.Response:
+        mode = request.query.get("hub.mode")
+        token = request.query.get("hub.verify_token")
+        challenge = request.query.get("hub.challenge")
+
+        if mode == "subscribe" and token == self.config.verify_token:
+            logger.info("Webhook verified successfully")
+            return web.Response(text=challenge, status=200)
+
+        logger.warning(f"Webhook verification failed: mode={mode}, token_match={token == self.config.verify_token}")
+        return web.Response(text="Forbidden", status=403)
+
+    async def _receive_webhook(self, request: web.Request) -> web.Response:
+        # Verify signature
+        signature = request.headers.get("X-Hub-Signature-256", "")
+        body = await request.read()
+
+        if not self._verify_signature(body, signature):
+            logger.warning("Invalid webhook signature")
+            return web.Response(text="Unauthorized", status=401)
+
+        try:
+            payload = json.loads(body)
+            webhook_payload = WebhookPayload(**payload)
+        except Exception as e:
+            logger.error(f"Invalid webhook payload: {e}")
+            return web.Response(text="Bad Request", status=400)
+
+        # Process each entry
+        for entry in webhook_payload.entry:
+            event = WebhookEvent(
+                object_type=webhook_payload.object,
+                entry_id=entry.id,
+                timestamp=datetime.fromtimestamp(entry.time),
+                changes=entry.changes,
+                raw=entry.model_dump(),
+            )
+            await self._dispatch(event)
+
+        return web.Response(text="OK", status=200)
+
+    def _verify_signature(self, payload: bytes, signature: str) -> bool:
+        if not signature.startswith("sha256="):
+            return False
+        expected = hmac.new(
+            self.config.app_secret.encode(),
+            payload,
+            hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(expected, signature.split("sha256=")[1])
+
+    async def _health_check(self, request: web.Request) -> web.Response:
+        return web.json_response({"status": "healthy", "timestamp": datetime.utcnow().isoformat()})
+
+    def register_handler(self, event_type: str, handler: Callable):
+        if event_type not in self._handlers:
+            self._handlers[event_type] = []
+        self._handlers[event_type].append(handler)
+
+    async def _dispatch(self, event: WebhookEvent):
+        for change in event.changes:
+            field = change.get("field")
+            value = change.get("value", {})
+
+            # Map Instagram webhook fields to event types
+            event_type_map = {
+                "comments": "comment_created",
+                "mentions": "mention_created",
+                "story_insights": "story_insights",
+                "live_video_status": "live_video_status",
+                "media": "media_created",
+            }
+
+            event_type = event_type_map.get(field, f"unknown_{field}")
+            handlers = self._handlers.get(event_type, [])
+            handlers += self._handlers.get("*", [])  # Wildcard handlers
+
+            for handler in handlers:
+                try:
+                    await handler(event, value)
+                except Exception as e:
+                    logger.error(f"Handler error for {event_type}: {e}", exc_info=True)
+
+    async def start(self):
+        runner = web.AppRunner(self._app)
+        await runner.setup()
+        site = web.TCPSite(runner, self.config.host, self.config.port)
+        await site.start()
+        logger.info(f"Webhook server started on {self.config.host}:{self.config.port}{self.config.path}")
+        return runner
+
+    async def stop(self, runner):
+        await runner.cleanup()
+
+
+# Default handlers
+async def log_comment_handler(event: WebhookEvent, value: Dict):
+    comment_data = value.get("comment", value)
+    logger.info(f"New comment on {value.get('media_id', 'unknown')}: {comment_data.get('text', '')[:50]}")
+
+
+async def log_mention_handler(event: WebhookEvent, value: Dict):
+    logger.info(f"New mention by {value.get('username', 'unknown')}: {value.get('media_id', 'unknown')}")
+
+
+async def log_story_reply_handler(event: WebhookEvent, value: Dict):
+    logger.info(f"Story reply from {value.get('from', {}).get('username', 'unknown')}")
+
+
+# Queue-based processor for high-volume webhooks
+class WebhookQueueProcessor:
+    def __init__(self, handler: WebhookHandler, max_workers: int = 10):
+        self.handler = handler
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.max_workers = max_workers
+        self.workers: List[asyncio.Task] = []
+        self._running = False
+
+    async def start(self):
+        self._running = True
+        for i in range(self.max_workers):
+            task = asyncio.create_task(self._worker(i))
+            self.workers.append(task)
+        logger.info(f"Started {self.max_workers} webhook workers")
+
+    async def stop(self):
+        self._running = False
+        for _ in range(self.max_workers):
+            await self.queue.put(None)  # Sentinel
+        await asyncio.gather(*self.workers, return_exceptions=True)
+        logger.info("Webhook workers stopped")
+
+    async def enqueue(self, event: WebhookEvent):
+        await self.queue.put(event)
+
+    async def _worker(self, worker_id: int):
+        while self._running:
+            event = await self.queue.get()
+            if event is None:
+                break
+            try:
+                await self.handler._dispatch(event)
+            except Exception as e:
+                logger.error(f"Worker {worker_id} error: {e}", exc_info=True)
+            finally:
+                self.queue.task_done()
+
+
+async def main():
+    handler = WebhookHandler()
+    handler.register_handler("comment_created", log_comment_handler)
+    handler.register_handler("mention_created", log_mention_handler)
+    handler.register_handler("*", log_comment_handler)  # Catch-all
+
+    runner = await handler.start()
+
+    try:
+        await asyncio.Event().wait()  # Run forever
+    except KeyboardInterrupt:
+        await handler.stop(runner)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,439 @@
+//! Firewall management for response actions
+
+use anyhow::{Result, Context};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn, error};
+
+use crate::types::{FirewallBackend, FirewallConfig, FirewallRule, FirewallAction, FirewallDirection, FirewallRuleHandle};
+
+/// Firewall manager
+pub struct FirewallManager {
+    config: FirewallConfig,
+    backend: Box<dyn FirewallBackendTrait + Send + Sync>,
+    active_rules: Arc<RwLock<HashMap<String, FirewallRuleHandle>>>,
+}
+
+impl FirewallManager {
+    pub async fn new(config: FirewallConfig) -> Result<Self> {
+        let backend: Box<dyn FirewallBackendTrait + Send + Sync> = match config.backend {
+            FirewallBackend::Nftables => Box::new(NftablesBackend::new(&config).await?),
+            FirewallBackend::Iptables => Box::new(IptablesBackend::new(&config).await?),
+            FirewallBackend::Ebpf => Box::new(EbpfBackend::new(&config).await?),
+            FirewallBackend::WindowsFilteringPlatform => Box::new(WfpBackend::new(&config).await?),
+        };
+
+        Ok(Self {
+            config,
+            backend,
+            active_rules: Arc::new(RwLock::new(HashMap::new())),
+        })
+    }
+
+    /// Block an IP address
+    pub async fn block_ip(&self, ip: IpAddr, ttl: Duration) -> Result<FirewallRuleHandle> {
+        let rule_id = format!("block_ip_{}", ip).replace('.', "_").replace(':', "_");
+
+        let rule = FirewallRule {
+            action: FirewallAction::Drop,
+            protocol: None,
+            src_ip: Some(ip),
+            dst_ip: None,
+            src_port: None,
+            dst_port: None,
+            interface: None,
+            direction: FirewallDirection::Both,
+        };
+
+        let handle = self.backend.add_rule(&rule, ttl).await?;
+
+        let rule_handle = FirewallRuleHandle {
+            backend: self.config.backend,
+            table: self.config.table_name.clone(),
+            chain: self.config.chain_name.clone(),
+            rule_id: rule_id.clone(),
+            handle: handle.handle,
+        };
+
+        self.active_rules.write().await.insert(rule_id, rule_handle.clone());
+        info!("Added firewall rule to block IP: {}", ip);
+        Ok(rule_handle)
+    }
+
+    /// Block a specific flow
+    pub async fn block_flow(&self, flow: &crate::types::FlowKey, ttl: Duration) -> Result<FirewallRuleHandle> {
+        let rule_id = format!("block_flow_{}_{}_{}_{}_{}",
+            flow.src_ip, flow.src_port, flow.dst_ip, flow.dst_port, flow.protocol);
+
+        let rule = FirewallRule {
+            action: FirewallAction::Drop,
+            protocol: Some(flow.protocol),
+            src_ip: Some(flow.src_ip),
+            dst_ip: Some(flow.dst_ip),
+            src_port: Some(flow.src_port),
+            dst_port: Some(flow.dst_port),
+            interface: None,
+            direction: FirewallDirection::Both,
+        };
+
+        let handle = self.backend.add_rule(&rule, ttl).await?;
+
+        let rule_handle = FirewallRuleHandle {
+            backend: self.config.backend,
+            table: self.config.table_name.clone(),
+            chain: self.config.chain_name.clone(),
+            rule_id: rule_id.clone(),
+            handle: handle.handle,
+        };
+
+        self.active_rules.write().await.insert(rule_id, rule_handle.clone());
+        info!("Added firewall rule to block flow");
+        Ok(rule_handle)
+    }
+
+    /// Rate limit an IP
+    pub async fn rate_limit_ip(&self, ip: IpAddr, rate_pps: u64) -> Result<FirewallRuleHandle> {
+        let rule_id = format!("ratelimit_{}", ip).replace('.', "_").replace(':', "_");
+
+        // Rate limiting requires backend-specific implementation
+        let handle = self.backend.rate_limit(ip, rate_pps).await?;
+
+        let rule_handle = FirewallRuleHandle {
+            backend: self.config.backend,
+            table: self.config.table_name.clone(),
+            chain: self.config.chain_name.clone(),
+            rule_id: rule_id.clone(),
+            handle: handle.handle,
+        };
+
+        self.active_rules.write().await.insert(rule_id, rule_handle.clone());
+        info!("Added rate limit rule for IP: {} at {} pps", ip, rate_pps);
+        Ok(rule_handle)
+    }
+
+    /// Add a custom firewall rule
+    pub async fn add_custom_rule(&self, rule: FirewallRule) -> Result<FirewallRuleHandle> {
+        let rule_id = format!("custom_{}", uuid::Uuid::new_v4());
+        let handle = self.backend.add_rule(&rule, Duration::from_secs(3600)).await?;
+
+        let rule_handle = FirewallRuleHandle {
+            backend: self.config.backend,
+            table: self.config.table_name.clone(),
+            chain: self.config.chain_name.clone(),
+            rule_id: rule_id.clone(),
+            handle: handle.handle,
+        };
+
+        self.active_rules.write().await.insert(rule_id, rule_handle.clone());
+        Ok(rule_handle)
+    }
+
+    /// Remove a firewall rule
+    pub async fn remove_rule(&self, handle: &FirewallRuleHandle) -> Result<()> {
+        self.backend.remove_rule(handle.handle).await?;
+        self.active_rules.write().await.remove(&handle.rule_id);
+        info!("Removed firewall rule: {}", handle.rule_id);
+        Ok(())
+    }
+
+    /// Get all active rules
+    pub async fn get_active_rules(&self) -> Vec<FirewallRuleHandle> {
+        self.active_rules.read().await.values().cloned().collect()
+    }
+
+    /// Flush all rules added by netsword
+    pub async fn flush_netsword_rules(&self) -> Result<()> {
+        let rules = self.active_rules.read().await.clone();
+        for (_, handle) in rules {
+            let _ = self.backend.remove_rule(handle.handle).await;
+        }
+        self.active_rules.write().await.clear();
+        info!("Flushed all netsword firewall rules");
+        Ok(())
+    }
+}
+
+/// Firewall backend trait
+#[async_trait::async_trait]
+trait FirewallBackendTrait {
+    async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle>;
+    async fn remove_rule(&self, handle: u64) -> Result<()>;
+    async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle>;
+}
+
+/// Backend rule handle
+#[derive(Debug, Clone)]
+struct BackendRuleHandle {
+    handle: u64,
+}
+
+/// nftables backend
+struct NftablesBackend {
+    // nftables connection would go here
+}
+
+impl NftablesBackend {
+    async fn new(config: &FirewallConfig) -> Result<Self> {
+        // Initialize nftables connection
+        // Ensure table and chain exist
+        Ok(Self {})
+    }
+}
+
+#[async_trait::async_trait]
+impl FirewallBackendTrait for NftablesBackend {
+    async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle> {
+        // Build nftables rule
+        let mut cmd = format!("add rule {} {} ", config.table_name, config.chain_name);
+
+        // Add match conditions
+        if let Some(proto) = rule.protocol {
+            cmd.push_str(&format!("ip protocol {} ", proto));
+        }
+        if let Some(src) = &rule.src_ip {
+            match src {
+                IpAddr::V4(ip) => cmd.push_str(&format!("ip saddr {} ", ip)),
+                IpAddr::V6(ip) => cmd.push_str(&format!("ip6 saddr {} ", ip)),
+            }
+        }
+        if let Some(dst) = &rule.dst_ip {
+            match dst {
+                IpAddr::V4(ip) => cmd.push_str(&format!("ip daddr {} ", ip)),
+                IpAddr::V6(ip) => cmd.push_str(&format!("ip6 daddr {} ", ip)),
+            }
+        }
+        if let Some(port) = rule.src_port {
+            cmd.push_str(&format!("tcp sport {} ", port));
+        }
+        if let Some(port) = rule.dst_port {
+            cmd.push_str(&format!("tcp dport {} ", port));
+        }
+
+        // Add action
+        let action = match rule.action {
+            FirewallAction::Accept => "accept",
+            FirewallAction::Drop => "drop",
+            FirewallAction::Reject => "reject",
+            FirewallAction::Log => "log",
+        };
+        cmd.push_str(action);
+
+        // Add timeout for TTL
+        if ttl.as_secs() > 0 {
+            cmd.push_str(&format!(" timeout {}s", ttl.as_secs()));
+        }
+
+        // Execute nft command
+        let output = tokio::process::Command::new("nft")
+            .args(["-f", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(cmd.as_bytes())
+            .await?;
+
+        // In real implementation, we'd parse the handle from output
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+
+    async fn remove_rule(&self, handle: u64) -> Result<()> {
+        // nft delete rule by handle
+        let cmd = format!("delete rule {} {} handle {}", config.table_name, config.chain_name, handle);
+        tokio::process::Command::new("nft")
+            .args(["-f", "-"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()?
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(cmd.as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+        // nftables rate limiting using meter
+        let cmd = format!(
+            "add rule {} {} ip saddr {} meter m{{{}}} rate over {} packets/second drop",
+            config.table_name, config.chain_name, ip, uuid::Uuid::new_v4(), rate_pps
+        );
+        tokio::process::Command::new("nft")
+            .args(["-f", "-"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()?
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(cmd.as_bytes())
+            .await?;
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+}
+
+/// iptables backend
+struct IptablesBackend;
+
+impl IptablesBackend {
+    async fn new(config: &FirewallConfig) -> Result<Self> {
+        Ok(Self {})
+    }
+}
+
+#[async_trait::async_trait]
+impl FirewallBackendTrait for IptablesBackend {
+    async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle> {
+        let mut args = vec!["-A", &config.chain_name];
+
+        if let Some(proto) = rule.protocol {
+            args.extend(["-p", &proto.to_string()]);
+        }
+        if let Some(src) = &rule.src_ip {
+            args.extend(["-s", &src.to_string()]);
+        }
+        if let Some(dst) = &rule.dst_ip {
+            args.extend(["-d", &dst.to_string()]);
+        }
+        if let Some(port) = rule.src_port {
+            args.extend(["--sport", &port.to_string()]);
+        }
+        if let Some(port) = rule.dst_port {
+            args.extend(["--dport", &port.to_string()]);
+        }
+
+        let action = match rule.action {
+            FirewallAction::Accept => "ACCEPT",
+            FirewallAction::Drop => "DROP",
+            FirewallAction::Reject => "REJECT",
+            FirewallAction::Log => "LOG",
+        };
+        args.extend(["-j", action]);
+
+        tokio::process::Command::new("iptables")
+            .args(&args)
+            .spawn()?
+            .wait()
+            .await?;
+
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+
+    async fn remove_rule(&self, handle: u64) -> Result<()> {
+        // iptables -D by rule number (simplified)
+        tokio::process::Command::new("iptables")
+            .args(["-D", &config.chain_name, &handle.to_string()])
+            .spawn()?
+            .wait()
+            .await?;
+        Ok(())
+    }
+
+    async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+        // iptables rate limiting using hashlimit
+        let args = vec![
+            "-A", &config.chain_name,
+            "-s", &ip.to_string(),
+            "-m", "hashlimit",
+            "--hashlimit-upto", &format!("{}/second", rate_pps),
+            "--hashlimit-mode", "srcip",
+            "--hashlimit-name", &format!("netsword_rl_{}", ip),
+            "-j", "ACCEPT",
+        ];
+        tokio::process::Command::new("iptables")
+            .args(&args)
+            .spawn()?
+            .wait()
+            .await?;
+
+        // Drop rule for exceeded rate
+        let drop_args = vec![
+            "-A", &config.chain_name,
+            "-s", &ip.to_string(),
+            "-m", "hashlimit",
+            "--hashlimit-upto", &format!("{}/second", rate_pps),
+            "--hashlimit-mode", "srcip",
+            "--hashlimit-name", &format!("netsword_rl_{}", ip),
+            "-j", "DROP",
+        ];
+        tokio::process::Command::new("iptables")
+            .args(&drop_args)
+            .spawn()?
+            .wait()
+            .await?;
+
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+}
+
+/// eBPF backend for high-performance kernel-level filtering
+struct EbpfBackend {
+    // eBPF program and links
+}
+
+impl EbpfBackend {
+    async fn new(config: &FirewallConfig) -> Result<Self> {
+        // Load eBPF program for XDP/TC
+        Ok(Self {})
+    }
+}
+
+#[async_trait::async_trait]
+impl FirewallBackendTrait for EbpfBackend {
+    async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle> {
+        // Update eBPF map with rule
+        // This would use aya to update BPF maps
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+
+    async fn remove_rule(&self, handle: u64) -> Result<()> {
+        // Remove from eBPF map
+        Ok(())
+    }
+
+    async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+        // Update rate limiting map
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+}
+
+/// Windows Filtering Platform backend
+struct WfpBackend;
+
+impl WfpBackend {
+    async fn new(config: &FirewallConfig) -> Result<Self> {
+        Ok(Self {})
+    }
+}
+
+#[async_trait::async_trait]
+impl FirewallBackendTrait for WfpBackend {
+    async fn add_rule(&self, rule: &FirewallRule, ttl: Duration) -> Result<BackendRuleHandle> {
+        // Use Windows Filtering Platform API
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+
+    async fn remove_rule(&self, handle: u64) -> Result<()> {
+        Ok(())
+    }
+
+    async fn rate_limit(&self, ip: IpAddr, rate_pps: u64) -> Result<BackendRuleHandle> {
+        Ok(BackendRuleHandle { handle: 1 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_firewall_manager() {
+        let config = FirewallConfig::default();
+        // Would test with actual backend
+    }
+}

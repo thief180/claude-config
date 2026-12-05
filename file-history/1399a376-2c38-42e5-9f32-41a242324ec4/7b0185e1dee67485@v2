@@ -1,0 +1,240 @@
+# Threat Model — NetShield
+
+**Version:** 1.0  
+**Date:** 2026-11-25  
+**Status:** Active  
+**Methodology:** STRIDE + PASTA + Zero Trust (NIST SP 800-207)
+
+---
+
+## 1. Data Flow Diagram (DFD) con Zonas de Confianza
+
+### Perfiles de Despliegue
+
+#### Perfil A: Edge Router / OpenWrt (Gateway)
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                        INTERNET (Untrusted)                         │
+└─────────────────────────────────┬───────────────────────────────────┘
+                                  │ WAN Interface
+                                  ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                      DMZ / EDGE ZONE                                │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐  │
+│  │ NetShield    │  │ Threat Intel │  │ Control Plane            │  │
+│  │ Engine       │  │ Collector    │  │ Agent (mTLS)             │  │
+│  │ (AF_XDP)     │  │ (Passive)    │  │                          │  │
+│  └──────┬───────┘  └──────┬───────┘  └──────────────┬───────────┘  │
+└─────────┼─────────────────┼─────────────────────────┼──────────────┘
+          │                 │                         │
+          ▼                 ▼                         ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                      LAN ZONE (Trusted)                             │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐  │
+│  │ WiFi Module  │  │ Local        │  │ Endpoint Agents          │  │
+│  │ (Monitor)    │  │ Hardening    │  │ (Linux/Win/macOS)        │  │
+│  └──────────────┘  └──────────────┘  └──────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+#### Perfil B: Endpoint Agent (Linux/Windows/macOS)
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                      ENDPOINT (Semi-Trusted)                        │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐  │
+│  │ eBPF/XDP     │  │ Local        │  │ Agent Control            │  │
+│  │ Engine       │  │ Hardening    │  │ Plane (mTLS to Controller)│ │
+│  └──────────────┘  └──────────────┘  └──────────────────────────┘  │
+└─────────────────────────────────┬───────────────────────────────────┘
+                                  │ Encrypted Tunnel
+                                  ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                    CONTROLLER ZONE (High Trust)                     │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────────┐  │
+│  │ Controller   │  │ Threat Intel │  │ Dashboard / API          │  │
+│  │ (Go)         │  │ Pipeline     │  │ (React/TS)               │  │
+│  └──────────────┘  └──────────────┘  └──────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+#### Perfil C: Cloud-Hybrid Controller
+```
+┌─────────────────────────┐     ┌─────────────────────────────────┐
+│   ON-PREM / EDGE        │     │        CLOUD (Control Plane)    │
+│  ┌──────────────────┐   │     │  ┌──────────────────────────┐  │
+│  │ Agents (mTLS)    │───┼─────┼─▶│  Controller Cluster      │  │
+│  │ Telemetry (OTel) │   │     │  │  (k8s, SPIFFE/SPIRE)     │  │
+│  └──────────────────┘   │     │  └──────────────┬───────────┘  │
+└─────────────────────────┘     │                 │              │
+                                │      ┌──────────┴──────────┐  │
+                                │      ▼                   ▼  │
+                                │  ┌─────────┐          ┌─────────┐│
+                                │  │ Threat  │          │ Dashboard│
+                                │  │ Intel   │          │ + API   ││
+                                │  │ Pipeline│          │         ││
+                                │  └─────────┘          └─────────┘│
+                                └──────────────────────────────────┘
+```
+
+### Matriz de Zonas de Confianza
+
+| Zona | Nivel de Confianza | Controles Requeridos | Ejemplos |
+|------|-------------------|---------------------|----------|
+| Internet | **Zero Trust** | mTLS obligatorio, rate limiting, WAF | WAN, feeds threat intel |
+| DMZ/Edge | **Low Trust** | Network segmentation, monitoring, agent attestation | Engine, collectors |
+| LAN Gestionada | **Medium Trust** | NAC, segmentación VLAN, agent enrollment | Workstations, servers |
+| WiFi | **Low Trust** | WPA3-Enterprise, client isolation, rogue AP detection | APs, clientes wireless |
+| Controller | **High Trust** | mTLS mutuo, RBAC, MFA, auditoría inmutable | Control plane, dashboard |
+| Endpoint | **Variable** | Agent anti-tampering, health checks, signed updates | Laptops, servidores |
+
+---
+
+## 2. Matriz STRIDE por Componente
+
+### Componentes del Sistema
+
+| Componente | Descripción | Superficie de Ataque |
+|------------|-------------|---------------------|
+| **Engine (Rust)** | Captura AF_XDP/eBPF, parsing, detección, respuesta | Network packets, rule files, config, shared memory |
+| **Agent (Go)** | Endpoint sensor, eBPF programs, telemetry OTel | System calls, network stack, filesystem, IPC |
+| **Controller (Go)** | Management plane, agent orchestration, policy distribution | REST/gRPC API, database, cert store, config |
+| **Dashboard (React/TS)** | UI, threat hunt, compliance reports | WebSocket, API, browser storage, auth tokens |
+| **Threat Intel Pipeline** | Collectors, enrichment, STIX/TAXII, MISP | External feeds, Kafka/Fluent Bit, object storage |
+| **WiFi Module** | Monitor mode, channel hopping, 802.11 parsing | Radio hardware, driver firmware, regulatory DB |
+| **Local Hardening** | eBPF programs (ARP/NDP, DHCP, syscalls), canaries | Kernel hooks, filesystem, network stack |
+
+### Matriz STRIDE
+
+| Componente | Spoofing | Tampering | Repudiation | Info Disclosure | DoS | Elevation of Privilege |
+|------------|----------|-----------|-------------|-----------------|-----|------------------------|
+| **Engine** | ✅ Packet injection, MAC spoofing | ✅ Rule file modification, shared memory corruption | ✅ Log injection, alert suppression | ✅ Packet capture leakage, rule intel exposure | ✅ Resource exhaustion (ring buffers), parser crashes | ✅ eBPF verifier bypass, kernel exploit via XDP |
+| **Agent** | ✅ Process injection, identity spoofing | ✅ Config modification, binary replacement | ✅ Telemetry gaps, audit log tampering | ✅ Memory scraping, key material exposure | ✅ eBPF map exhaustion, CPU starvation | ✅ Container escape, kernel exploit via kprobe |
+| **Controller** | ✅ API token theft, cert compromise | ✅ Policy injection, DB corruption | ✅ Admin action log deletion | ✅ Config exfiltration, agent key leakage | ✅ API flooding, DB connection exhaustion | ✅ RBAC bypass, privilege escalation via API |
+| **Dashboard** | ✅ Session hijacking, XSS/CSRF | ✅ DOM manipulation, stored XSS | ✅ Audit trail gaps in UI actions | ✅ Sensitive data in browser storage, referral leakage | ✅ WebSocket flood, large query DoS | ✅ Role escalation via auth bypass, admin panel access |
+| **Threat Intel** | ✅ Feed poisoning, false IOC injection | ✅ STIX object modification, enrichment corruption | ✅ Provenance tampering | ✅ Internal topology via feed queries | ✅ Collector overload, enrichment API rate limits | ✅ Pipeline component compromise, MISP admin access |
+| **WiFi Module** | ✅ Evil twin (BSSID/SSID spoof), MAC randomization bypass | ✅ Beacon injection, firmware modification | ✅ Probe request correlation gaps | ✅ Handshake capture (PMKID), client tracking | ✅ Deauth/flood, channel hopping disruption | ✅ Driver/firmware exploit, regulatory domain bypass |
+| **Local Hardening** | ✅ ARP/NDP spoofing, DHCP rogue server | ✅ eBPF program modification, canary tampering | ✅ Lateral movement log gaps | ✅ Credential harvesting via canaries, hash dumping | ✅ eBPF CPU quota exhaustion, map saturation | ✅ Kernel exploit via eBPF, token impersonation |
+
+**Leyenda:** ✅ = Riesgo identificado y mitigado en diseño | ⚠️ = Riesgo residual aceptado | ❌ = Fuera de alcance
+
+---
+
+## 3. Arquitectura Zero Trust (ADR-003)
+
+**Ver:** `ADR/003-zero-trust-architecture.md` (documento separado)
+
+### Principios NIST SP 800-207 Aplicados
+
+| Principio | Implementación en NetShield |
+|-----------|----------------------------|
+| **Todos los recursos se comunican de forma segura** | mTLS mutuo (SPIFFE/SPIRE) para todo tráfico agente↔controlador, controller↔dashboard, inter-servicios |
+| **El acceso se concede por sesión** | Tokens de corta duración (JWT 15min), re-autenticación continua, MFA obligatorio para admin |
+| **La política de acceso es dinámica** | OPA/Rego policies evaluadas en cada request, contexto: identidad, device health, geolocalización, hora |
+| **La empresa monitoriza y mide la integridad** | Agent attestation (TPM/secure boot), binary integrity verification, eBPF program checksums |
+| **Todos los accesos se autentican y autorizan** | Zero implicit trust: deny-by-default, explicit allow lists, RBAC granular por recurso/acción |
+| **La arquitectura asume brecha** | Network segmentation, micro-segmentación por workload, lateral movement detection, canaries |
+
+### Límites de Confianza Explícitos
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    TRUST BOUNDARIES                             │
+├─────────────────────────────────────────────────────────────────┤
+│  TB1: Internet ↔ Edge (WAF, rate limit, mTLS termination)      │
+│  TB2: Edge ↔ LAN (VLAN segmentation, NAC, agent enrollment)    │
+│  TB3: Agent ↔ Controller (mTLS, SPIFFE identity, attestation)  │
+│  TB4: Controller ↔ Dashboard (OIDC, RBAC, MFA, session binding)│
+│  TB5: Controller ↔ Threat Intel (signed feeds, provenance)     │
+│  TB6: WiFi Radio ↔ WiFi Module (driver isolation, fw verify)   │
+│  TB7: Kernel ↔ eBPF Programs (verifier, capability bounding)   │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 4. Superficies de Ataque
+
+| Superficie | Vectores Principales | Mitigaciones NetShield | Residual |
+|------------|---------------------|------------------------|----------|
+| **Internet** | DDoS, exploit kits, phishing, supply chain | WAF, rate limiting, threat intel feeds, SBOM/SLSA | ⚠️ Zero-day en edge services |
+| **WiFi** | Evil twin, KRACK, PMKID, deauth, beacon flood, client tracking | WPA3-SAE, rogue AP detection, monitor mode, MAC randomization detection | ⚠️ WPA3 downgrade, driver 0-day |
+| **LAN** | ARP/NDP spoofing, DHCP rogue, mDNS poisoning, SMB relay, lateral movement | eBPF ARP/NDP inspection, DHCP snooping, canaries, SMB monitoring | ⚠️ Encrypted lateral movement (SMB3 signing) |
+| **Bluetooth** | BlueBorne, KNOBI, BLE tracking, relay attacks | **FUERA DE ALCANCE MVP** — documentado como gap | ❌ No protegido en MVP |
+| **Supply Chain** | Dependency confusion, malicious packages, CI/CD compromise | SBOM CycloneDX, SLSA L2, reproducible builds, cosign verification, pinned deps | ⚠️ Compromiso upstream (Rust/Go toolchain) |
+| **Endpoint** | Process injection, credential theft, kernel exploits, anti-tamper bypass | eBPF syscall monitoring, canary tokens, agent self-health, signed updates | ⚠️ Kernel 0-day, hypervisor escape |
+
+---
+
+## 5. Modelo de Adversarios
+
+| Perfil | Capacidad | Motivación | TTPs MITRE ATT&CK Prioritarias | Detección NetShield |
+|--------|-----------|------------|--------------------------------|---------------------|
+| **Script Kiddie** | Baja (herramientas públicas, sin OPSEC) | Notoriedad, diversión | T1046 (Network Scan), T1059 (Command Shell), T1499 (DoS) | Network scan detection, command shell anomalies, DoS thresholds |
+| **Criminal Organizado** | Media (C2 frameworks, exploits conocidos, ransomware) | Ganancia financiera | T1021 (Remote Services), T1486 (Data Encrypted), T1567 (Exfiltration) | Lateral movement detection, canary encryption alerts, egress monitoring |
+| **APT / Nation-State** | Alta (0-days, supply chain, living-off-the-land) | Espionaje, sabotaje, persistencia | T1055 (Process Injection), T1068 (Exploitation for Priv Esc), T1505 (Server Software Component) | eBPF syscall anomalies, kernel exploit detection, binary integrity, supply chain verification |
+| **Insider Malicioso** | Media-Alta (acceso legítimo, conocimiento interno) | Venganza, ganancia, ideología | T1005 (Data from Local System), T1020 (Automated Exfiltration), T1564 (Hide Artifacts) | UEBA baseliner, data exfiltration detection, privilege use anomalies |
+
+### Matriz Capacidad vs Detección
+
+| Técnica ATT&CK | Script Kiddie | Criminal | APT | Insider | Sensor NetShield |
+|----------------|---------------|----------|-----|---------|------------------|
+| Network Scan (T1046) | ✅ Alta | ✅ Alta | ✅ Media | ✅ Media | Engine (network) |
+| Command Shell (T1059) | ✅ Alta | ✅ Alta | ✅ Media | ✅ Alta | Agent (eBPF syscall) |
+| Lateral Movement (T1021) | ❌ Baja | ✅ Alta | ✅ Alta | ✅ Alta | Agent + Engine |
+| Process Injection (T1055) | ❌ Baja | ✅ Media | ✅ Alta | ✅ Media | Agent (eBPF) |
+| Credential Access (T1003) | ❌ Baja | ✅ Alta | ✅ Alta | ✅ Alta | Agent (canaries, LSASS monitor) |
+| Data Exfil (T1020/T1041) | ❌ Baja | ✅ Media | ✅ Alta | ✅ Alta | Engine (egress) + Agent |
+| Defense Evasion (T1564) | ❌ Baja | ✅ Media | ✅ Alta | ✅ Alta | Agent (anti-tamper, integrity) |
+
+---
+
+## 6. Supuestos de Confianza y Límites Explícitos (Out of Scope)
+
+### Lo que NetShield **NO** Protege (MVP)
+
+| Categoría | Exclusión | Justificación |
+|-----------|-----------|---------------|
+| **Phishing / Social Engineering** | Email, web, SMS, voice phishing | Requiere email gateway, browser isolation, user training — fuera de scope red |
+| **SaaS / Cloud Apps** | Office 365, Google Workspace, Salesforce, etc. | Visibilidad limitada a red; requiere CASB/API integration |
+| **OT / IoT Industrial** | PLCs, SCADA, protocolos industriales (Modbus, DNP3, OPC-UA) | Requiere parsers especializados, passive monitoring, segmentación IT/OT |
+| **Seguridad Física** | Acceso a rack, console, USB, hardware implants | Fuera de scope software; requiere physical security program |
+| **Endpoint Compromise Completo** | Kernel rootkit persistente, bootkit, firmware/UEFI compromise | Agent anti-tampering mitiga pero no garantiza detección post-compromise total |
+| **Bluetooth / BLE** | BlueBorne, KNOBI, tracking, relay | Hardware radio dedicado requerido; roadmap v2 |
+| **Insider con Acceso Admin Legítimo** | Admin que desactiva agente, modifica políticas | Requiere separation of duties, break-glass procedures, auditoría inmutable |
+| **Cifrado TLS 1.3 Completo** | Contenido payload, claves de sesión | Diseño privacy-by-design: solo SNI, JA3, cert metadata visibles |
+| **Zero-Day en Kernel/eBPF Verifier** | Exploit en verifier eBPF, kernel UAF | Mitigación: capability bounding, seccomp, kernel hardening — riesgo residual |
+| **Compromiso Supply Chain Upstream** | Rust/Go toolchain, librerías base, CI/CD runners | SBOM, SLSA, reproducible builds reducen pero no eliminan |
+
+### Supuestos de Confianza (Trust Assumptions)
+
+| ID | Supuesto | Validación | Riesgo si Falla |
+|----|----------|------------|-----------------|
+| TA-01 | Hardware TPM/SEV disponible para agent attestation | Verificado en enrollment | Agent identity spoofing |
+| TA-02 | Kernel eBPF verifier funciona correctamente | Kernel >= 5.10, testing continuo | eBPF bypass, kernel exploit |
+| TA-03 | CA raíz controlada por organización (SPIRE) | PKI management, rotation | mTLS compromise, MITM |
+| TA-04 | Tiempo sincronizado (NTP/PTP) en todos los nodos | Chrony/ntpd monitoring, alertas | Log correlation failure, cert validity |
+| TA-05 | Threat intel feeds no envenenados (provenance tracking) | Scoring confianza, multi-source validation | False positives/negatives masivos |
+| TA-06 | Agentes no comprometidos durante enrollment | Secure boot, measured boot, attestation | Rogue agent enrollment |
+| TA-07 | Control plane no comprometido (high trust zone) | Immutable audit, MFA, RBAC, segmentation | Total system compromise |
+
+---
+
+## 7. Referencias y Trazabilidad
+
+- **NIST SP 800-207:** Zero Trust Architecture
+- **MITRE ATT&CK v16:** Enterprise Matrix
+- **STRIDE:** Microsoft Threat Modeling
+- **PASTA:** Process for Attack Simulation and Threat Analysis
+- **ADR-001:** Stack Selection (Rust/Go/WASM/eBPF)
+- **ADR-002:** Deployment Model (Edge/Endpoint/Cloud-Hybrid)
+- **ADR-003:** Zero Trust Architecture (este documento)
+- **SPEC.md:** Especificación funcional y no-funcional
+
+---
+
+## 8. Próximos Pasos
+
+1. ✅ **THREAT_MODEL.md** completado
+2. ⏳ **ADR/003-zero-trust-architecture.md** — detallar implementación
+3. ⏳ **SPEC.md** — derivar requisitos medibles del threat model
+4. ⏳ **Validation threat intel** — mapear ATT&CK coverage por módulo

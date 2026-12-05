@@ -1,0 +1,151 @@
+import ReactMarkdown from 'react-markdown';
+import { Copy, Check, Bot } from 'lucide-react';
+import { useState, useMemo, useRef } from 'react';
+import { Message as MessageType } from '../api';
+
+interface MessageProps {
+  message: MessageType;
+  isStreaming?: boolean;
+}
+
+const isCommandMessage = (message: MessageType): boolean => {
+  try {
+    const meta = message.metadata ? JSON.parse(message.metadata) : null;
+    return meta?.command === true;
+  } catch {
+    return false;
+  }
+};
+
+interface CodeComponentProps {
+  children?: React.ReactNode;
+  inline?: boolean;
+}
+
+interface SimpleComponentProps {
+  children?: React.ReactNode;
+}
+
+interface AnchorComponentProps {
+  href?: string;
+  children?: React.ReactNode;
+}
+
+export function Message({ message, isStreaming }: MessageProps) {
+  const [copied, setCopied] = useState(false);
+  const [codeCopied, setCodeCopied] = useState<string | null>(null);
+  const codeIdRef = useRef<string>(Math.random().toString(36).substr(2, 9));
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(message.content);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleCodeCopy = async (code: string, codeId: string) => {
+    await navigator.clipboard.writeText(code);
+    setCodeCopied(codeId);
+    setTimeout(() => setCodeCopied(null), 2000);
+  };
+
+  const isUser = message.role === 'user';
+  const isCommand = isCommandMessage(message);
+
+  const messageComponents = useMemo(() => ({
+    code: ({ children, inline }: CodeComponentProps) => {
+      if (inline) {
+        return <code className="bg-[var(--bg-tertiary)] px-1.5 py-0.5 rounded text-sm font-mono text-[var(--accent-cyan)]">{children}</code>;
+      }
+
+      const codeId = codeIdRef.current;
+      const codeText = typeof children === 'string' ? children : '';
+      const isCopied = codeCopied === codeId;
+
+      return (
+        <pre className="bg-[var(--bg-primary)] border border-[var(--border-primary)] rounded-xl overflow-x-auto my-3 relative group p-4">
+          <div className="flex items-center justify-between mb-2 text-caption text-[var(--fg-muted)]">
+            <span className="font-mono">Code</span>
+            <button
+              onClick={() => handleCodeCopy(codeText, codeId)}
+              className="p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--bg-hover)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-colors opacity-0 group-hover:opacity-100 active:scale-97"
+              aria-label={isCopied ? 'Copiado' : 'Copiar código'}
+            >
+              {isCopied ? <Check className="w-4 h-4 text-[var(--accent-green)]" /> : <Copy className="w-4 h-4" />}
+            </button>
+          </div>
+          <code className="text-sm font-mono text-[var(--fg-primary)] block">{children}</code>
+        </pre>
+      );
+    },
+    p: ({ children }: SimpleComponentProps) => <p className="my-2 leading-relaxed">{children}</p>,
+    h1: ({ children }: SimpleComponentProps) => <h1 className="text-heading-md font-semibold mt-4 mb-2 text-[var(--fg-primary)]">{children}</h1>,
+    h2: ({ children }: SimpleComponentProps) => <h2 className="text-heading-sm font-semibold mt-4 mb-2 text-[var(--fg-primary)]">{children}</h2>,
+    h3: ({ children }: SimpleComponentProps) => <h3 className="text-body font-medium mt-3 mb-1 text-[var(--fg-primary)]">{children}</h3>,
+    blockquote: ({ children }: SimpleComponentProps) => (
+      <blockquote className="border-l-4 border-[var(--accent-cyan)] pl-4 italic text-[var(--fg-secondary)] my-4 relative">
+        {children}
+      </blockquote>
+    ),
+    ul: ({ children }: SimpleComponentProps) => <ul className="list-disc list-inside my-2 space-y-1.5">{children}</ul>,
+    ol: ({ children }: SimpleComponentProps) => <ol className="list-decimal list-inside my-2 space-y-1.5">{children}</ol>,
+    li: ({ children }: SimpleComponentProps) => <li className="leading-relaxed">{children}</li>,
+    a: ({ href, children }: AnchorComponentProps) => (
+      <a href={href ?? '#'} target="_blank" rel="noopener noreferrer" className="text-[var(--accent-cyan)] underline underline-offset-2 hover:text-[var(--accent-magenta)] transition-colors">
+        {children ?? ''}
+      </a>
+    ),
+    strong: ({ children }: SimpleComponentProps) => <strong className="font-semibold text-[var(--fg-primary)]">{children}</strong>,
+    em: ({ children }: SimpleComponentProps) => <em className="italic">{children}</em>,
+    hr: () => <hr className="border-[var(--border-primary)] my-4" />,
+    table: ({ children }: SimpleComponentProps) => (
+      <div className="overflow-x-auto my-4">
+        <table className="w-full border-collapse">
+          <thead>
+            <tr className="bg-[var(--bg-tertiary)]">
+              {children}
+            </tr>
+          </thead>
+        </table>
+      </div>
+    ),
+    th: ({ children }: SimpleComponentProps) => (
+      <th className="border border-[var(--border-primary)] px-3 py-2 text-left font-semibold text-[var(--fg-primary)]">{children}</th>
+    ),
+    td: ({ children }: SimpleComponentProps) => (
+      <td className="border border-[var(--border-primary)] px-3 py-2 text-left text-[var(--fg-primary)]">{children}</td>
+    ),
+  }), [codeCopied]);
+
+  return (
+    <div className={`flex ${isUser ? 'justify-end' : 'justify-start'} animate-fade-in`}>
+      <div className={`message-bubble ${isUser ? 'message-bubble-user' : 'message-bubble-assistant'} ${isCommand ? 'message-bubble-command' : ''} relative group`}>
+        {/* Avatar indicator for assistant (hidden for command responses) */}
+        {!isUser && !isCommand && (
+          <div className="absolute -left-3 top-1 w-6 h-6 rounded-full bg-gradient-to-br from-[var(--accent-cyan)] to-[var(--accent-purple)] flex items-center justify-center text-[var(--fg-inverse)] text-xs font-medium shadow-neon-cyan-sm">
+            <Bot className="w-4 h-4" />
+          </div>
+        )}
+
+        <ReactMarkdown
+          className="prose max-w-none"
+          components={messageComponents}
+        >
+          {message.content}
+        </ReactMarkdown>
+
+        {/* Copy button for entire message */}
+        <button
+          onClick={handleCopy}
+          className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 p-1.5 rounded-lg bg-[var(--bg-tertiary)] hover:bg-[var(--bg-hover)] text-[var(--fg-secondary)] hover:text-[var(--fg-primary)] transition-all duration-200 ease-out active:scale-97"
+          aria-label={copied ? 'Copiado' : 'Copiar mensaje'}
+        >
+          {copied ? <Check className="w-4 h-4 text-[var(--accent-green)]" /> : <Copy className="w-4 h-4" />}
+        </button>
+
+        {isStreaming && (
+          <span className="inline-block w-1.5 h-4 bg-current animate-pulse ml-1 align-bottom" aria-hidden="true" />
+        )}
+      </div>
+    </div>
+  );
+}

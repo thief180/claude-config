@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+Hook PreToolUse: Valida que acciones Bash/Write estén dentro de scope/job_criteria.json
+Bloquea aplicaciones a jobs fuera de criterios, rate limit excedido, acciones no autorizadas.
+Exit 2 = bloqueo, Exit 0 = permitir.
+"""
+import json, re, sys, os
+from pathlib import Path
+from datetime import datetime, timedelta
+
+SCOPE_FILE = Path("scope/job_criteria.json")
+DAILY_LIMITS_FILE = Path("scope/daily_limits.json")
+OPERATIONS_LOG = Path("logs/operations.log")
+AUTO_APPLY_QUEUE = Path("matching/auto_apply_queue.jsonl")
+PENDING_REVIEW_QUEUE = Path("matching/pending_review.jsonl")
+MATCHING_THRESHOLDS = Path("scope/matching_thresholds.json")
+
+# Patrones de comandos prohibidos (destructivos/anti-TOS)
+DANGEROUS_PATTERNS = [
+    r"composio\s+linkedin\s+send_message\s+.*--bulk",      # Mass messaging
+    r"composio\s+linkedin\s+connect\s+.*--multiple",       # Mass connections
+    r"captcha\s*bypass",                                    # Captcha evasion
+    r"fake\s*profile",                                      # Fake profiles
+    r"scrape\s+.*--all\s+pages",                           # Mass scraping
+    r"rate.?limit\s*(disable|bypass|ignore)",              # Rate limit bypass
+]
+
+def load_scope():
+    if not SCOPE_FILE.exists():
+        return {}
+    return json.loads(SCOPE_FILE.read_text())
+
+def load_daily_limits():
+    defaults = {"max_searches_per_day": 50, "max_applies_per_day": 10, "min_search_interval_sec": 30, "min_apply_interval_sec": 60}
+    if not DAILY_LIMITS_FILE.exists():
+        return defaults
+    return {**defaults, **json.loads(DAILY_LIMITS_FILE.read_text())}
+
+def load_matching_thresholds():
+    defaults = {"auto_apply_min": 70, "pending_review_min": 50}
+    if not MATCHING_THRESHOLDS.exists():
+        return defaults
+    return {**defaults, **json.loads(MATCHING_THRESHOLDS.read_text())}
+
+def check_rate_limits(limits):
+    """Verificar rate limits. Requiere operations.log para verificación real."""
+    if not OPERATIONS_LOG.exists():
+        # CRITICAL: operations.log no existe - no se pueden verificar rate limits
+        # Bloquear para forzar creación del log
+        return False, "operations.log missing - cannot verify rate limits. Run a command first to initialize chain of custody."
+    today = datetime.utcnow().date().isoformat()
+    searches = 0
+    applies = 0
+    last_search = None
+    last_apply = None
+    for line in OPERATIONS_LOG.read_text().splitlines():
+        try:
+            entry = json.loads(line)
+            ts = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
+            if ts.date().isoformat() != today:
+                continue
+            cmd = entry.get("command", "")
+            if "search_jobs" in cmd or "get_job_details" in cmd:
+                searches += 1
+                last_search = ts
+            elif "apply_to_job" in cmd or "easy_apply" in cmd:
+                applies += 1
+                last_apply = ts
+        except Exception:
+            continue
+    if searches >= limits["max_searches_per_day"]:
+        return False, f"Daily search limit exceeded: {searches}/{limits['max_searches_per_day']}"
+    if applies >= limits["max_applies_per_day"]:
+        return False, f"Daily apply limit exceeded: {applies}/{limits['max_applies_per_day']}"
+    if last_search and (datetime.utcnow() - last_search).total_seconds() < limits["min_search_interval_sec"]:
+        return False, f"Search rate limit: wait {limits['min_search_interval_sec']}s between searches"
+    if last_apply and (datetime.utcnow() - last_apply).total_seconds() < limits["min_apply_interval_sec"]:
+        return False, f"Apply rate limit: wait {limits['min_apply_interval_sec']}s between applies"
+    return True, ""
+
+def validate_job_application(job_id: str) -> tuple[bool, str]:
+    """
+    Validar que job_id está en cola aprobada.
+    - auto_apply_queue.jsonl: jobs ≥70% (auto-aprobados)
+    - pending_review.jsonl: jobs 50-69% (requieren aprobación manual explícita)
+    """
+    thresholds = load_matching_thresholds()
+    auto_apply_min = thresholds.get("auto_apply_min", 70)
+
+    # 1. Verificar auto_apply_queue (jobs ≥70%)
+    if AUTO_APPLY_QUEUE.exists():
+        for line in AUTO_APPLY_QUEUE.read_text(encoding="utf-8").splitlines():
+            try:
+                job = json.loads(line)
+                if job.get("job_id") == job_id:
+                    return True, ""
+            except Exception:
+                continue
+
+    # 2. Verificar pending_review con flag de aprobación manual
+    # Solo permitir si hay variable de entorno LINKEDIN_MANUAL_APPROVE=true
+    manual_approve = os.getenv("LINKEDIN_MANUAL_APPROVE", "false").lower() == "true"
+    if manual_approve and PENDING_REVIEW_QUEUE.exists():
+        for line in PENDING_REVIEW_QUEUE.read_text(encoding="utf-8").splitlines():
+            try:
+                job = json.loads(line)
+                if job.get("job_id") == job_id:
+                    return True, ""
+            except Exception:
+                continue
+        return False, f"Job {job_id} not in pending_review queue"
+
+    # 3. Si no está en ninguna cola aprobada
+    if not AUTO_APPLY_QUEUE.exists() and not PENDING_REVIEW_QUEUE.exists():
+        return False, "No application queues found (auto_apply_queue.jsonl and pending_review.jsonl missing)"
+
+    return False, f"Job {job_id} not in approved auto_apply_queue (score >={auto_apply_min}%) and manual approval not enabled (LINKEDIN_MANUAL_APPROVE=true)"
+
+def main():
+    try:
+        input_data = json.load(sys.stdin)
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+    except Exception:
+        sys.exit(0)
+
+    # Solo validar Bash commands
+    if tool_name != "Bash":
+        sys.exit(0)
+
+    cmd = tool_input.get("command", "")
+
+    # 1. Comandos peligrosos/anti-TOS
+    for pat in DANGEROUS_PATTERNS:
+        if re.search(pat, cmd, re.IGNORECASE):
+            print(f"[BLOCKED] Anti-TOS pattern detected: {pat}", file=sys.stderr)
+            sys.exit(2)
+
+    # 2. Rate limits - CRITICAL: requiere operations.log
+    limits = load_daily_limits()
+    ok, msg = check_rate_limits(limits)
+    if not ok:
+        print(f"[BLOCKED] Rate limit: {msg}", file=sys.stderr)
+        sys.exit(2)
+
+    # 3. Validar job application scope
+    if "apply_to_job" in cmd or "easy_apply" in cmd:
+        # Extraer job_id del comando
+        match = re.search(r"(?:job[_-]?id|apply[_-]?to[_-]?job)\s+([\w-]+)", cmd, re.IGNORECASE)
+        if match:
+            job_id = match.group(1)
+            ok, msg = validate_job_application(job_id)
+            if not ok:
+                print(f"[BLOCKED] Scope violation: {msg}", file=sys.stderr)
+                sys.exit(2)
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()

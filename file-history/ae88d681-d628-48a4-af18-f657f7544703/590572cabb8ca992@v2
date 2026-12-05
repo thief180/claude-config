@@ -1,0 +1,625 @@
+"""
+Multi-site job application pipeline orchestrator.
+Coordinates scraping, matching, tailoring, and applying across multiple job sites.
+"""
+import asyncio
+import json
+import os
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from playwright.async_api import async_playwright, Browser, BrowserContext
+
+from core.models import (
+    Job, Application, SiteConfig, SearchCriteria, ScrapingResult,
+    JobSource, JobStatus, ApplyMethod
+)
+from core.scrapers.computrabajo import ComputrabajoScraper
+from core.scrapers.laborum import LaborumScraper
+from core.scrapers.base import BaseJobScraper
+from core.submitters.computrabajo import ComputrabajoSubmitter, create_computrabajo_submitter
+from core.submitters.laborum import LaborumSubmitter, create_laborum_submitter
+from core.submitters.base import BaseApplicationSubmitter, ApplicationResult
+
+
+class MultiSitePipeline:
+    """Orchestrates the complete job application pipeline across multiple sites."""
+
+    def __init__(
+        self,
+        cv_path: str = None,
+        cover_letter_dir: str = None,
+        output_dir: str = "output",
+        headless: bool = True,
+        max_concurrent_sites: int = 2
+    ):
+        self.cv_path = cv_path
+        self.cover_letter_dir = cover_letter_dir
+        self.output_dir = Path(output_dir)
+        self.headless = headless
+        self.max_concurrent_sites = max_concurrent_sites
+
+        self.browser: Optional[Browser] = None
+        self.context: Optional[BrowserContext] = None
+        self.playwright = None
+
+        # Site configurations
+        self.site_configs: dict[JobSource, SiteConfig] = {}
+        self.scrapers: dict[JobSource, BaseJobScraper] = {}
+        self.submitters: dict[JobSource, BaseApplicationSubmitter] = {}
+
+        # Pipeline state
+        self.all_jobs: list[Job] = []
+        self.all_applications: list[Application] = []
+        self.errors: list[str] = []
+
+        # Ensure output directories exist
+        self._setup_directories()
+
+    def _setup_directories(self):
+        """Create necessary output directories."""
+        dirs = [
+            self.output_dir,
+            self.output_dir / "recon",
+            self.output_dir / "analysis",
+            self.output_dir / "matching",
+            self.output_dir / "tailored",
+            self.output_dir / "applications",
+            self.output_dir / "evidence" / "screenshots",
+            self.output_dir / "evidence" / "artifacts",
+            self.output_dir / "evidence" / "raw",
+            self.output_dir / "evidence" / "processed",
+            self.output_dir / "reports",
+        ]
+        for d in dirs:
+            d.mkdir(parents=True, exist_ok=True)
+
+    async def initialize(self):
+        """Initialize browser and load site configurations."""
+        print("Initializing multi-site pipeline...")
+
+        # Start Playwright
+        self.playwright = await async_playwright().start()
+        self.browser = await self.playwright.chromium.launch(
+            headless=self.headless,
+            args=[
+                '--disable-blink-features=AutomationControlled',
+                '--disable-dev-shm-usage',
+                '--no-sandbox'
+            ]
+        )
+
+        # Create persistent context for cookies/auth
+        self.context = await self.browser.new_context(
+            viewport={'width': 1366, 'height': 768},
+            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            locale='es-AR',
+            timezone_id='America/Argentina/Buenos_Aires'
+        )
+
+        # Load site configurations
+        await self._load_site_configs()
+
+        # Initialize scrapers
+        await self._initialize_scrapers()
+
+        # Initialize submitters
+        await self._initialize_submitters()
+
+        print("Pipeline initialized successfully")
+
+    async def _load_site_configs(self):
+        """Load site configurations from JSON files."""
+        config_dir = Path("sites")
+
+        # Computrabajo
+        computrabajo_config_path = config_dir / "computrabajo" / "computrabajo_selectors.json"
+        if computrabajo_config_path.exists():
+            self.site_configs[JobSource.COMPUTRABAJO] = SiteConfig.from_json(str(computrabajo_config_path))
+            print(f"  Loaded config for {JobSource.COMPUTRABAJO.value}")
+
+        # Laborum
+        laborum_config_path = config_dir / "laborum" / "laborum_selectors.json"
+        if laborum_config_path.exists():
+            self.site_configs[JobSource.LABORUM] = SiteConfig.from_json(str(laborum_config_path))
+            print(f"  Loaded config for {JobSource.LABORUM.value}")
+
+    async def _initialize_scrapers(self):
+        """Initialize scrapers for each site."""
+        for source, config in self.site_configs.items():
+            try:
+                if source == JobSource.COMPUTRABAJO:
+                    scraper = ComputrabajoScraper(config, self.context)
+                elif source == JobSource.LABORUM:
+                    scraper = LaborumScraper(config, self.context)
+                else:
+                    continue
+
+                success = await scraper.initialize()
+                if success:
+                    self.scrapers[source] = scraper
+                    print(f"  Initialized scraper for {source.value}")
+                else:
+                    print(f"  Failed to initialize scraper for {source.value}")
+            except Exception as e:
+                print(f"  Error initializing scraper for {source.value}: {e}")
+                self.errors.append(f"Scraper init {source.value}: {e}")
+
+    async def _initialize_submitters(self):
+        """Initialize application submitters for each site."""
+        for source, config in self.site_configs.items():
+            try:
+                if source == JobSource.COMPUTRABAJO:
+                    submitter = await create_computrabajo_submitter(config, self.context, self.cv_path)
+                elif source == JobSource.LABORUM:
+                    submitter = await create_laborum_submitter(config, self.context, self.cv_path)
+                else:
+                    continue
+
+                if submitter:
+                    self.submitters[source] = submitter
+                    print(f"  Initialized submitter for {source.value}")
+            except Exception as e:
+                print(f"  Error initializing submitter for {source.value}: {e}")
+                self.errors.append(f"Submitter init {source.value}: {e}")
+
+    async def run_search(self, criteria: SearchCriteria) -> dict[JobSource, ScrapingResult]:
+        """Run job search across all configured sites."""
+        print(f"\nStarting job search for: {criteria.keywords} in {criteria.locations}")
+
+        results = {}
+
+        # Run scrapers in parallel with semaphore for concurrency control
+        semaphore = asyncio.Semaphore(self.max_concurrent_sites)
+
+        async def search_site(source: JobSource, scraper: BaseJobScraper):
+            async with semaphore:
+                print(f"\n--- Searching {source.value} ---")
+                try:
+                    result = await scraper.search(criteria)
+                    results[source] = result
+                    print(f"  Found {result.total_found} jobs across {result.pages_scraped} pages")
+                    if result.errors:
+                        for err in result.errors:
+                            print(f"  Error: {err}")
+                            self.errors.append(f"{source.value} search: {err}")
+                except Exception as e:
+                    error_msg = f"Search failed for {source.value}: {e}"
+                    print(f"  {error_msg}")
+                    self.errors.append(error_msg)
+                    results[source] = ScrapingResult(jobs=[], total_found=0, pages_scraped=0, errors=[error_msg])
+
+        tasks = [
+            search_site(source, scraper)
+            for source, scraper in self.scrapers.items()
+            if source in criteria.sources
+        ]
+
+        await asyncio.gather(*tasks)
+
+        # Collect all jobs
+        for source, result in results.items():
+            self.all_jobs.extend(result.jobs)
+
+        # Save raw jobs
+        self._save_jobs_jsonl(self.all_jobs, self.output_dir / "recon" / "jobs_raw.jsonl")
+
+        # Deduplicate
+        deduped_jobs = self._deduplicate_jobs(self.all_jobs)
+        self._save_jobs_jsonl(deduped_jobs, self.output_dir / "recon" / "jobs_deduped.jsonl")
+
+        print(f"\nTotal unique jobs found: {len(deduped_jobs)}")
+        self.all_jobs = deduped_jobs
+
+        return results
+
+    def _deduplicate_jobs(self, jobs: list[Job]) -> list[Job]:
+        """Deduplicate jobs by title + company + source."""
+        seen = set()
+        unique = []
+        for job in jobs:
+            key = (job.title.lower().strip(), job.company.lower().strip(), job.source.value)
+            if key not in seen:
+                seen.add(key)
+                unique.append(job)
+        return unique
+
+    def _save_jobs_jsonl(self, jobs: list[Job], path: Path):
+        """Save jobs to JSONL file."""
+        with open(path, 'w', encoding='utf-8') as f:
+            for job in jobs:
+                f.write(job.to_jsonl() + '\n')
+
+    async def run_job_analysis(self) -> list[Job]:
+        """Analyze job details for all found jobs."""
+        print("\n--- Analyzing job details ---")
+
+        analyzed_jobs = []
+
+        for job in self.all_jobs:
+            try:
+                print(f"  Analyzing: {job.title} at {job.company}")
+                scraper = self.scrapers.get(job.source)
+                if scraper:
+                    detailed_job = await scraper.get_job_detail(job.url)
+                    # Merge with original job data
+                    detailed_job.match_score = job.match_score
+                    detailed_job.cv_version = job.cv_version
+                    detailed_job.status = job.status
+                    analyzed_jobs.append(detailed_job)
+                else:
+                    analyzed_jobs.append(job)
+            except Exception as e:
+                error_msg = f"Analysis failed for {job.job_id}: {e}"
+                print(f"  {error_msg}")
+                self.errors.append(error_msg)
+                analyzed_jobs.append(job)
+
+        # Save analyzed jobs
+        self._save_jobs_jsonl(analyzed_jobs, self.output_dir / "analysis" / "jobs_analyzed.jsonl")
+        self.all_jobs = analyzed_jobs
+
+        return analyzed_jobs
+
+    async def run_matching(self, cv_data: dict, min_score: float = 70.0) -> list[Job]:
+        """Run matching engine to score jobs against CV."""
+        print("\n--- Running matching engine ---")
+
+        # Import matching engine
+        try:
+            from core.matching.engine import MatchingEngine
+            engine = MatchingEngine(cv_data)
+        except ImportError:
+            print("  Matching engine not available, using default scores")
+            for job in self.all_jobs:
+                job.match_score = 75.0  # Default
+            return self.all_jobs
+
+        scored_jobs = []
+        for job in self.all_jobs:
+            try:
+                score_result = engine.calculate_match(job)
+                job.match_score = score_result.overall_score
+                job.raw_data['match_breakdown'] = score_result.breakdown
+
+                # Classify
+                if job.match_score >= 70:
+                    job.status = JobStatus.AUTO_APPLY
+                elif job.match_score >= 50:
+                    job.status = JobStatus.PENDING_REVIEW
+                else:
+                    job.status = JobStatus.REJECTED
+
+                scored_jobs.append(job)
+                print(f"  {job.title} @ {job.company}: {job.match_score:.1f}% -> {job.status.value}")
+
+            except Exception as e:
+                error_msg = f"Matching failed for {job.job_id}: {e}"
+                print(f"  {error_msg}")
+                self.errors.append(error_msg)
+                job.match_score = 0.0
+                job.status = JobStatus.ERROR
+                scored_jobs.append(job)
+
+        # Save scored jobs
+        self._save_jobs_jsonl(scored_jobs, self.output_dir / "matching" / "scored_jobs.jsonl")
+
+        # Save auto-apply queue
+        auto_apply_jobs = [j for j in scored_jobs if j.status == JobStatus.AUTO_APPLY]
+        self._save_jobs_jsonl(auto_apply_jobs, self.output_dir / "matching" / "auto_apply_queue.jsonl")
+
+        self.all_jobs = scored_jobs
+        return scored_jobs
+
+    async def run_tailoring(self) -> list[Job]:
+        """Generate tailored CVs and cover letters for auto-apply jobs."""
+        print("\n--- Generating tailored documents ---")
+
+        auto_apply_jobs = [j for j in self.all_jobs if j.status == JobStatus.AUTO_APPLY]
+
+        try:
+            from core.cv.tailor import CVTailor
+            from core.cover_letter.writer import CoverLetterWriter
+            from core.ats.optimizer import ATSOptimizer
+
+            tailor = CVTailor(self.cv_path)
+            cl_writer = CoverLetterWriter()
+            ats_optimizer = ATSOptimizer()
+
+            for job in auto_apply_jobs:
+                try:
+                    print(f"  Tailoring for: {job.title} at {job.company}")
+
+                    # Generate 3 CV versions
+                    for version in ["v1_technical", "v2_impact", "v3_hybrid"]:
+                        cv_output = self.output_dir / "tailored" / f"cv_{job.job_id}_{version}.pdf"
+                        tailored_cv = tailor.generate(job, version, str(cv_output))
+                        job.cv_version = version
+
+                        # ATS validation
+                        ats_score = ats_optimizer.validate(tailored_cv, job)
+                        if ats_score < 85:
+                            print(f"    Warning: ATS score {ats_score}% for {version}")
+
+                    # Generate cover letter
+                    cl_output = self.output_dir / "tailored" / f"cl_{job.job_id}.pdf"
+                    cl_writer.generate(job, str(cl_output))
+
+                except Exception as e:
+                    print(f"    Tailoring failed for {job.job_id}: {e}")
+                    self.errors.append(f"Tailoring {job.job_id}: {e}")
+
+        except ImportError:
+            print("  Tailoring modules not available")
+
+        return self.all_jobs
+
+    async def run_applications(self, max_applications: int = 10) -> list[Application]:
+        """Submit applications for auto-apply jobs."""
+        print("\n--- Submitting applications ---")
+
+        auto_apply_jobs = [j for j in self.all_jobs if j.status == JobStatus.AUTO_APPLY]
+        auto_apply_jobs = auto_apply_jobs[:max_applications]
+
+        print(f"Processing {len(auto_apply_jobs)} applications...")
+
+        for job in auto_apply_jobs:
+            try:
+                print(f"\n  Applying to: {job.title} at {job.company} ({job.source.value})")
+
+                submitter = self.submitters.get(job.source)
+                if not submitter:
+                    error_msg = f"No submitter for {job.source.value}"
+                    print(f"  {error_msg}")
+                    self.errors.append(error_msg)
+                    job.status = JobStatus.ERROR
+                    continue
+
+                # Determine CV version to use
+                cv_version = job.cv_version or "v1_technical"
+                cv_path = str(self.output_dir / "tailored" / f"cv_{job.job_id}_{cv_version}.pdf")
+                cl_path = str(self.output_dir / "tailored" / f"cl_{job.job_id}.pdf")
+
+                # Submit application
+                result: ApplicationResult = await submitter.apply(job, cv_path, cl_path)
+
+                if result.success and result.application:
+                    self.all_applications.append(result.application)
+                    job.status = JobStatus.APPLIED
+                    job.applied_date = datetime.now()
+                    job.application_id = result.application.application_id
+                    print(f"    SUCCESS: {result.application.application_id}")
+
+                    # Save application log
+                    self._save_application(result.application)
+
+                    # Save evidence
+                    self._save_evidence(job, result)
+
+                else:
+                    job.status = JobStatus.ERROR
+                    print(f"    FAILED: {result.error}")
+                    self.errors.append(f"Apply {job.job_id}: {result.error}")
+
+            except Exception as e:
+                error_msg = f"Application failed for {job.job_id}: {e}"
+                print(f"  {error_msg}")
+                self.errors.append(error_msg)
+                job.status = JobStatus.ERROR
+
+        # Save applications log
+        self._save_applications_log()
+
+        return self.all_applications
+
+    def _save_application(self, application: Application):
+        """Save single application to log."""
+        log_path = self.output_dir / "applications" / "applications_log.jsonl"
+        with open(log_path, 'a', encoding='utf-8') as f:
+            f.write(application.to_jsonl() + '\n')
+
+    def _save_applications_log(self):
+        """Save all applications to log."""
+        log_path = self.output_dir / "applications" / "applications_log.jsonl"
+        with open(log_path, 'w', encoding='utf-8') as f:
+            for app in self.all_applications:
+                f.write(app.to_jsonl() + '\n')
+
+    def _save_evidence(self, job: Job, result: ApplicationResult):
+        """Save application evidence with chain of custody."""
+        import hashlib
+
+        evidence_dir = self.output_dir / "evidence" / "raw" / job.job_id
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+
+        # Save metadata
+        metadata = {
+            "job_id": job.job_id,
+            "source": job.source.value,
+            "title": job.title,
+            "company": job.company,
+            "url": job.url,
+            "applied_date": datetime.now().isoformat(),
+            "application_id": result.application.application_id if result.application else "",
+            "screenshots": result.screenshots,
+            "artifacts": result.artifacts,
+            "confirmation_text": result.confirmation_text,
+            "confirmation_url": result.confirmation_url,
+        }
+
+        metadata_path = evidence_dir / "metadata.json"
+        with open(metadata_path, 'w', encoding='utf-8') as f:
+            json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+        # Calculate and save SHA-256 hashes
+        hashes = {}
+        for file_path in result.screenshots + result.artifacts:
+            if os.path.exists(file_path):
+                with open(file_path, 'rb') as f:
+                    hashes[file_path] = hashlib.sha256(f.read()).hexdigest()
+
+        hash_path = evidence_dir / "hashes.json"
+        with open(hash_path, 'w', encoding='utf-8') as f:
+            json.dump(hashes, f, indent=2)
+
+    async def cleanup(self):
+        """Clean up all resources."""
+        print("\nCleaning up...")
+
+        # Cleanup scrapers
+        for scraper in self.scrapers.values():
+            await scraper.cleanup()
+
+        # Cleanup submitters
+        for submitter in self.submitters.values():
+            await submitter.cleanup()
+
+        # Close browser
+        if self.context:
+            await self.context.close()
+        if self.browser:
+            await self.browser.close()
+        if self.playwright:
+            await self.playwright.stop()
+
+        print("Cleanup complete")
+
+    def generate_report(self) -> str:
+        """Generate a summary report of the pipeline run."""
+        report = []
+        report.append("# Multi-Site Job Application Pipeline Report")
+        report.append(f"Generated: {datetime.now().isoformat()}")
+        report.append("")
+
+        report.append("## Summary")
+        report.append(f"- Total jobs found: {len(self.all_jobs)}")
+        report.append(f"- Applications submitted: {len(self.all_applications)}")
+        report.append(f"- Errors: {len(self.errors)}")
+        report.append("")
+
+        # By source
+        report.append("## Jobs by Source")
+        for source in JobSource:
+            source_jobs = [j for j in self.all_jobs if j.source == source]
+            if source_jobs:
+                auto_apply = [j for j in source_jobs if j.status == JobStatus.APPLIED]
+                report.append(f"- {source.value}: {len(source_jobs)} found, {len(auto_apply)} applied")
+        report.append("")
+
+        # Applications detail
+        if self.all_applications:
+            report.append("## Applications Submitted")
+            for app in self.all_applications:
+                report.append(f"- {app.application_id}: {app.title} @ {app.company} ({app.source.value}) - {app.status.value}")
+            report.append("")
+
+        # Errors
+        if self.errors:
+            report.append("## Errors")
+            for err in self.errors:
+                report.append(f"- {err}")
+
+        return "\n".join(report)
+
+    def save_report(self):
+        """Save report to file."""
+        report = self.generate_report()
+        report_path = self.output_dir / "reports" / f"pipeline_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+        with open(report_path, 'w', encoding='utf-8') as f:
+            f.write(report)
+        return str(report_path)
+
+
+async def run_pipeline(
+    keywords: list[str],
+    locations: list[str],
+    cv_path: str,
+    cover_letter_dir: str = None,
+    output_dir: str = "output",
+    headless: bool = True,
+    max_applications: int = 10,
+    min_match_score: float = 70.0,
+    sources: list[JobSource] = None
+):
+    """Convenience function to run the full pipeline."""
+
+    # Default sources
+    if sources is None:
+        sources = [JobSource.COMPUTRABAJO, JobSource.LABORUM]
+
+    # Create search criteria
+    criteria = SearchCriteria(
+        keywords=keywords,
+        locations=locations,
+        sources=sources,
+        max_pages_per_source=5
+    )
+
+    # Load CV data for matching
+    cv_data = {}
+    if cv_path and os.path.exists(cv_path):
+        try:
+            from core.cv.parser import CVParser
+            parser = CVParser()
+            cv_data = parser.parse(cv_path)
+        except:
+            pass
+
+    # Run pipeline
+    pipeline = MultiSitePipeline(
+        cv_path=cv_path,
+        cover_letter_dir=cover_letter_dir,
+        output_dir=output_dir,
+        headless=headless
+    )
+
+    try:
+        await pipeline.initialize()
+        await pipeline.run_search(criteria)
+        await pipeline.run_job_analysis()
+        await pipeline.run_matching(cv_data, min_match_score)
+        await pipeline.run_tailoring()
+        await pipeline.run_applications(max_applications)
+
+        report_path = pipeline.save_report()
+        print(f"\nReport saved to: {report_path}")
+        print(pipeline.generate_report())
+
+        return pipeline
+
+    finally:
+        await pipeline.cleanup()
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Multi-site job application pipeline")
+    parser.add_argument("--keywords", nargs="+", required=True, help="Job keywords")
+    parser.add_argument("--locations", nargs="+", required=True, help="Job locations")
+    parser.add_argument("--cv", required=True, help="Path to CV file")
+    parser.add_argument("--cover-letter-dir", help="Directory with cover letters")
+    parser.add_argument("--output", default="output", help="Output directory")
+    parser.add_argument("--headless", action="store_true", default=True, help="Run headless")
+    parser.add_argument("--max-applications", type=int, default=10, help="Max applications")
+    parser.add_argument("--min-score", type=float, default=70.0, help="Minimum match score")
+    parser.add_argument("--sources", nargs="+", choices=[s.value for s in JobSource],
+                       default=[JobSource.COMPUTRABAJO.value, JobSource.LABORUM.value])
+
+    args = parser.parse_args()
+
+    sources = [JobSource(s) for s in args.sources]
+
+    asyncio.run(run_pipeline(
+        keywords=args.keywords,
+        locations=args.locations,
+        cv_path=args.cv,
+        cover_letter_dir=args.cover_letter_dir,
+        output_dir=args.output,
+        headless=args.headless,
+        max_applications=args.max_applications,
+        min_match_score=args.min_score,
+        sources=sources
+    ))

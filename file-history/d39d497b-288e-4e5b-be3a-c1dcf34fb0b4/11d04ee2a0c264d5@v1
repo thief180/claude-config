@@ -1,0 +1,400 @@
+﻿//! Chaos Engineering for Resilience Validation
+//!
+//! This module provides chaos engineering capabilities:
+//! - Network chaos (latency, packet loss, partition)
+//! - Resource exhaustion (CPU, memory, disk, network)
+//! - Dependency failure simulation
+//! - Clock drift, timezone changes
+//! - Process kills, container restarts
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::{ValidationTest, TestResult, TestStatus, ValidationConfig, ValidationRunner, ValidationType, TestArtifact, ArtifactType};
+
+/// Chaos experiment types
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChaosType {
+    NetworkLatency, NetworkPacketLoss, NetworkPartition, NetworkCorruption, NetworkDuplication,
+    CpuExhaustion, MemoryExhaustion, DiskExhaustion, DiskIoExhaustion, NetworkExhaustion,
+    ProcessKill, ContainerKill, PodKill, NodeDrain, ServiceRestart,
+    DependencyFailure, DependencyLatency, DependencyTimeout, DependencyError,
+    ClockDrift, TimezoneChange, NtpDesync,
+    DnsFailure, DnsLatency, DnsHijack,
+    TlsExpiration, CertRotation, MfaFailure,
+    ConfigurationChange, FeatureFlagFlip, SecretRotation,
+}
+
+/// Chaos experiment
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChaosExperiment {
+    pub experiment_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub chaos_type: ChaosType,
+    pub target: ChaosTarget,
+    pub parameters: HashMap<String, serde_json::Value>,
+    pub duration: Duration,
+    pub ramp_up: Duration,
+    pub ramp_down: Duration,
+    pub steady_state_checks: Vec<SteadyStateCheck>,
+    pub rollback_on_failure: bool,
+    pub safety_controls: ChaosSafetyControls,
+}
+
+/// Chaos target
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChaosTarget {
+    pub target_type: TargetType,
+    pub selector: TargetSelector,
+    pub namespace: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TargetType { Host, Container, Pod, Service, Node, NetworkInterface, Process, Dependency }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetSelector {
+    pub labels: HashMap<String, String>,
+    pub names: Vec<String>,
+    pub namespaces: Vec<String>,
+    pub all: bool,
+    pub percentage: Option<f64>, // For random subset
+}
+
+/// Steady state check
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteadyStateCheck {
+    pub check_id: String,
+    pub name: String,
+    pub check_type: SteadyStateCheckType,
+    pub query: String,
+    pub threshold: f64,
+    pub operator: CheckOperator,
+    pub interval: Duration,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SteadyStateCheckType { Metric, LogQuery, ApiHealth, Custom(String) }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CheckOperator { GreaterThan, LessThan, Equals, NotEquals, Contains }
+
+/// Chaos safety controls
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChaosSafetyControls {
+    pub require_approval: bool,
+    pub approvers: Vec<String>,
+    pub max_blast_radius: BlastRadius,
+    pub kill_switch: bool,
+    pub max_duration: Duration,
+    pub allowed_hours: Option<(u8, u8)>,
+    pub notify_on_start: bool,
+    pub notify_on_end: bool,
+    pub auto_rollback: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlastRadius { SingleInstance, Service, Namespace, Cluster, Region, Global }
+
+/// Chaos experiment execution
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChaosExecution {
+    pub execution_id: Uuid,
+    pub experiment_id: Uuid,
+    pub status: ChaosExecutionStatus,
+    pub phase: ChaosPhase,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub steady_state_results: HashMap<String, SteadyStateResult>,
+    pub injected_faults: Vec<InjectedFault>,
+    pub observations: Vec<ChaosObservation>,
+    pub rollback_triggered: bool,
+    pub rollback_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChaosExecutionStatus { Pending, Running, Paused, Completed, Failed, RolledBack, Cancelled }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChaosPhase { RampUp, SteadyState, RampDown, Rollback, Cleanup }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteadyStateResult {
+    pub check_id: String, pub passed: bool, pub value: f64, pub threshold: f64,
+    pub timestamp: DateTime<Utc>, pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InjectedFault {
+    pub fault_id: Uuid, pub chaos_type: ChaosType, pub target: String,
+    pub parameters: HashMap<String, serde_json::Value>, pub injected_at: DateTime<Utc>,
+    pub removed_at: Option<DateTime<Utc>>, pub success: bool, pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChaosObservation {
+    pub observation_id: Uuid, pub timestamp: DateTime<Utc>, pub phase: ChaosPhase,
+    pub metric_name: String, pub value: f64, pub baseline_value: Option<f64>,
+    pub deviation: Option<f64>, pub severity: ObservationSeverity, pub notes: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObservationSeverity { Info, Warning, Critical, Fatal }
+
+/// Chaos runner
+pub struct ChaosRunner {
+    experiments: DashMap<Uuid, ChaosExperiment>,
+    executions: DashMap<Uuid, ChaosExecution>,
+    injectors: DashMap<ChaosType, Box<dyn ChaosInjector>>,
+    steady_state_checker: SteadyStateChecker,
+    safety_controller: ChaosSafetyController,
+}
+
+impl ChaosRunner {
+    pub fn new() -> Self {
+        let mut injectors: DashMap<ChaosType, Box<dyn ChaosInjector>> = DashMap::new();
+        injectors.insert(ChaosType::NetworkLatency, Box::new(NetworkChaosInjector));
+        injectors.insert(ChaosType::NetworkPacketLoss, Box::new(NetworkChaosInjector));
+        injectors.insert(ChaosType::NetworkPartition, Box::new(NetworkChaosInjector));
+        injectors.insert(ChaosType::CpuExhaustion, Box::new(ResourceChaosInjector));
+        injectors.insert(ChaosType::MemoryExhaustion, Box::new(ResourceChaosInjector));
+        injectors.insert(ChaosType::ProcessKill, Box::new(ProcessChaosInjector));
+        injectors.insert(ChaosType::DependencyFailure, Box::new(DependencyChaosInjector));
+        injectors.insert(ChaosType::ClockDrift, Box::new(ClockChaosInjector));
+
+        Self { experiments: DashMap::new(), executions: DashMap::new(), injectors, steady_state_checker: SteadyStateChecker::new(), safety_controller: ChaosSafetyController::new() }
+    }
+
+    pub fn add_experiment(&self, experiment: ChaosExperiment) { self.experiments.insert(experiment.experiment_id, experiment); }
+
+    pub fn get_experiment(&self, experiment_id: &Uuid) -> Option<ChaosExperiment> { self.experiments.get(experiment_id).map(|e| e.clone()) }
+
+    pub async fn run_experiment(&self, experiment_id: &Uuid) -> Result<ChaosExecution> {
+        let experiment = self.get_experiment(experiment_id).ok_or_else(|| anyhow::anyhow!("Experiment not found"))?;
+
+        if experiment.safety_controls.require_approval {
+            // Would request approval
+        }
+
+        let execution_id = Uuid::new_v4();
+        let mut execution = ChaosExecution {
+            execution_id, experiment_id: *experiment_id, status: ChaosExecutionStatus::Running,
+            phase: ChaosPhase::RampUp, started_at: Utc::now(), completed_at: None,
+            steady_state_results: HashMap::new(), injected_faults: Vec::new(),
+            observations: Vec::new(), rollback_triggered: false, rollback_reason: None,
+        };
+
+        self.executions.insert(execution_id, execution.clone());
+
+        // Ramp up
+        tokio::time::sleep(experiment.ramp_up).await;
+
+        // Inject faults
+        for target in self.resolve_targets(&experiment.target).await? {
+            if self.safety_controller.check_kill_switch() { break; }
+
+            let injector = self.injectors.get(&experiment.chaos_type);
+            if injector.is_none() { continue; }
+
+            let fault = InjectedFault {
+                fault_id: Uuid::new_v4(), chaos_type: experiment.chaos_type, target: target.clone(),
+                parameters: experiment.parameters.clone(), injected_at: Utc::now(),
+                removed_at: None, success: false, error: None,
+            };
+
+            match injector.unwrap().inject(&target, &experiment.parameters).await {
+                Ok(_) => { fault.success = true; }
+                Err(e) => { fault.error = Some(e.to_string()); }
+            }
+
+            execution.injected_faults.push(fault);
+        }
+
+        // Steady state
+        execution.phase = ChaosPhase::SteadyState;
+        let steady_start = Utc::now();
+        while Utc::now() - steady_start < experiment.duration {
+            if self.safety_controller.check_kill_switch() { break; }
+
+            // Run steady state checks
+            for check in &experiment.steady_state_checks {
+                let result = self.steady_state_checker.run_check(check).await?;
+                execution.steady_state_results.insert(check.check_id.clone(), result.clone());
+
+                if !result.passed && experiment.rollback_on_failure {
+                    execution.rollback_triggered = true;
+                    execution.rollback_reason = Some(format!("Steady state check {} failed", check.check_id));
+                    break;
+                }
+
+                // Record observations
+                execution.observations.push(ChaosObservation {
+                    observation_id: Uuid::new_v4(), timestamp: Utc::now(), phase: ChaosPhase::SteadyState,
+                    metric_name: check.name.clone(), value: result.value, baseline_value: Some(check.threshold),
+                    deviation: Some((result.value - check.threshold).abs()), severity: if result.passed { ObservationSeverity::Info } else { ObservationSeverity::Warning }, notes: format!("Check {}", if result.passed { "passed" } else { "failed" }),
+                });
+            }
+
+            if execution.rollback_triggered { break; }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+
+        // Ramp down / rollback
+        execution.phase = if execution.rollback_triggered { ChaosPhase::Rollback } else { ChaosPhase::RampDown };
+
+        for fault in &mut execution.injected_faults {
+            if fault.success {
+                if let Some(injector) = self.injectors.get(&fault.chaos_type) {
+                    let _ = injector.unwrap().remove(&fault.target, &fault.parameters).await;
+                    fault.removed_at = Some(Utc::now());
+                }
+            }
+        }
+
+        if execution.rollback_triggered { execution.phase = ChaosPhase::Cleanup; }
+        tokio::time::sleep(experiment.ramp_down).await;
+
+        execution.status = if execution.rollback_triggered { ChaosExecutionStatus::RolledBack } else { ChaosExecutionStatus::Completed };
+        execution.completed_at = Some(Utc::now());
+        execution.phase = ChaosPhase::Cleanup;
+
+        self.executions.insert(execution_id, execution.clone());
+        Ok(execution)
+    }
+
+    async fn resolve_targets(&self, target: &ChaosTarget) -> Result<Vec<String>> {
+        // Would resolve actual targets based on selector
+        Ok(vec!["target-1".to_string()])
+    }
+}
+
+/// Chaos injector trait
+#[async_trait]
+pub trait ChaosInjector: Send + Sync {
+    fn chaos_type(&self) -> ChaosType;
+    async fn inject(&self, target: &str, parameters: &HashMap<String, serde_json::Value>) -> Result<()>;
+    async fn remove(&self, target: &str, parameters: &HashMap<String, serde_json::Value>) -> Result<()>;
+    async fn validate(&self, target: &str, parameters: &HashMap<String, serde_json::Value>) -> Result<()>;
+}
+
+/// Network chaos injector (tc/netem)
+pub struct NetworkChaosInjector;
+#[async_trait] impl ChaosInjector for NetworkChaosInjector {
+    fn chaos_type(&self) -> ChaosType { ChaosType::NetworkLatency }
+    async fn inject(&self, target: &str, params: &HashMap<String, serde_json::Value>) -> Result<()> {
+        // Would use 	c qdisc add dev eth0 root netem delay 100ms loss 10%
+        Ok(())
+    }
+    async fn remove(&self, target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> {
+        // Would use 	c qdisc del dev eth0 root
+        Ok(())
+    }
+    async fn validate(&self, _target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+}
+
+/// Resource chaos injector (stress-ng, cgroups)
+pub struct ResourceChaosInjector;
+#[async_trait] impl ChaosInjector for ResourceChaosInjector {
+    fn chaos_type(&self) -> ChaosType { ChaosType::CpuExhaustion }
+    async fn inject(&self, target: &str, params: &HashMap<String, serde_json::Value>) -> Result<()> {
+        // Would use stress-ng or cgroup limits
+        Ok(())
+    }
+    async fn remove(&self, target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+    async fn validate(&self, _target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+}
+
+/// Process chaos injector
+pub struct ProcessChaosInjector;
+#[async_trait] impl ChaosInjector for ProcessChaosInjector {
+    fn chaos_type(&self) -> ChaosType { ChaosType::ProcessKill }
+    async fn inject(&self, target: &str, params: &HashMap<String, serde_json::Value>) -> Result<()> {
+        // Would use kill signal or container runtime API
+        Ok(())
+    }
+    async fn remove(&self, _target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+    async fn validate(&self, _target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+}
+
+/// Dependency chaos injector (toxiproxy, service mesh)
+pub struct DependencyChaosInjector;
+#[async_trait] impl ChaosInjector for DependencyChaosInjector {
+    fn chaos_type(&self) -> ChaosType { ChaosType::DependencyFailure }
+    async fn inject(&self, target: &str, params: &HashMap<String, serde_json::Value>) -> Result<()> {
+        // Would configure toxiproxy or service mesh fault injection
+        Ok(())
+    }
+    async fn remove(&self, target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+    async fn validate(&self, _target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+}
+
+/// Clock chaos injector
+pub struct ClockChaosInjector;
+#[async_trait] impl ChaosInjector for ClockChaosInjector {
+    fn chaos_type(&self) -> ChaosType { ChaosType::ClockDrift }
+    async fn inject(&self, target: &str, params: &HashMap<String, serde_json::Value>) -> Result<()> {
+        // Would use libfaketime or container time manipulation
+        Ok(())
+    }
+    async fn remove(&self, target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+    async fn validate(&self, _target: &str, _params: &HashMap<String, serde_json::Value>) -> Result<()> { Ok(()) }
+}
+
+/// Steady state checker
+pub struct SteadyStateChecker;
+impl SteadyStateChecker {
+    pub fn new() -> Self { Self }
+    pub async fn run_check(&self, check: &SteadyStateCheck) -> Result<SteadyStateResult> {
+        // Would execute PromQL, log query, or API call
+        Ok(SteadyStateResult { check_id: check.check_id.clone(), passed: true, value: 0.0, threshold: check.threshold, timestamp: Utc::now(), error: None })
+    }
+}
+
+/// Chaos safety controller
+pub struct ChaosSafetyController { kill_switch: Arc<parking_lot::Mutex<bool>>; }
+impl ChaosSafetyController {
+    pub fn new() -> Self { Self { kill_switch: Arc::new(parking_lot::Mutex::new(false)) } }
+    pub fn check_kill_switch(&self) -> bool { *self.kill_switch.lock() }
+    pub fn activate_kill_switch(&self) { *self.kill_switch.lock() = true; }
+}
+
+#[async_trait]
+impl ValidationRunner for ChaosRunner {
+    fn validation_type(&self) -> ValidationType { ValidationType::Chaos }
+
+    async fn run_test(&self, test: &ValidationTest, config: &ValidationConfig) -> Result<TestResult> {
+        let experiment_id = test.metadata.get("experiment_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok());
+        if experiment_id.is_none() { return Err(anyhow::anyhow!("No experiment specified")); }
+
+        let execution = self.run_experiment(&experiment_id.unwrap()).await?;
+
+        let passed = execution.status == ChaosExecutionStatus::Completed && !execution.rollback_triggered;
+        let steady_state_passed = execution.steady_state_results.values().all(|r| r.passed);
+
+        Ok(TestResult {
+            test_id: test.test_id, execution_id: execution.execution_id, status: if passed { TestStatus::Passed } else { TestStatus::Failed },
+            started_at: execution.started_at, completed_at: execution.completed_at, duration: execution.completed_at.map(|c| c.signed_duration_since(execution.started_at).to_std().ok()).flatten(),
+            score: if steady_state_passed { Some(1.0) } else { Some(0.0) },
+            details: serde_json::to_value(&execution)?, errors: if !passed { vec!["Chaos experiment failed or rolled back".to_string()] } else { Vec::new() },
+            warnings: if execution.rollback_triggered { vec!["Experiment rolled back due to steady state violation".to_string()] } else { Vec::new() },
+            artifacts: Vec::new(),
+        })
+    }
+
+    async fn validate_setup(&self) -> Result<()> { Ok(()) }
+    async fn cleanup(&self) -> Result<()> { Ok(()) }
+}
+
+#[cfg(test)] mod tests { use super::*; #[tokio::test] async fn test_chaos_runner_creation() { let runner = ChaosRunner::new(); assert!(runner.injectors.len() >= 5); } }

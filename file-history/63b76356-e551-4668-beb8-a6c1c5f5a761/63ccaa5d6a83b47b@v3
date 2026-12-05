@@ -1,0 +1,338 @@
+import { randomUUID } from 'crypto';
+import { writeFile, mkdir } from 'fs/promises';
+import { join } from 'path';
+import { spawn } from 'child_process';
+import { queries } from './db.js';
+
+export interface RunComfyModel {
+  id: string;
+  name: string;
+  description: string;
+  speed: 'fast' | 'medium' | 'slow';
+  quality: 'good' | 'great' | 'excellent';
+  type: 'text-to-image' | 'image-to-image';
+}
+
+export const RUNCOMFY_MODELS: Record<string, RunComfyModel> = {
+  'flux-2-klein-9b': {
+    id: 'blackforestlabs/flux-2-klein/9b/text-to-image',
+    name: 'FLUX 2 Klein 9B',
+    description: 'Default: Fast, high-quality, great prompt adherence',
+    speed: 'fast',
+    quality: 'excellent',
+    type: 'text-to-image'
+  },
+  'flux-2-klein-4b': {
+    id: 'blackforestlabs/flux-2-klein/4b/text-to-image',
+    name: 'FLUX 2 Klein 4B',
+    description: 'Faster, lighter variant',
+    speed: 'fast',
+    quality: 'great',
+    type: 'text-to-image'
+  },
+  'flux-2-pro': {
+    id: 'blackforestlabs/flux-2-pro/text-to-image',
+    name: 'FLUX 2 Pro',
+    description: 'Maximum quality FLUX 2',
+    speed: 'slow',
+    quality: 'excellent',
+    type: 'text-to-image'
+  },
+  'flux-2-dev': {
+    id: 'blackforestlabs/flux-2-dev/text-to-image',
+    name: 'FLUX 2 Dev',
+    description: 'Open weights, high quality',
+    speed: 'medium',
+    quality: 'excellent',
+    type: 'text-to-image'
+  },
+  'gpt-image-2': {
+    id: 'openai/gpt-image-2/text-to-image',
+    name: 'GPT Image 2',
+    description: 'Best for typography, text rendering, UI design',
+    speed: 'medium',
+    quality: 'excellent',
+    type: 'text-to-image'
+  },
+  'nano-banana-2': {
+    id: 'google/nano-banana-2/text-to-image',
+    name: 'Nano Banana 2 (Google)',
+    description: 'Sub-second speed, decent quality',
+    speed: 'fast',
+    quality: 'great',
+    type: 'text-to-image'
+  },
+  'seedream-5-lite': {
+    id: 'bytedance/seedream-5/lite/text-to-image',
+    name: 'Seedream 5 Lite',
+    description: 'Photorealistic portraits, fast',
+    speed: 'fast',
+    quality: 'great',
+    type: 'text-to-image'
+  },
+  'seedream-5': {
+    id: 'bytedance/seedream-5/text-to-image',
+    name: 'Seedream 5',
+    description: 'High-quality photorealism',
+    speed: 'medium',
+    quality: 'excellent',
+    type: 'text-to-image'
+  },
+  'dreamina-4': {
+    id: 'bytedance/dreamina-4/text-to-image',
+    name: 'Dreamina 4.0',
+    description: 'Creative, artistic styles',
+    speed: 'medium',
+    quality: 'great',
+    type: 'text-to-image'
+  },
+  'qwen-image': {
+    id: 'alibaba/qwen-image/text-to-image',
+    name: 'Qwen Image',
+    description: 'Multilingual, strong Chinese prompt support',
+    speed: 'medium',
+    quality: 'great',
+    type: 'text-to-image'
+  },
+  'z-image-turbo': {
+    id: 'alibaba/z-image-turbo/text-to-image',
+    name: 'Z-Image Turbo',
+    description: 'Ultra-fast iteration',
+    speed: 'fast',
+    quality: 'good',
+    type: 'text-to-image'
+  },
+  'wan-2-7': {
+    id: 'alibaba/wan-2-7/text-to-image',
+    name: 'Wan 2.7',
+    description: 'Video-to-image, temporal consistency',
+    speed: 'slow',
+    quality: 'great',
+    type: 'text-to-image'
+  },
+} as const;
+
+export type RunComfyModelKey = keyof typeof RUNCOMFY_MODELS;
+
+export interface RunComfyOptions {
+  width?: number;
+  height?: number;
+  steps?: number;
+  guidance?: number;
+  seed?: number;
+  negativePrompt?: number;
+}
+
+export interface GeneratedImage {
+  url: string;
+  width: number;
+  height: number;
+  model: RunComfyModelKey;
+  prompt: string;
+  provider: 'runcomfy';
+}
+
+function getRunComfyToken(): string | undefined {
+  return process.env.RUNCOMFY_TOKEN;
+}
+
+function getRunComfyCliPath(): string {
+  return process.env.RUNCOMFY_CLI_PATH || 'runcomfy';
+}
+
+async function runRunComfyCommand(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+  return new Promise((resolve, reject) => {
+    const cliPath = getRunComfyCliPath();
+    console.log(`[RunComfy] Ejecutando: ${cliPath} ${args.join(' ')}`);
+
+    const child = spawn(cliPath, args, {
+      env: {
+        ...process.env,
+        RUNCOMFY_TOKEN: getRunComfyToken() || '',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout?.on('data', (data) => {
+      stdout += data.toString();
+    });
+
+    child.stderr?.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    child.on('close', (code) => {
+      resolve({ stdout, stderr, code: code || 0 });
+    });
+
+    child.on('error', (err) => {
+      reject(err);
+    });
+
+    setTimeout(() => {
+      child.kill('SIGTERM');
+      reject(new Error('RunComfy command timeout (300s)'));
+    }, 300000);
+  });
+}
+
+export async function checkRunComfyAvailable(): Promise<boolean> {
+  const token = getRunComfyToken();
+  if (!token) {
+    console.log('[RunComfy] RUNCOMFY_TOKEN no configurado');
+    return false;
+  }
+
+  try {
+    const result = await runRunComfyCommand(['--version']);
+    if (result.code === 0) {
+      console.log('[RunComfy] CLI disponible:', result.stdout.trim());
+      return true;
+    }
+    console.log('[RunComfy] CLI no responde correctamente:', result.stderr);
+    return false;
+  } catch (e: any) {
+    console.log('[RunComfy] CLI no disponible:', e.message);
+    return false;
+  }
+}
+
+export async function generateImageRunComfy(
+  prompt: string,
+  modelKey: RunComfyModelKey = 'flux-2-klein-9b',
+  options: RunComfyOptions = {}
+): Promise<GeneratedImage | null> {
+  const token = getRunComfyToken();
+  if (!token) {
+    console.log('[RunComfy] RUNCOMFY_TOKEN no configurado');
+    return null;
+  }
+
+  const model = RUNCOMFY_MODELS[modelKey];
+  if (!model) {
+    console.error(`[RunComfy] Modelo desconocido: ${modelKey}`);
+    return null;
+  }
+
+  const width = Math.min(Math.max(options.width || 1024, 256), 2048);
+  const height = Math.min(Math.max(options.height || 1024, 256), 2048);
+  const steps = options.steps || 20;
+  const guidance = options.guidance || 7.5;
+  const seed = options.seed || Math.floor(Math.random() * 1000000);
+
+  console.log(`[RunComfy] Generando imagen: model=${model.id}, prompt="${prompt.slice(0,50)}...", size=${width}x${height}, steps=${steps}, guidance=${guidance}, seed=${seed}`);
+
+  try {
+    const outputDir = join(process.cwd(), 'public', 'images');
+    await mkdir(outputDir, { recursive: true });
+
+    const id = randomUUID();
+    const outputPath = join(outputDir, `${id}.png`);
+
+    // Build JSON input for RunComfy CLI
+    const inputJson = JSON.stringify({
+      prompt,
+      width,
+      height,
+      steps,
+      guidance_scale: guidance,
+      seed,
+    });
+
+    const args = [
+      'run',
+      model.id,
+      '--input', inputJson,
+      '--output-dir', outputDir,
+    ];
+
+    const result = await runRunComfyCommand(args);
+
+    if (result.code !== 0) {
+      console.error(`[RunComfy] Error (código ${result.code}):`, result.stderr);
+      return null;
+    }
+
+    // Parse output to get the image URL
+    // Output format: { "images": ["https://..."] }
+    let imageUrl: string | null = null;
+    try {
+      const output = JSON.parse(result.stdout.trim());
+      if (output.images && output.images.length > 0) {
+        imageUrl = output.images[0];
+      }
+    } catch {
+      // Try to extract URL from stdout
+      const urlMatch = result.stdout.match(/https?:\/\/[^\s"]+/);
+      if (urlMatch) {
+        imageUrl = urlMatch[0];
+      }
+    }
+
+    if (!imageUrl) {
+      console.error('[RunComfy] No se pudo extraer URL de la imagen:', result.stdout);
+      return null;
+    }
+
+    console.log(`[RunComfy] Imagen generada, descargando de: ${imageUrl}`);
+
+    // Download the image
+    const response = await fetch(imageUrl);
+    if (!response.ok) {
+      console.error(`[RunComfy] Error descargando imagen: ${response.status}`);
+      return null;
+    }
+
+    const buffer = await response.arrayBuffer();
+    await writeFile(outputPath, Buffer.from(buffer));
+
+    // Verify file was created
+    const fs = await import('fs/promises');
+    try {
+      await fs.access(outputPath);
+    } catch {
+      console.error('[RunComfy] Archivo no se guardó correctamente:', outputPath);
+      return null;
+    }
+
+    const finalUrl = `/images/${id}.png`;
+    console.log(`[RunComfy] Imagen guardada: ${finalUrl}`);
+
+    return {
+      url: finalUrl,
+      width,
+      height,
+      model: modelKey,
+      prompt,
+      provider: 'runcomfy'
+    };
+  } catch (e: any) {
+    console.error('[RunComfy] Error:', e.message);
+    return null;
+  }
+}
+
+export async function saveImageRecord(
+  userId: string,
+  sessionId: string | null,
+  prompt: string,
+  model: RunComfyModelKey,
+  url: string,
+  width: number,
+  height: number
+): Promise<string> {
+  const id = randomUUID();
+  queries.saveImage.run(id, userId, sessionId, prompt, model, url, width, height);
+  return id;
+}
+
+export function getModelInfo(model: RunComfyModelKey) {
+  return RUNCOMFY_MODELS[model];
+}
+
+export function getAllModels(): RunComfyModel[] {
+  return Object.values(RUNCOMFY_MODELS);
+}

@@ -1,0 +1,211 @@
+# Perfume Marketing Automation — Environment Variables Template
+# Copy this file to .env and fill in your actual values
+# NEVER commit .env to version control!
+
+# =============================================================================
+# META API CREDENTIALS (Required)
+# Get these from: https://developers.facebook.com/apps/
+# =============================================================================
+
+# Instagram Graph API
+INSTAGRAM_APP_ID=your_instagram_app_id
+INSTAGRAM_APP_SECRET=your_instagram_app_secret
+INSTAGRAM_ACCESS_TOKEN=your_long_lived_instagram_access_token
+INSTAGRAM_BUSINESS_ACCOUNT_ID=your_instagram_business_account_id
+
+# Facebook Marketing API
+FACEBOOK_APP_ID=your_facebook_app_id
+FACEBOOK_APP_SECRET=your_facebook_app_secret
+FACEBOOK_ACCESS_TOKEN=your_long_lived_facebook_access_token
+FACEBOOK_AD_ACCOUNT_ID=act_your_ad_account_id
+
+# Webhook Verification (for Meta webhooks)
+META_WEBHOOK_VERIFY_TOKEN=your_webhook_verify_token
+META_APP_SECRET=your_meta_app_secret_for_webhook_signature
+
+# =============================================================================
+# DATABASE (Required)
+# =============================================================================
+
+# PostgreSQL connection string
+# Format: postgresql://user:password@host:port/database
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perfume_marketing
+
+# Connection pool settings
+DATABASE_POOL_SIZE=20
+DATABASE_MAX_OVERFLOW=10
+DATABASE_POOL_TIMEOUT=30
+DATABASE_POOL_RECYCLE=3600
+
+# =============================================================================
+# REDIS (Required)
+# =============================================================================
+
+# Redis connection string
+# Format: redis://[:password]@host:port/db
+REDIS_URL=redis://localhost:6379/0
+
+# Redis cluster (if using cluster mode)
+# REDIS_CLUSTER_NODES=host1:port1,host2:port2,host3:port3
+
+# Rate limiting Redis (separate instance recommended for production)
+RATE_LIMIT_REDIS_URL=redis://localhost:6379/1
+
+# =============================================================================
+# CLAUDE CLI INTEGRATION (Required)
+# =============================================================================
+
+# Path to Claude CLI binary
+CLAUDE_CLI_PATH=claude
+
+# Model to use for content generation
+CLAUDE_MODEL=claude-3-5-sonnet-20241022
+
+# Maximum tokens per generation
+CLAUDE_MAX_TOKENS=8192
+
+# Temperature for generation (0.0-1.0)
+CLAUDE_TEMPERATURE=0.7
+
+# Timeout for Claude CLI calls (seconds)
+CLAUDE_TIMEOUT=120
+
+# =============================================================================
+# APPLICATION SETTINGS
+# =============================================================================
+
+# Environment: development, staging, production
+ENVIRONMENT=development
+
+# API server settings
+API_HOST=0.0.0.0
+API_PORT=8000
+API_WORKERS=4
+API_LOG_LEVEL=INFO
+
+# Worker settings
+WORKER_CONCURRENCY=4
+WORKER_PREFETCH_COUNT=10
+
+# Scheduler settings
+SCHEDULER_TIMEZONE=UTC
+SCHEDULER_DAILY_GENERATION_HOUR=6
+SCHEDULER_PUBLISH_START_HOUR=9
+SCHEDULER_PUBLISH_END_HOUR=18
+
+# =============================================================================
+# COMPLIANCE SETTINGS (Required - Non-Negotiable)
+# =============================================================================
+
+# FTC Disclosure tags (MUST be present on all promotional content)
+FTC_DISCLOSURE_TAGS=#ad #sponsored
+
+# GDPR Consent Required
+GDPR_CONSENT_REQUIRED=true
+
+# Brand Safety Mode: strict, moderate, permissive
+BRAND_SAFETY_MODE=strict
+
+# Medical Claims Detection: true/false
+MEDICAL_CLAIMS_DETECTION=true
+
+# =============================================================================
+# RATE LIMITING (Enforced by Hooks)
+# =============================================================================
+
+# Instagram Graph API Limits
+IG_API_HOURLY_LIMIT=200
+IG_API_DAILY_LIMIT=4800
+
+# Facebook Marketing API Limits
+FB_API_HOURLY_LIMIT=200
+FB_API_DAILY_LIMIT=5000
+
+# Token Bucket Settings
+RATE_LIMIT_REFILL_RATE=0.05  # tokens per second
+RATE_LIMIT_BURST_CAPACITY=10
+
+# =============================================================================
+# OBSERVABILITY
+# =============================================================================
+
+# OpenTelemetry
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+OTEL_SERVICE_NAME=perfume-marketing
+OTEL_RESOURCE_ATTRIBUTES=service.name=perfume-marketing,deployment.environment=development
+
+# Prometheus
+PROMETHEUS_PUSH_GATEWAY=http://localhost:9091
+PROMETHEUS_JOB_NAME=perfume-marketing
+
+# Grafana
+GRAFANA_API_KEY=your_grafana_api_key
+GRAFANA_URL=http://localhost:3000
+
+# Logging
+LOG_LEVEL=INFO
+LOG_FORMAT=json
+LOG_FILE=logs/content_operations.log
+
+# =============================================================================
+# EMAIL / NOTIFICATIONS (Optional)
+# =============================================================================
+
+# SMTP Settings (for alerts)
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=your_email@gmail.com
+SMTP_PASSWORD=your_app_password
+SMTP_FROM=alerts@perfume-marketing.internal
+SMTP_TO=team@perfume-marketing.internal
+
+# Slack Webhook (for alerts)
+SLACK_WEBHOOK_URL=https://hooks.slack.com/services/XXX/YYY/ZZZ
+
+# PagerDuty (for P0 alerts)
+PAGERDUTY_INTEGRATION_KEY=your_pagerduty_key
+
+# =============================================================================
+# STORAGE / BACKUPS (Optional)
+# =============================================================================
+
+# Cloud Storage for evidence backup
+GCS_BUCKET=perfume-marketing-evidence
+GCS_PROJECT_ID=your-gcp-project-id
+GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
+
+# AWS S3 (alternative)
+# AWS_S3_BUCKET=perfume-marketing-evidence
+# AWS_ACCESS_KEY_ID=your_access_key
+# AWS_SECRET_ACCESS_KEY=your_secret_key
+# AWS_REGION=us-central1
+
+# =============================================================================
+# FEATURE FLAGS
+# =============================================================================
+
+# Enable/disable features
+ENABLE_AB_TESTING=true
+ENABLE_SEASONAL_REFRESH=true
+ENABLE_BOT_DETECTION=true
+ENABLE_AUTO_RETRY=true
+ENABLE_CIRCUIT_BREAKER=true
+ENABLE_WEBHOOK_PROCESSING=true
+
+# =============================================================================
+# DEVELOPMENT OVERRIDES (Only for local development)
+# =============================================================================
+
+# Mock Meta API calls (for testing without real credentials)
+MOCK_META_API=false
+
+# Skip brand safety validation (DANGEROUS - only for local testing)
+SKIP_BRAND_SAFETY=false
+
+# Skip rate limit validation (DANGEROUS - only for local testing)
+SKIP_RATE_LIMITS=false
+
+# Debug mode
+DEBUG=false
+PYTHONPATH=/app/src

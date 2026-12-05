@@ -1,0 +1,802 @@
+"""
+Instagram Graph API Client
+Async client for media, insights, comments, stories, reels operations.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import mimetypes
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any, AsyncIterator, Literal
+from uuid import uuid4
+
+import httpx
+from pydantic import BaseModel, Field
+
+from .auth import InstagramAuth, TokenData
+from .models import (
+    Comment,
+    CommentType,
+    Hashtag,
+    HashtagStatus,
+    Insight,
+    InsightMetric,
+    InsightPeriod,
+    Media,
+    MediaStatus,
+    MediaType,
+    StoryMention,
+    StoryReply,
+    User,
+    WebhookEvent,
+    WebhookEventType,
+    log_evidence,
+)
+from .rate_limiter import MultiTierRateLimiter, RateLimitContext, create_instagram_limiter
+
+
+class MediaPublishRequest(BaseModel):
+    """Request to publish media"""
+    media_type: MediaType
+    media_url: str | None = None  # For image/video URL
+    video_url: str | None = None  # For Reels video URL
+    caption: str | None = None
+    location_id: str | None = None
+    user_tags: list[dict[str, Any]] = Field(default_factory=list)
+    product_tags: list[dict[str, Any]] = Field(default_factory=list)
+    collaborators: list[str] = Field(default_factory=list)  # Usernames
+    is_carousel_item: bool = False
+    carousel_items: list[str] = Field(default_factory=list)  # Container IDs for carousel
+    share_to_feed: bool = True
+    thumb_offset: int | None = None  # For video thumbnail
+
+
+class MediaContainer(BaseModel):
+    """Media container response"""
+    id: str
+    status: str  # EXPIRED, PUBLISHED, IN_PROGRESS, ERROR
+    media_type: MediaType | None = None
+
+
+class InsightsRequest(BaseModel):
+    """Request for insights"""
+    metrics: list[InsightMetric]
+    period: InsightPeriod = InsightPeriod.DAY
+    since: datetime | None = None
+    until: datetime | None = None
+    breakdown: list[str] = Field(default_factory=list)  # age, gender, country, etc.
+    metric_type: Literal["media", "user", "story"] = "media"
+
+
+class CommentFilter(BaseModel):
+    """Filter for listing comments"""
+    since: datetime | None = None
+    until: datetime | None = None
+    order: Literal["chronological", "reverse_chronological"] = "reverse_chronological"
+    filter: Literal["all", "hidden", "replied"] = "all"
+    limit: int = 50
+
+
+class HashtagSearchResult(BaseModel):
+    """Hashtag search results"""
+    hashtag: Hashtag
+    top_media: list[Media] = Field(default_factory=list)
+    recent_media: list[Media] = Field(default_factory=list)
+
+
+class InstagramClient:
+    """
+    Instagram Graph API client with rate limiting, retries, and structured logging.
+    """
+
+    def __init__(
+        self,
+        auth: InstagramAuth,
+        rate_limiter: MultiTierRateLimiter | None = None,
+        base_url: str = "https://graph.facebook.com/v20.0",
+        timeout: float = 30.0,
+        max_retries: int = 3,
+        retry_delay: float = 1.0,
+    ):
+        self.auth = auth
+        self.rate_limiter = rate_limiter or create_instagram_limiter()
+        self.base_url = base_url
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_delay = retry_delay
+        self._client: httpx.AsyncClient | None = None
+        self._ig_user_id: str | None = None
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout, connect=10.0),
+                headers={"User-Agent": "PerfumeMarketingBot/1.0"},
+            )
+        return self._client
+
+    async def close(self) -> None:
+        if self._client:
+            await self._client.aclose()
+            self._client = None
+
+    async def _get_token(self) -> TokenData:
+        """Get valid Instagram access token."""
+        token = await self.auth.get_valid_instagram_token()
+        if not token:
+            raise ValueError("No valid Instagram token available. Run OAuth flow first.")
+        return token
+
+    async def _get_ig_user_id(self) -> str:
+        """Get Instagram Business Account ID."""
+        if self._ig_user_id:
+            return self._ig_user_id
+
+        token = await self._get_token()
+        params = {"fields": "id", "access_token": token.access_token}
+        response = await self.client.get(f"{self.base_url}/me", params=params)
+        response.raise_for_status()
+        data = response.json()
+
+        # For Instagram, we need the Instagram Business Account ID
+        # This is typically linked via a Facebook Page
+        if "instagram_business_account" in data:
+            self._ig_user_id = data["instagram_business_account"]["id"]
+        else:
+            self._ig_user_id = data["id"]
+
+        return self._ig_user_id
+
+    async def _request(
+        self,
+        method: str,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
+        token: TokenData | None = None,
+        rate_limit_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Make authenticated request with rate limiting and retries."""
+        if token is None:
+            token = await self._get_token()
+
+        if params is None:
+            params = {}
+        params["access_token"] = token.access_token
+
+        # Rate limiting
+        identifier = rate_limit_key or (await self._get_ig_user_id())
+        endpoint_path = endpoint.lstrip("/")
+
+        async with RateLimitContext(self.rate_limiter, identifier, endpoint_path):
+            for attempt in range(self.max_retries):
+                try:
+                    response = await self.client.request(
+                        method,
+                        f"{self.base_url}{endpoint}",
+                        params=params,
+                        data=data,
+                        files=files,
+                    )
+
+                    if response.status_code == 429:
+                        # Rate limited - wait and retry
+                        retry_after = int(response.headers.get("Retry-After", self.retry_delay * (2 ** attempt)))
+                        await asyncio.sleep(min(retry_after, 60))
+                        continue
+
+                    response.raise_for_status()
+                    return response.json()
+
+                except httpx.HTTPStatusError as e:
+                    if e.response.status_code >= 500 and attempt < self.max_retries - 1:
+                        await asyncio.sleep(self.retry_delay * (2 ** attempt))
+                        continue
+                    raise
+
+                except httpx.RequestError as e:
+                    if attempt < self.max_retries - 1:
+                        await asyncio.sleep(self.retry_delay * (2 ** attempt))
+                        continue
+                    raise
+
+            raise RuntimeError(f"Max retries exceeded for {method} {endpoint}")
+
+    async def _paginate(
+        self,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        limit: int = 100,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Paginate through API results."""
+        if params is None:
+            params = {}
+        params["limit"] = min(limit, 100)
+
+        while True:
+            data = await self._request("GET", endpoint, params=params)
+            yield data
+
+            if "paging" in data and "next" in data["paging"]:
+                # Parse next URL for params
+                next_url = data["paging"]["next"]
+                parsed = httpx.URL(next_url)
+                params = dict(parsed.params)
+            else:
+                break
+
+    # ==================== USER / ACCOUNT ====================
+
+    async def get_user(self, user_id: str | None = None, fields: list[str] | None = None) -> User:
+        """Get user/profile information."""
+        if user_id is None:
+            user_id = await self._get_ig_user_id()
+
+        default_fields = [
+            "id", "username", "name", "profile_picture_url",
+            "followers_count", "follows_count", "media_count",
+            "biography", "website", "is_business_account", "is_verified",
+        ]
+        params = {"fields": ",".join(fields or default_fields)}
+
+        data = await self._request("GET", f"/{user_id}", params=params)
+        return User(**data)
+
+    async def get_account_insights(
+        self,
+        metrics: list[InsightMetric],
+        period: InsightPeriod = InsightPeriod.DAY,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> list[Insight]:
+        """Get account-level insights."""
+        user_id = await self._get_ig_user_id()
+        params = {
+            "metric": ",".join(m.value for m in metrics),
+            "period": period.value,
+        }
+        if since:
+            params["since"] = int(since.timestamp())
+        if until:
+            params["until"] = int(until.timestamp())
+
+        data = await self._request("GET", f"/{user_id}/insights", params=params)
+
+        insights = []
+        for item in data.get("data", []):
+            for value in item.get("values", []):
+                insights.append(Insight(
+                    media_id=None,
+                    metric=InsightMetric(item["name"]),
+                    period=period,
+                    value=value["value"],
+                    start_time=datetime.fromtimestamp(value.get("start_time", 0)) if value.get("start_time") else None,
+                    end_time=datetime.fromtimestamp(value.get("end_time", 0)) if value.get("end_time") else None,
+                ))
+        return insights
+
+    # ==================== MEDIA ====================
+
+    async def create_media_container(self, request: MediaPublishRequest) -> MediaContainer:
+        """Create a media container (first step for publishing)."""
+        user_id = await self._get_ig_user_id()
+        token = await self._get_token()
+
+        # Build parameters based on media type
+        params = {"media_type": request.media_type.value}
+
+        if request.media_type == MediaType.IMAGE:
+            if not request.media_url:
+                raise ValueError("media_url required for IMAGE")
+            params["image_url"] = request.media_url
+
+        elif request.media_type == MediaType.VIDEO:
+            if not request.media_url:
+                raise ValueError("media_url required for VIDEO")
+            params["video_url"] = request.media_url
+            if request.thumb_offset is not None:
+                params["thumb_offset"] = request.thumb_offset
+
+        elif request.media_type == MediaType.REELS:
+            if not request.video_url:
+                raise ValueError("video_url required for REELS")
+            params["video_url"] = request.video_url
+            params["media_type"] = "REELS"
+            if request.thumb_offset is not None:
+                params["thumb_offset"] = request.thumb_offset
+
+        elif request.media_type == MediaType.CAROUSEL_ALBUM:
+            if not request.carousel_items:
+                raise ValueError("carousel_items required for CAROUSEL_ALBUM")
+            params["media_type"] = "CAROUSEL"
+            params["children"] = ",".join(request.carousel_items)
+
+        elif request.media_type == MediaType.STORIES:
+            if not request.media_url and not request.video_url:
+                raise ValueError("media_url or video_url required for STORIES")
+            params["media_type"] = "STORIES"
+            if request.media_url:
+                params["image_url"] = request.media_url
+            if request.video_url:
+                params["video_url"] = request.video_url
+
+        if request.caption:
+            params["caption"] = request.caption
+        if request.location_id:
+            params["location_id"] = request.location_id
+        if request.user_tags:
+            params["user_tags"] = json.dumps(request.user_tags)
+        if request.product_tags:
+            params["product_tags"] = json.dumps(request.product_tags)
+        if request.collaborators:
+            params["collaborators"] = ",".join(request.collaborators)
+        if request.is_carousel_item:
+            params["is_carousel_item"] = "true"
+        if request.share_to_feed is not None:
+            params["share_to_feed"] = str(request.share_to_feed).lower()
+
+        data = await self._request("POST", f"/{user_id}/media", data=params, token=token)
+        return MediaContainer(**data)
+
+    async def publish_media(self, container_id: str) -> Media:
+        """Publish a media container."""
+        user_id = await self._get_ig_user_id()
+        token = await self._get_token()
+
+        data = await self._request(
+            "POST",
+            f"/{user_id}/media_publish",
+            data={"creation_id": container_id},
+            token=token,
+        )
+
+        media_id = data["id"]
+        return await self.get_media(media_id)
+
+    async def get_media(self, media_id: str, fields: list[str] | None = None) -> Media:
+        """Get media by ID."""
+        default_fields = [
+            "id", "media_type", "media_url", "thumbnail_url", "permalink",
+            "caption", "timestamp", "like_count", "comments_count",
+            "save_count", "share_count", "video_view_count",
+            "reach", "impressions", "engagement",
+            "is_comment_enabled", "location", "children",
+        ]
+        params = {"fields": ",".join(fields or default_fields)}
+
+        data = await self._request("GET", f"/{media_id}", params=params)
+        return self._parse_media(data)
+
+    async def get_media_list(
+        self,
+        user_id: str | None = None,
+        limit: int = 50,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> list[Media]:
+        """Get list of media for user."""
+        if user_id is None:
+            user_id = await self._get_ig_user_id()
+
+        params = {"limit": limit}
+        if since:
+            params["since"] = int(since.timestamp())
+        if until:
+            params["until"] = int(until.timestamp())
+
+        media_list = []
+        async for page in self._paginate(f"/{user_id}/media", params, limit):
+            for item in page.get("data", []):
+                media_list.append(self._parse_media(item))
+        return media_list
+
+    def _parse_media(self, data: dict[str, Any]) -> Media:
+        """Parse media data from API response."""
+        # Parse children for carousel
+        children = []
+        if "children" in data and "data" in data["children"]:
+            for child in data["children"]["data"]:
+                children.append(self._parse_media(child))
+
+        # Extract hashtags and mentions from caption
+        hashtags = []
+        mentions = []
+        if data.get("caption"):
+            import re
+            hashtags = [h.lstrip("#") for h in re.findall(r"#\w+", data["caption"])]
+            mentions = [m.lstrip("@") for m in re.findall(r"@\w+", data["caption"])]
+
+        return Media(
+            id=data["id"],
+            media_type=MediaType(data["media_type"]),
+            media_url=data.get("media_url"),
+            thumbnail_url=data.get("thumbnail_url"),
+            permalink=data.get("permalink"),
+            caption=data.get("caption"),
+            timestamp=datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00")) if data.get("timestamp") else None,
+            like_count=data.get("like_count", 0),
+            comments_count=data.get("comments_count", 0),
+            save_count=data.get("save_count", 0),
+            share_count=data.get("share_count", 0),
+            video_view_count=data.get("video_view_count", 0),
+            reach=data.get("reach", 0),
+            impressions=data.get("impressions", 0),
+            engagement=data.get("engagement", 0),
+            is_comment_enabled=data.get("is_comment_enabled", True),
+            children=children,
+            hashtags=hashtags,
+            mentions=mentions,
+        )
+
+    async def delete_media(self, media_id: str) -> bool:
+        """Delete media."""
+        await self._request("DELETE", f"/{media_id}")
+        return True
+
+    async def update_media_caption(self, media_id: str, caption: str) -> Media:
+        """Update media caption."""
+        await self._request("POST", f"/{media_id}", data={"caption": caption})
+        return await self.get_media(media_id)
+
+    async def get_media_insights(
+        self,
+        media_id: str,
+        metrics: list[InsightMetric],
+        period: InsightPeriod = InsightPeriod.LIFETIME,
+        breakdown: list[str] | None = None,
+    ) -> list[Insight]:
+        """Get insights for specific media."""
+        params = {
+            "metric": ",".join(m.value for m in metrics),
+            "period": period.value,
+        }
+        if breakdown:
+            params["breakdown"] = ",".join(breakdown)
+
+        data = await self._request("GET", f"/{media_id}/insights", params=params)
+
+        insights = []
+        for item in data.get("data", []):
+            for value in item.get("values", []):
+                insights.append(Insight(
+                    media_id=media_id,
+                    metric=InsightMetric(item["name"]),
+                    period=period,
+                    value=value["value"],
+                    breakdown=value.get("breakdown", {}),
+                    start_time=datetime.fromtimestamp(value.get("start_time", 0)) if value.get("start_time") else None,
+                    end_time=datetime.fromtimestamp(value.get("end_time", 0)) if value.get("end_time") else None,
+                ))
+        return insights
+
+    # ==================== COMMENTS ====================
+
+    async def get_comments(
+        self,
+        media_id: str,
+        filter: CommentFilter | None = None,
+    ) -> list[Comment]:
+        """Get comments on media."""
+        if filter is None:
+            filter = CommentFilter()
+
+        params = {
+            "limit": filter.limit,
+            "order": filter.order,
+            "filter": filter.filter,
+        }
+        if filter.since:
+            params["since"] = int(filter.since.timestamp())
+        if filter.until:
+            params["until"] = int(filter.until.timestamp())
+
+        data = await self._request("GET", f"/{media_id}/comments", params=params)
+        comments = []
+
+        for item in data.get("data", []):
+            user_data = item.get("from", {})
+            user = User(
+                id=user_data.get("id", ""),
+                username=user_data.get("username", ""),
+                name=user_data.get("name"),
+                profile_picture_url=user_data.get("profile_picture_url"),
+            )
+
+            comment = Comment(
+                id=item["id"],
+                media_id=media_id,
+                user=user,
+                text=item["text"],
+                type=CommentType.COMMENT,
+                like_count=item.get("like_count", 0),
+                hidden=item.get("hidden", False),
+                timestamp=datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00")) if item.get("timestamp") else None,
+            )
+            comments.append(comment)
+
+        return comments
+
+    async def reply_to_comment(self, comment_id: str, message: str) -> Comment:
+        """Reply to a comment."""
+        data = await self._request("POST", f"/{comment_id}/replies", data={"message": message})
+
+        # Fetch the created reply
+        reply_data = await self._request("GET", f"/{data['id']}")
+        user_data = reply_data.get("from", {})
+        user = User(
+            id=user_data.get("id", ""),
+            username=user_data.get("username", ""),
+            name=user_data.get("name"),
+            profile_picture_url=user_data.get("profile_picture_url"),
+        )
+
+        return Comment(
+            id=reply_data["id"],
+            media_id="",  # Will be filled by caller
+            parent_id=comment_id,
+            user=user,
+            text=reply_data["text"],
+            type=CommentType.REPLY,
+            timestamp=datetime.fromisoformat(reply_data["timestamp"].replace("Z", "+00:00")) if reply_data.get("timestamp") else None,
+        )
+
+    async def hide_comment(self, comment_id: str) -> bool:
+        """Hide a comment."""
+        await self._request("POST", f"/{comment_id}", data={"hidden": "true"})
+        return True
+
+    async def unhide_comment(self, comment_id: str) -> bool:
+        """Unhide a comment."""
+        await self._request("POST", f"/{comment_id}", data={"hidden": "false"})
+        return True
+
+    async def delete_comment(self, comment_id: str) -> bool:
+        """Delete a comment."""
+        await self._request("DELETE", f"/{comment_id}")
+        return True
+
+    # ==================== HASHTAGS ====================
+
+    async def search_hashtags(self, query: str, limit: int = 30) -> list[Hashtag]:
+        """Search hashtags by query."""
+        user_id = await self._get_ig_user_id()
+        params = {"q": query, "limit": limit}
+
+        data = await self._request("GET", f"/{user_id}/hashtag_search", params=params)
+
+        hashtags = []
+        for item in data.get("data", []):
+            hashtags.append(Hashtag(
+                id=item["id"],
+                name=item["name"],
+                media_count=item.get("media_count", 0),
+            ))
+        return hashtags
+
+    async def get_hashtag_info(self, hashtag_id: str) -> Hashtag:
+        """Get hashtag details."""
+        params = {"fields": "id,name,media_count"}
+        data = await self._request("GET", f"/{hashtag_id}", params=params)
+
+        return Hashtag(
+            id=data["id"],
+            name=data["name"],
+            media_count=data.get("media_count", 0),
+        )
+
+    async def get_hashtag_media(
+        self,
+        hashtag_id: str,
+        type: Literal["top_media", "recent_media"] = "recent_media",
+        limit: int = 50,
+    ) -> list[Media]:
+        """Get media for a hashtag."""
+        params = {"limit": limit, "fields": "id,media_type,media_url,thumbnail_url,permalink,caption,timestamp,like_count,comments_count"}
+
+        data = await self._request("GET", f"/{hashtag_id}/{type}", params=params)
+
+        media_list = []
+        for item in data.get("data", []):
+            media_list.append(self._parse_media(item))
+        return media_list
+
+    # ==================== STORIES ====================
+
+    async def get_stories(self, user_id: str | None = None, limit: int = 100) -> list[Media]:
+        """Get user stories."""
+        if user_id is None:
+            user_id = await self._get_ig_user_id()
+
+        params = {"limit": limit, "fields": "id,media_type,media_url,thumbnail_url,permalink,caption,timestamp"}
+
+        data = await self._request("GET", f"/{user_id}/stories", params=params)
+
+        stories = []
+        for item in data.get("data", []):
+            story = self._parse_media(item)
+            story.media_type = MediaType.STORIES
+            stories.append(story)
+        return stories
+
+    async def get_story_mentions(self, story_id: str) -> list[StoryMention]:
+        """Get mentions in a story."""
+        data = await self._request("GET", f"/{story_id}/mentions")
+
+        mentions = []
+        for item in data.get("data", []):
+            user_data = item.get("mentioned_user", {})
+            user = User(
+                id=user_data.get("id", ""),
+                username=user_data.get("username", ""),
+                name=user_data.get("name"),
+                profile_picture_url=user_data.get("profile_picture_url"),
+            )
+            mentions.append(StoryMention(
+                id=item["id"],
+                media_id=story_id,
+                mentioned_user=user,
+                mention_type=item.get("type", "text"),
+            ))
+        return mentions
+
+    async def get_story_replies(self, story_id: str) -> list[StoryReply]:
+        """Get replies to a story."""
+        data = await self._request("GET", f"/{story_id}/replies")
+
+        replies = []
+        for item in data.get("data", []):
+            user_data = item.get("from", {})
+            user = User(
+                id=user_data.get("id", ""),
+                username=user_data.get("username", ""),
+                name=user_data.get("name"),
+                profile_picture_url=user_data.get("profile_picture_url"),
+            )
+            replies.append(StoryReply(
+                id=item["id"],
+                story_id=story_id,
+                user=user,
+                text=item["text"],
+                timestamp=datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00")) if item.get("timestamp") else None,
+            ))
+        return replies
+
+    async def reply_to_story(self, story_id: str, message: str) -> StoryReply:
+        """Reply to a story (send DM)."""
+        data = await self._request("POST", f"/{story_id}/replies", data={"message": message})
+
+        # Get user info for reply
+        token = await self._get_token()
+        user = await self.get_user(token.access_token)
+
+        return StoryReply(
+            id=data["id"],
+            story_id=story_id,
+            user=user,
+            text=message,
+            replied=True,
+            reply_text=message,
+        )
+
+    # ==================== REELS ====================
+
+    async def create_reel(
+        self,
+        video_url: str,
+        caption: str | None = None,
+        thumb_offset: int | None = None,
+        share_to_feed: bool = True,
+        collaborators: list[str] | None = None,
+    ) -> Media:
+        """Create and publish a Reel."""
+        # Step 1: Create container
+        container = await self.create_media_container(MediaPublishRequest(
+            media_type=MediaType.REELS,
+            video_url=video_url,
+            caption=caption,
+            thumb_offset=thumb_offset,
+            share_to_feed=share_to_feed,
+            collaborators=collaborators or [],
+        ))
+
+        # Step 2: Wait for processing
+        await self._wait_for_container(container.id)
+
+        # Step 3: Publish
+        return await self.publish_media(container.id)
+
+    async def _wait_for_container(self, container_id: str, max_wait: int = 300) -> MediaContainer:
+        """Wait for media container to be ready."""
+        start = asyncio.get_event_loop().time()
+        while asyncio.get_event_loop().time() - start < max_wait:
+            data = await self._request("GET", f"/{container_id}")
+            container = MediaContainer(**data)
+
+            if container.status == "FINISHED":
+                return container
+            elif container.status in ("ERROR", "EXPIRED"):
+                raise RuntimeError(f"Container {container_id} failed with status: {container.status}")
+
+            await asyncio.sleep(5)
+
+        raise TimeoutError(f"Container {container_id} not ready after {max_wait}s")
+
+    # ==================== MEDIA UPLOAD (for local files) ====================
+
+    async def upload_media(
+        self,
+        file_path: str | Path,
+        media_type: MediaType,
+        caption: str | None = None,
+        **kwargs,
+    ) -> Media:
+        """
+        Upload local media file to Instagram.
+        Note: Instagram Graph API requires publicly accessible URLs.
+        This method is a placeholder for integration with a CDN/upload service.
+        """
+        # In production, you would:
+        # 1. Upload file to your CDN/S3
+        # 2. Get public URL
+        # 3. Call create_media_container with the URL
+        # 4. Publish
+
+        # For now, we assume file_path is already a public URL
+        if str(file_path).startswith(("http://", "https://")):
+            container = await self.create_media_container(MediaPublishRequest(
+                media_type=media_type,
+                media_url=str(file_path) if media_type != MediaType.REELS else None,
+                video_url=str(file_path) if media_type == MediaType.REELS else None,
+                caption=caption,
+                **kwargs,
+            ))
+            await self._wait_for_container(container.id)
+            return await self.publish_media(container.id)
+
+        raise NotImplementedError(
+            "Local file upload requires CDN integration. "
+            "Upload file to your storage first, then use the public URL."
+        )
+
+    # ==================== EVIDENCE LOGGING ====================
+
+    async def log_media_evidence(self, media: Media, operation: str) -> str:
+        """Log media to evidence chain."""
+        return log_evidence(media, operation)
+
+    async def log_comment_evidence(self, comment: Comment, operation: str) -> str:
+        """Log comment to evidence chain."""
+        return log_evidence(comment, operation)
+
+    async def log_insight_evidence(self, insight: Insight, operation: str) -> str:
+        """Log insight to evidence chain."""
+        return log_evidence(insight, operation)
+
+
+# Convenience function for creating client with default config
+async def create_instagram_client(
+    app_id: str,
+    app_secret: str,
+    redirect_uri: str,
+    token_storage: str = "tokens.json",
+    redis_url: str | None = None,
+    use_redis: bool = False,
+) -> InstagramClient:
+    """Create Instagram client with full OAuth setup."""
+    from .auth import InstagramAuthConfig
+
+    config = InstagramAuthConfig(
+        app_id=app_id,
+        app_secret=app_secret,
+        redirect_uri=redirect_uri,
+    )
+    auth = InstagramAuth(config, token_storage)
+    rate_limiter = create_instagram_limiter(redis_url, use_redis)
+
+    return InstagramClient(auth, rate_limiter)

@@ -1,0 +1,28 @@
+use netsword_telemetry::{TelemetryModule, types::TelemetryConfig};
+use anyhow::Result;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // Inicializar telemetry
+    let config = TelemetryConfig::default();
+    let telemetry = TelemetryModule::new(config).await?;
+
+    println!("🚀 Telemetry iniciado");
+    println!("📊 Métricas disponibles en: http://localhost:9090/metrics");
+
+    // Grabar algunas métricas de prueba
+    telemetry.record_metric("http.requests.total", 1.0, vec![("method".into(), "GET".into())]);
+    telemetry.record_metric("http.requests.total", 1.0, vec![("method".into(), "POST".into())]);
+    telemetry.record_metric("http.latency.ms", 45.5, vec![("endpoint".into(), "/api/users".into())]);
+    telemetry.record_metric("active.connections", 10.0, vec![]);
+
+    println!("✅ Métricas de prueba grabadas");
+    println!("   Abre http://localhost:9090/metrics en el navegador");
+
+    // Mantener vivo el programa
+    println!("   Presiona Ctrl+C para salir...");
+    tokio::signal::ctrl_c().await?;
+
+    telemetry.shutdown().await?;
+    Ok(())
+}

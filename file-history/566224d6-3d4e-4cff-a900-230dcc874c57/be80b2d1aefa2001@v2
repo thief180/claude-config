@@ -1,0 +1,309 @@
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import { formatCurrency, formatNumber, formatPercent } from '@kbeauty/utils';
+import {
+  ShoppingCart,
+  DollarSign,
+  Users,
+  TrendingUp,
+  Package,
+  AlertTriangle,
+} from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '@kbeauty/ui-components/components/card';
+import { StatCard } from '@kbeauty/ui-components/components/data-display';
+import { LineChart } from '@kbeauty/ui-components/charts/line-chart';
+import { BarChart } from '@kbeauty/ui-components/charts/bar-chart';
+import { Skeleton } from '@kbeauty/ui-components/components/skeleton';
+import { Badge } from '@kbeauty/ui-components/components/badge';
+
+interface DashboardStats {
+  totalOrders: number;
+  totalRevenue: number;
+  totalCustomers: number;
+  avgOrderValue: number;
+  ordersChange: number;
+  revenueChange: number;
+  customersChange: number;
+  aovChange: number;
+}
+
+interface SalesDataPoint {
+  date: string;
+  orders: number;
+  revenue: number;
+  [key: string]: string | number;
+}
+
+interface TopProduct {
+  id: string;
+  name: string;
+  sku: string;
+  unitsSold: number;
+  revenue: number;
+}
+
+interface RecentOrder {
+  id: string;
+  orderNumber: string;
+  customerName: string;
+  totalAmount: number;
+  status: string;
+  createdAt: string;
+}
+
+async function fetchDashboardStats(): Promise<DashboardStats> {
+  const res = await fetch('/api/dashboard/stats');
+  if (!res.ok) throw new Error('Failed to fetch stats');
+  return res.json();
+}
+
+async function fetchSalesData(): Promise<SalesDataPoint[]> {
+  const res = await fetch('/api/dashboard/sales');
+  if (!res.ok) throw new Error('Failed to fetch sales data');
+  return res.json();
+}
+
+async function fetchTopProducts(): Promise<TopProduct[]> {
+  const res = await fetch('/api/dashboard/top-products');
+  if (!res.ok) throw new Error('Failed to fetch top products');
+  return res.json();
+}
+
+async function fetchRecentOrders(): Promise<RecentOrder[]> {
+  const res = await fetch('/api/dashboard/recent-orders');
+  if (!res.ok) throw new Error('Failed to fetch recent orders');
+  return res.json();
+}
+
+async function fetchLowStockCount(): Promise<number> {
+  const res = await fetch('/api/dashboard/low-stock-count');
+  if (!res.ok) throw new Error('Failed to fetch low stock count');
+  return res.json();
+}
+
+export function DashboardOverview() {
+  const { data: stats, isLoading: statsLoading } = useQuery({
+    queryKey: ['dashboard', 'stats'],
+    queryFn: fetchDashboardStats,
+  });
+
+  const { data: salesData, isLoading: salesLoading } = useQuery({
+    queryKey: ['dashboard', 'sales'],
+    queryFn: fetchSalesData,
+  });
+
+  const { data: topProducts, isLoading: productsLoading } = useQuery({
+    queryKey: ['dashboard', 'top-products'],
+    queryFn: fetchTopProducts,
+  });
+
+  const { data: recentOrders, isLoading: ordersLoading } = useQuery({
+    queryKey: ['dashboard', 'recent-orders'],
+    queryFn: fetchRecentOrders,
+  });
+
+  const { data: lowStockCount, isLoading: lowStockLoading } = useQuery({
+    queryKey: ['dashboard', 'low-stock-count'],
+    queryFn: fetchLowStockCount,
+  });
+
+  if (statsLoading) {
+    return (
+      <div className="space-y-6 animate-pulse">
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {[...Array(4)].map((_, i) => (
+            <Card key={i}><CardContent className="h-24"><Skeleton className="h-full w-full" /></CardContent></Card>
+          ))}
+        </div>
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
+          {[...Array(2)].map((_, i) => (
+            <Card key={i} className={i === 0 ? 'lg:col-span-4' : 'lg:col-span-3'}>
+              <CardContent className="h-64"><Skeleton className="h-full w-full" /></CardContent>
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Stats Cards */}
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        <StatCard
+          title="Total Orders"
+          value={formatNumber(stats!.totalOrders)}
+          change={stats!.ordersChange}
+          changeLabel="vs last month"
+          trend={stats!.ordersChange >= 0 ? 'up' : 'down'}
+          icon={<ShoppingCart className="h-6 w-6 text-primary" />}
+        />
+        <StatCard
+          title="Total Revenue"
+          value={formatCurrency(stats!.totalRevenue)}
+          change={stats!.revenueChange}
+          changeLabel="vs last month"
+          trend={stats!.revenueChange >= 0 ? 'up' : 'down'}
+          icon={<DollarSign className="h-6 w-6 text-green-600" />}
+        />
+        <StatCard
+          title="Total Customers"
+          value={formatNumber(stats!.totalCustomers)}
+          change={stats!.customersChange}
+          changeLabel="vs last month"
+          trend={stats!.customersChange >= 0 ? 'up' : 'down'}
+          icon={<Users className="h-6 w-6 text-blue-600" />}
+        />
+        <StatCard
+          title="Avg Order Value"
+          value={formatCurrency(stats!.avgOrderValue)}
+          change={stats!.aovChange}
+          changeLabel="vs last month"
+          trend={stats!.aovChange >= 0 ? 'up' : 'down'}
+          icon={<TrendingUp className="h-6 w-6 text-purple-600" />}
+        />
+      </div>
+
+      {/* Charts & Tables */}
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
+        {/* Sales Chart */}
+        <Card className="lg:col-span-4">
+          <CardHeader>
+            <CardTitle>Sales Overview</CardTitle>
+          </CardHeader>
+          <CardContent className="h-64">
+            {salesLoading ? (
+              <Skeleton className="h-full w-full" />
+            ) : (
+              <LineChart
+                data={salesData!}
+                xKey="date"
+                lines={[
+                  { key: 'orders', name: 'Orders', color: '#3b82f6' },
+                  { key: 'revenue', name: 'Revenue', color: '#10b981' },
+                ]}
+                height={280}
+                showLegend
+                yAxisFormatter={(v) => v >= 1000 ? `${(v/1000).toFixed(1)}k` : v.toString()}
+              />
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Low Stock Alert */}
+        <Card className="lg:col-span-3">
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CardTitle>Inventory Alerts</CardTitle>
+            {lowStockCount && lowStockCount > 0 && (
+              <Badge variant="destructive">{lowStockCount} items low</Badge>
+            )}
+          </CardHeader>
+          <CardContent className="h-64">
+            {lowStockLoading ? (
+              <Skeleton className="h-full w-full" />
+            ) : lowStockCount && lowStockCount > 0 ? (
+              <div className="flex flex-col items-center justify-center h-full text-center">
+                <AlertTriangle className="h-12 w-12 text-yellow-500 mb-4" />
+                <p className="text-lg font-medium text-gray-900 mb-1">{lowStockCount} products need restocking</p>
+                <p className="text-sm text-gray-500 mb-4">Review inventory levels to avoid stockouts</p>
+                <a href="/inventory?filter=low-stock" className="text-primary hover:underline text-sm font-medium">
+                  View all low stock items →
+                </a>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center h-full text-center">
+                <Package className="h-12 w-12 text-green-500 mb-4" />
+                <p className="text-lg font-medium text-gray-900 mb-1">All products well stocked</p>
+                <p className="text-sm text-gray-500">No inventory alerts at this time</p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Top Products & Recent Orders */}
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
+        {/* Top Products */}
+        <Card className="lg:col-span-4">
+          <CardHeader>
+            <CardTitle>Top Selling Products</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {productsLoading ? (
+              <div className="space-y-4">
+                {[...Array(5)].map((_, i) => (
+                  <Skeleton key={i} className="h-12 w-full" />
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {topProducts!.slice(0, 5).map((product, index) => (
+                  <div key={product.id} className="flex items-center gap-4">
+                    <div className="flex-shrink-0 w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center text-primary font-medium text-sm">
+                      {index + 1}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium text-gray-900 truncate">{product.name}</p>
+                      <p className="text-sm text-gray-500">{product.sku}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-medium text-gray-900">{formatNumber(product.unitsSold)} units</p>
+                      <p className="text-sm text-gray-500">{formatCurrency(product.revenue)}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Recent Orders */}
+        <Card className="lg:col-span-3">
+          <CardHeader>
+            <CardTitle>Recent Orders</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {ordersLoading ? (
+              <div className="space-y-4">
+                {[...Array(5)].map((_, i) => (
+                  <Skeleton key={i} className="h-16 w-full" />
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {recentOrders!.slice(0, 5).map((order) => (
+                  <div key={order.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                    <div>
+                      <p className="font-medium text-gray-900">{order.orderNumber}</p>
+                      <p className="text-sm text-gray-500">{order.customerName}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-medium text-gray-900">{formatCurrency(order.totalAmount)}</p>
+                      <Badge variant={getStatusVariant(order.status)} className="mt-1">
+                        {order.status}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function getStatusVariant(status: string): 'default' | 'secondary' | 'destructive' | 'success' | 'warning' | 'info' | 'gray' {
+  switch (status) {
+    case 'DELIVERED': return 'success';
+    case 'SHIPPED':
+    case 'PROCESSING': return 'info';
+    case 'PENDING':
+    case 'CONFIRMED': return 'warning';
+    case 'CANCELLED':
+    case 'REFUNDED': return 'destructive';
+    default: return 'gray';
+  }
+}

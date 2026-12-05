@@ -1,0 +1,836 @@
+import { useState, useMemo } from 'react';
+import {
+  ChevronDown, ChevronRight, CheckCircle, XCircle, AlertCircle, HelpCircle,
+  FileText, Edit2, Trash2, Download, Upload, Plus, Search, Filter,
+  Shield, AlertTriangle, Clock, Tag, ExternalLink, Copy,
+  Eye, EyeOff, MoreHorizontal, RotateCcw,
+} from 'lucide-react';
+import { useComplianceStore } from '../complianceStore';
+import type { ComplianceFramework, ComplianceControl, ComplianceGap, CollectedEvidence, EvidenceRequirement } from '../types';
+
+interface FrameworkDetailProps {
+  frameworkId: string;
+  onClose: () => void;
+}
+
+export function FrameworkDetail({ frameworkId, onClose }: FrameworkDetailProps) {
+  const {
+    frameworks,
+    controls,
+    evidence,
+    gaps,
+    updateControl,
+    addEvidence,
+    addGap,
+    assessControl,
+    verifyEvidence,
+    addAuditEntry,
+  } = useComplianceStore();
+
+  const framework = frameworks.find(f => f.id === frameworkId);
+  const frameworkControls = controls.filter(c => c.frameworkId === frameworkId);
+  const frameworkGaps = gaps.filter(g => frameworkControls.some(c => c.id === g.controlId));
+  const frameworkEvidence = evidence.filter(e => frameworkControls.some(c => c.id === e.controlId));
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [domainFilter, setDomainFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [expandedControls, setExpandedControls] = useState<Set<string>>(new Set());
+  const [selectedControl, setSelectedControl] = useState<ComplianceControl | null>(null);
+  const [showEvidenceModal, setShowEvidenceModal] = useState<{ control: ComplianceControl; requirement?: EvidenceRequirement } | null>(null);
+  const [showGapModal, setShowGapModal] = useState<{ control: ComplianceControl } | null>(null);
+
+  const domains = useMemo(() =>
+    Array.from(new Set(frameworkControls.map(c => c.domain))).sort(),
+    [frameworkControls]
+  );
+
+  const filteredControls = useMemo(() => {
+    return frameworkControls.filter(control => {
+      if (searchTerm) {
+        const searchLower = searchTerm.toLowerCase();
+        if (!control.id.toLowerCase().includes(searchLower) &&
+            !control.title.toLowerCase().includes(searchLower) &&
+            !control.description.toLowerCase().includes(searchLower)) {
+          return false;
+        }
+      }
+      if (domainFilter !== 'all' && control.domain !== domainFilter) return false;
+      if (statusFilter !== 'all' && control.implementationStatus !== statusFilter) return false;
+      return true;
+    });
+  }, [frameworkControls, searchTerm, domainFilter, statusFilter]);
+
+  const statusColors: Record<string, string> = {
+    implemented: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400',
+    verified: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400',
+    in_progress: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400',
+    not_started: 'bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-300',
+    non_applicable: 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300',
+  };
+
+  const statusIcons: Record<string, React.ReactNode> = {
+    implemented: <CheckCircle className="w-4 h-4" />,
+    verified: <Shield className="w-4 h-4" />,
+    in_progress: <AlertTriangle className="w-4 h-4" />,
+    not_started: <HelpCircle className="w-4 h-4" />,
+    non_applicable: <XCircle className="w-4 h-4" />,
+  };
+
+  const handleStatusChange = (controlId: string, newStatus: ComplianceControl['implementationStatus']) => {
+    assessControl(controlId, { implementationStatus: newStatus });
+    addAuditEntry({
+      eventType: 'control_assessed',
+      actor: 'Current User',
+      actorType: 'user',
+      resourceType: 'control',
+      resourceId: controlId,
+      action: `status_changed_to_${newStatus}`,
+      details: { frameworkId, previousStatus: controls.find(c => c.id === controlId)?.implementationStatus },
+    });
+  };
+
+  const handleAddEvidence = (control: ComplianceControl, requirement?: EvidenceRequirement) => {
+    setShowEvidenceModal({ control, requirement });
+  };
+
+  const handleAddGap = (control: ComplianceControl) => {
+    setShowGapModal({ control });
+  };
+
+  const toggleControl = (controlId: string) => {
+    setExpandedControls(prev => {
+      const next = new Set(prev);
+      if (next.has(controlId)) next.delete(controlId);
+      else next.add(controlId);
+      return next;
+    });
+  };
+
+  if (!framework) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-8">
+        <div className="text-center">
+          <AlertCircle className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-4" aria-hidden="true" />
+          <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">Framework not found</h3>
+        </div>
+      </div>
+    );
+  }
+
+  const stats = {
+    total: frameworkControls.length,
+    implemented: frameworkControls.filter(c => c.implementationStatus === 'implemented' || c.implementationStatus === 'verified').length,
+    inProgress: frameworkControls.filter(c => c.implementationStatus === 'in_progress').length,
+    notStarted: frameworkControls.filter(c => c.implementationStatus === 'not_started').length,
+    nonApplicable: frameworkControls.filter(c => c.implementationStatus === 'non_applicable').length,
+    evidenceCollected: frameworkEvidence.length,
+    evidenceVerified: frameworkEvidence.filter(e => e.verified).length,
+    openGaps: frameworkGaps.filter(g => g.status === 'open').length,
+  };
+
+  const compliancePercentage = stats.total > 0 ? Math.round((stats.implemented / stats.total) * 100) : 0;
+
+  return (
+    <div className="flex flex-col h-full max-w-4xl mx-auto" role="dialog" aria-modal="true" aria-labelledby="framework-title">
+      {/* Header */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between sticky top-0 bg-white dark:bg-dark-card z-10">
+        <div className="flex items-center gap-3">
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+          <div className="p-3 bg-primary-100 dark:bg-primary-900/30 rounded-xl">
+            <Shield className="w-6 h-6 text-primary-600 dark:text-primary-400" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 id="framework-title" className="text-xl font-semibold text-slate-900 dark:text-white">{framework.name} v{framework.version}</h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400">{framework.description}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className={`px-3 py-1 text-sm font-medium rounded-full ${
+            compliancePercentage >= 80 ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' :
+            compliancePercentage >= 50 ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' :
+            'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400'
+          }`}>
+            {compliancePercentage}% Compliant
+          </span>
+          <button className="btn-secondary flex items-center gap-2">
+            <Download className="w-4 h-4" aria-hidden="true" />
+            Export
+          </button>
+        </div>
+      </div>
+
+      {/* Stats Bar */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+          <StatBadge label="Total Controls" value={stats.total} color="blue" />
+          <StatBadge label="Implemented" value={stats.implemented} color="green" />
+          <StatBadge label="In Progress" value={stats.inProgress} color="amber" />
+          <StatBadge label="Not Started" value={stats.notStarted} color="slate" />
+          <StatBadge label="N/A" value={stats.nonApplicable} color="gray" />
+          <StatBadge label="Evidence" value={stats.evidenceCollected} color="purple" subValue={`${stats.evidenceVerified} verified`} />
+          <StatBadge label="Open Gaps" value={stats.openGaps} color="red" />
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border bg-slate-50 dark:bg-slate-800/50">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search controls..."
+              className="input pl-10 pr-3 py-2"
+              aria-label="Search controls"
+            />
+          </div>
+          <select
+            value={domainFilter}
+            onChange={(e) => setDomainFilter(e.target.value)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by domain"
+          >
+            <option value="all">All Domains</option>
+            {domains.map(domain => (
+              <option key={domain} value={domain}>{domain}</option>
+            ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="input py-2 px-3 w-auto"
+            aria-label="Filter by status"
+          >
+            <option value="all">All Statuses</option>
+            <option value="implemented">Implemented</option>
+            <option value="verified">Verified</option>
+            <option value="in_progress">In Progress</option>
+            <option value="not_started">Not Started</option>
+            <option value="non_applicable">Not Applicable</option>
+          </select>
+        </div>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+          Showing {filteredControls.length} of {frameworkControls.length} controls
+        </p>
+      </div>
+
+      {/* Controls List */}
+      <div className="flex-1 overflow-y-auto">
+        {filteredControls.length === 0 ? (
+          <div className="flex-1 flex items-center justify-center p-8">
+            <div className="text-center">
+              <Filter className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-4" aria-hidden="true" />
+              <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">No controls match filters</h3>
+              <p className="text-slate-500 dark:text-slate-400">Try adjusting your search or filters</p>
+            </div>
+          </div>
+        ) : (
+          <div className="p-4 space-y-3">
+            {domains.filter(d =>
+              domainFilter === 'all' || d === domainFilter
+            ).map(domain => {
+              const domainControls = filteredControls.filter(c => c.domain === domain);
+              if (domainControls.length === 0) return null;
+
+              return (
+                <div key={domain} className="space-y-2">
+                  <h3 className="px-2 py-1 text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                    {domain} ({domainControls.length})
+                  </h3>
+                  {domainControls.map(control => (
+                    <ControlRow
+                      key={control.id}
+                      control={control}
+                      evidence={frameworkEvidence.filter(e => e.controlId === control.id)}
+                      gaps={frameworkGaps.filter(g => g.controlId === control.id)}
+                      isExpanded={expandedControls.has(control.id)}
+                      onToggle={() => toggleControl(control.id)}
+                      onStatusChange={(status) => handleStatusChange(control.id, status)}
+                      onAddEvidence={() => handleAddEvidence(control)}
+                      onAddGap={() => handleAddGap(control)}
+                    />
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Evidence Modal */}
+      {showEvidenceModal && (
+        <EvidenceModal
+          control={showEvidenceModal.control}
+          requirement={showEvidenceModal.requirement}
+          onClose={() => setShowEvidenceModal(null)}
+          onSubmit={(evidenceData) => {
+            const newEvidence: CollectedEvidence = {
+              id: `ev-${Date.now()}`,
+              requirementId: showEvidenceModal.requirement?.id || '',
+              controlId: showEvidenceModal.control.id,
+              ...evidenceData,
+              collectedAt: new Date().toISOString(),
+              collectedBy: 'Current User',
+              source: 'Manual Entry',
+              hash: `hash-${Date.now()}`,
+              metadata: {},
+              verified: false,
+            };
+            addEvidence(newEvidence);
+            addAuditEntry({
+              eventType: 'evidence_collected',
+              actor: 'Current User',
+              actorType: 'user',
+              resourceType: 'evidence',
+              resourceId: newEvidence.id,
+              action: 'evidence_added',
+              details: { controlId: showEvidenceModal.control.id, requirementId: showEvidenceModal.requirement?.id },
+            });
+            setShowEvidenceModal(null);
+          }}
+        />
+      )}
+
+      {/* Gap Modal */}
+      {showGapModal && (
+        <GapModal
+          control={showGapModal.control}
+          onClose={() => setShowGapModal(null)}
+          onSubmit={(gapData) => {
+            const newGap: ComplianceGap = {
+              id: `gap-${Date.now()}`,
+              controlId: showGapModal.control.id,
+              controlTitle: showGapModal.control.title,
+              domain: showGapModal.control.domain,
+              ...gapData,
+              identifiedAt: new Date().toISOString(),
+              identifiedBy: 'Current User',
+              status: 'open',
+            };
+            addGap(newGap);
+            addAuditEntry({
+              eventType: 'gap_identified',
+              actor: 'Current User',
+              actorType: 'user',
+              resourceType: 'gap',
+              resourceId: newGap.id,
+              action: 'gap_created',
+              details: { controlId: showGapModal.control.id, severity: gapData.severity },
+            });
+            setShowGapModal(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function StatBadge({ label, value, color, subValue }: { label: string; value: number; color: string; subValue?: string }) {
+  const colors = {
+    blue: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
+    green: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
+    amber: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
+    slate: 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-300',
+    gray: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
+    purple: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400',
+    red: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
+  };
+
+  return (
+    <div className={`p-3 rounded-lg ${colors[color as keyof typeof colors] || colors.blue}`}>
+      <p className="text-2xl font-bold">{value}</p>
+      <p className="text-xs font-medium">{label}</p>
+      {subValue && <p className="text-[10px] opacity-80">{subValue}</p>}
+    </div>
+  );
+}
+
+function ControlRow({
+  control,
+  evidence,
+  gaps,
+  isExpanded,
+  onToggle,
+  onStatusChange,
+  onAddEvidence,
+  onAddGap,
+}: {
+  control: ComplianceControl;
+  evidence: CollectedEvidence[];
+  gaps: ComplianceGap[];
+  isExpanded: boolean;
+  onToggle: () => void;
+  onStatusChange: (status: ComplianceControl['implementationStatus']) => void;
+  onAddEvidence: () => void;
+  onAddGap: () => void;
+}) {
+  const openGaps = gaps.filter(g => g.status === 'open');
+  const verifiedEvidence = evidence.filter(e => e.verified);
+
+  return (
+    <div className="bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg overflow-hidden">
+      <button
+        onClick={onToggle}
+        className="w-full p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+        aria-expanded={isExpanded}
+      >
+        <div className="flex items-center gap-4 flex-1 min-w-0">
+          <span className={`p-2 rounded-lg ${{
+            implemented: 'bg-green-100 dark:bg-green-900/30',
+            verified: 'bg-emerald-100 dark:bg-emerald-900/30',
+            in_progress: 'bg-amber-100 dark:bg-amber-900/30',
+            not_started: 'bg-slate-100 dark:bg-slate-800',
+            non_applicable: 'bg-gray-100 dark:bg-gray-800',
+          }[control.implementationStatus]}`}>
+            {{
+              implemented: <CheckCircle className="w-5 h-5 text-green-600" />,
+              verified: <Shield className="w-5 h-5 text-emerald-600" />,
+              in_progress: <AlertTriangle className="w-5 h-5 text-amber-600" />,
+              not_started: <HelpCircle className="w-5 h-5 text-slate-600" />,
+              non_applicable: <XCircle className="w-5 h-5 text-gray-600" />,
+            }[control.implementationStatus]}
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-sm text-slate-500 dark:text-slate-400">{control.id}</span>
+              <h4 className="font-medium text-slate-900 dark:text-white truncate">{control.title}</h4>
+            </div>
+            <p className="text-sm text-slate-500 dark:text-slate-400 truncate">{control.description}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          {openGaps.length > 0 && (
+            <span className="px-2 py-1 text-xs font-medium rounded-full bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400">
+              {openGaps.length} gap{openGaps.length > 1 ? 's' : ''}
+            </span>
+          )}
+          <div className="flex items-center gap-1">
+            <span className="text-xs text-slate-500 dark:text-slate-400">Evidence:</span>
+            <span className={`px-2 py-0.5 text-xs font-mono rounded ${verifiedEvidence.length > 0 ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : 'bg-slate-100 text-slate-700 dark:bg-slate-800'}`}>
+              {verifiedEvidence.length}/{evidence.length}
+            </span>
+          </div>
+          <select
+            value={control.implementationStatus}
+            onChange={(e) => onStatusChange(e.target.value as ComplianceControl['implementationStatus'])}
+            className="input py-1 px-2 text-sm w-auto"
+            aria-label="Change status"
+          >
+            <option value="not_started">Not Started</option>
+            <option value="in_progress">In Progress</option>
+            <option value="implemented">Implemented</option>
+            <option value="verified">Verified</option>
+            <option value="non_applicable">Not Applicable</option>
+          </select>
+          <ChevronDown className={`w-5 h-5 text-slate-400 transition-transform ${isExpanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </div>
+      </button>
+
+      {isExpanded && (
+        <div className="border-t border-slate-200 dark:border-dark-border p-4 space-y-4 bg-slate-50 dark:bg-slate-800/50">
+          {/* Evidence Requirements */}
+          <div>
+            <h5 className="font-medium text-slate-900 dark:text-white mb-3 flex items-center gap-2">
+              <FileText className="w-4 h-4" aria-hidden="true" />
+              Evidence Requirements ({control.evidenceRequired.length})
+            </h5>
+            {control.evidenceRequired.length === 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400">No evidence requirements defined</p>
+            ) : (
+              <div className="space-y-2">
+                {control.evidenceRequired.map(req => {
+                  const reqEvidence = evidence.filter(e => e.requirementId === req.id);
+                  const hasVerified = reqEvidence.some(e => e.verified);
+                  return (
+                    <div key={req.id} className="p-3 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex-1">
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${
+                              req.automationLevel === 'fully_automated' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' :
+                              req.automationLevel === 'semi_automated' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' :
+                              'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400'
+                            }`}>
+                              {req.automationLevel.replace('_', ' ')}
+                            </span>
+                            <span className="text-xs text-slate-500 dark:text-slate-400">{req.frequency}</span>
+                            <span className="text-xs text-slate-500 dark:text-slate-400">{req.type}</span>
+                          </div>
+                          <p className="text-sm text-slate-700 dark:text-slate-300">{req.description}</p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Source: {req.source}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {hasVerified ? (
+                            <span className="px-2 py-1 text-xs font-medium rounded-full bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400 flex items-center gap-1">
+                              <CheckCircle className="w-3 h-3" />
+                              Verified
+                            </span>
+                          ) : reqEvidence.length > 0 ? (
+                            <span className="px-2 py-1 text-xs font-medium rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">
+                              Collected ({reqEvidence.length})
+                            </span>
+                          ) : (
+                            <span className="px-2 py-1 text-xs font-medium rounded-full bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300">
+                              Missing
+                            </span>
+                          )}
+                          <button
+                            onClick={() => onAddEvidence()}
+                            className="btn-secondary text-sm"
+                          >
+                            <Plus className="w-4 h-4" aria-hidden="true" />
+                            Add
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Collected Evidence */}
+          {evidence.length > 0 && (
+            <div>
+              <h5 className="font-medium text-slate-900 dark:text-white mb-3 flex items-center gap-2">
+                <Shield className="w-4 h-4" aria-hidden="true" />
+                Collected Evidence ({evidence.length})
+              </h5>
+              <div className="space-y-2">
+                {evidence.map(ev => (
+                  <div key={ev.id} className="p-3 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="font-medium text-slate-900 dark:text-white">{ev.title}</span>
+                          {ev.verified && (
+                            <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400 flex items-center gap-1">
+                              <CheckCircle className="w-3 h-3" />
+                              Verified
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm text-slate-600 dark:text-slate-400">{ev.description}</p>
+                        <div className="flex items-center gap-4 mt-1 text-xs text-slate-500 dark:text-slate-400">
+                          <span>Type: {ev.type}</span>
+                          <span>Collected: {new Date(ev.collectedAt).toLocaleDateString()}</span>
+                          <span>By: {ev.collectedBy}</span>
+                          {ev.expiresAt && <span>Expires: {new Date(ev.expiresAt).toLocaleDateString()}</span>}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {!ev.verified && (
+                          <button className="btn-secondary text-sm" onClick={() => verifyEvidence(ev.id, 'Current User')}>
+                            <Shield className="w-4 h-4" aria-hidden="true" />
+                            Verify
+                          </button>
+                        )}
+                        <button className="btn-secondary text-sm">
+                          <Eye className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Gaps */}
+          {gaps.length > 0 && (
+            <div>
+              <h5 className="font-medium text-slate-900 dark:text-white mb-3 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                Gaps ({gaps.length})
+              </h5>
+              <div className="space-y-2">
+                {gaps.map(gap => (
+                  <div key={gap.id} className="p-3 bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${
+                            gap.severity === 'critical' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' :
+                            gap.severity === 'high' ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400' :
+                            gap.severity === 'medium' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' :
+                            'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'
+                          }`}>
+                            {gap.severity}
+                          </span>
+                          <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${
+                            gap.status === 'open' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' :
+                            gap.status === 'in_progress' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' :
+                            'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'
+                          }`}>
+                            {gap.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="text-sm text-slate-700 dark:text-slate-300">{gap.description}</p>
+                        {gap.remediationPlan && <p className="text-xs text-primary-600 dark:text-primary-400 mt-1">Plan: {gap.remediationPlan}</p>}
+                        {gap.targetDate && <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Target: {new Date(gap.targetDate).toLocaleDateString()}</p>}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-200 dark:border-dark-border">
+            <button onClick={onAddEvidence} className="btn-secondary flex items-center gap-2">
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Add Evidence
+            </button>
+            <button onClick={onAddGap} className="btn-secondary flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+              Log Gap
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EvidenceModal({
+  control,
+  requirement,
+  onClose,
+  onSubmit,
+}: {
+  control: ComplianceControl;
+  requirement?: EvidenceRequirement;
+  onClose: () => void;
+  onSubmit: (data: Partial<CollectedEvidence>) => void;
+}) {
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [type, setType] = useState<CollectedEvidence['type']>('document');
+  const [filePath, setFilePath] = useState('');
+  const [content, setContent] = useState('');
+  const [expiresAt, setExpiresAt] = useState('');
+
+  if (requirement) {
+    setTitle(requirement.description);
+    setType(requirement.type);
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="evidence-modal-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="evidence-modal-title" className="text-lg font-semibold text-slate-900 dark:text-white">Add Evidence</h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Control</label>
+            <p className="text-sm text-slate-900 dark:text-white font-mono">{control.id}: {control.title}</p>
+          </div>
+          {requirement && (
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Requirement</label>
+              <p className="text-sm text-slate-600 dark:text-slate-400">{requirement.description}</p>
+            </div>
+          )}
+          <div>
+            <label htmlFor="evidence-title" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Title <span className="text-red-500">*</span></label>
+            <input
+              id="evidence-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="input"
+              placeholder="Evidence title"
+              required
+            />
+          </div>
+          <div>
+            <label htmlFor="evidence-type" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Type</label>
+            <select
+              id="evidence-type"
+              value={type}
+              onChange={(e) => setType(e.target.value as CollectedEvidence['type'])}
+              className="input"
+            >
+              <option value="document">Document</option>
+              <option value="screenshot">Screenshot</option>
+              <option value="config">Configuration</option>
+              <option value="log">Log</option>
+              <option value="policy">Policy</option>
+              <option value="procedure">Procedure</option>
+              <option value="test_result">Test Result</option>
+              <option value="attestation">Attestation</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="evidence-description" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Description</label>
+            <textarea
+              id="evidence-description"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="input min-h-[80px]"
+              placeholder="Describe the evidence..."
+            />
+          </div>
+          <div>
+            <label htmlFor="evidence-file" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">File Path (optional)</label>
+            <input
+              id="evidence-file"
+              type="text"
+              value={filePath}
+              onChange={(e) => setFilePath(e.target.value)}
+              className="input font-mono text-sm"
+              placeholder="/path/to/evidence.pdf"
+            />
+          </div>
+          <div>
+            <label htmlFor="evidence-content" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Content (optional)</label>
+            <textarea
+              id="evidence-content"
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              className="input min-h-[80px] font-mono text-sm"
+              placeholder="Paste evidence content here..."
+            />
+          </div>
+          <div>
+            <label htmlFor="evidence-expires" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Expires At (optional)</label>
+            <input
+              id="evidence-expires"
+              type="date"
+              value={expiresAt}
+              onChange={(e) => setExpiresAt(e.target.value)}
+              className="input"
+            />
+          </div>
+        </div>
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary">Cancel</button>
+          <button
+            onClick={() => onSubmit({ title, description, type, filePath: filePath || undefined, content: content || undefined, expiresAt: expiresAt || undefined })}
+            disabled={!title.trim()}
+            className="btn-primary flex items-center gap-2"
+          >
+            <Shield className="w-4 h-4" aria-hidden="true" />
+            Submit Evidence
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GapModal({
+  control,
+  onClose,
+  onSubmit,
+}: {
+  control: ComplianceControl;
+  onClose: () => void;
+  onSubmit: (data: Partial<ComplianceGap>) => void;
+}) {
+  const [description, setDescription] = useState('');
+  const [severity, setSeverity] = useState<ComplianceGap['severity']>('medium');
+  const [remediationPlan, setRemediationPlan] = useState('');
+  const [targetDate, setTargetDate] = useState('');
+  const [remediationOwner, setRemediationOwner] = useState('');
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="gap-modal-title">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div className="relative bg-white dark:bg-dark-card rounded-xl shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] animate-in flex flex-col">
+        <div className="p-4 border-b border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <h2 id="gap-modal-title" className="text-lg font-semibold text-slate-900 dark:text-white">Log Compliance Gap</h2>
+          <button onClick={onClose} className="p-2 rounded hover:bg-slate-100 dark:hover:bg-slate-800" aria-label="Close">
+            <XCircle className="w-5 h-5 text-slate-500" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="p-4 overflow-y-auto space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Control</label>
+            <p className="text-sm text-slate-900 dark:text-white font-mono">{control.id}: {control.title}</p>
+          </div>
+          <div>
+            <label htmlFor="gap-description" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Description <span className="text-red-500">*</span></label>
+            <textarea
+              id="gap-description"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="input min-h-[80px]"
+              placeholder="Describe the compliance gap..."
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Severity <span className="text-red-500">*</span></label>
+            <select
+              value={severity}
+              onChange={(e) => setSeverity(e.target.value as ComplianceGap['severity'])}
+              className="input"
+            >
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="gap-remediation" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Remediation Plan</label>
+            <textarea
+              id="gap-remediation"
+              value={remediationPlan}
+              onChange={(e) => setRemediationPlan(e.target.value)}
+              className="input min-h-[80px]"
+              placeholder="Describe the remediation plan..."
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="gap-target" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Target Date</label>
+              <input
+                id="gap-target"
+                type="date"
+                value={targetDate}
+                onChange={(e) => setTargetDate(e.target.value)}
+                className="input"
+              />
+            </div>
+            <div>
+              <label htmlFor="gap-owner" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Owner</label>
+              <input
+                id="gap-owner"
+                type="text"
+                value={remediationOwner}
+                onChange={(e) => setRemediationOwner(e.target.value)}
+                className="input"
+                placeholder="Person responsible"
+              />
+            </div>
+          </div>
+        </div>
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex justify-end gap-3">
+          <button onClick={onClose} className="btn-secondary">Cancel</button>
+          <button
+            onClick={() => onSubmit({ description, severity, remediationPlan: remediationPlan || undefined, targetDate: targetDate || undefined, remediationOwner: remediationOwner || undefined })}
+            disabled={!description.trim()}
+            className="btn-primary flex items-center gap-2"
+          >
+            <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+            Create Gap
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

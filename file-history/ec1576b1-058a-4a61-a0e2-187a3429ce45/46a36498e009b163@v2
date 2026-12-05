@@ -1,0 +1,768 @@
+"""
+Caption Writer - Generates full captions for perfume content
+Templates by pillar, format, and fragrance with compliance built-in
+"""
+import random
+from dataclasses import dataclass
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+from content.generators.fragrance_profiler import (
+    FragranceProfile,
+    Occasion,
+    OlfactoryFamily,
+    Season,
+)
+from content.generators.fragrance_profiler import get_database as get_profiler
+from content.generators.hook_generator import HookFormat, HookGenerator
+
+
+class ContentPillar(str, Enum):
+    """Content strategy pillars matching the content calendar."""
+    EDUCATIONAL = "educational"
+    LIFESTYLE = "lifestyle"
+    UGC = "ugc"
+    PROMOTIONAL = "promotional"
+
+
+class CaptionPillar(str, Enum):
+    """Extended caption pillars for granular control."""
+    EDUCATIONAL = "educational"
+    LIFESTYLE = "lifestyle"
+    UGC = "ugc"
+    PROMOTIONAL = "promotional"
+    BEHIND_SCENES = "behind_scenes"
+    EXPERT_TIPS = "expert_tips"
+
+
+class CaptionFormat(str, Enum):
+    FEED = "feed"  # Full caption, 2200 char limit
+    REEL = "reel"  # Short, hook-focused, hashtags at bottom
+    STORY = "story"  # Very short, interactive
+    CAROUSEL = "carousel"  # Multi-slide narrative
+
+
+class DisclosureType(str, Enum):
+    NONE = ""
+    AD = "#ad"
+    SPONSORED = "#sponsored"
+    GIFTED = "#gifted"
+    AFFILIATE = "#affiliate"
+    OWN_BRAND = "#ownbrand"
+
+
+class CaptionLength(str, Enum):
+    """Caption length presets."""
+    SHORT = "short"      # < 500 chars
+    MEDIUM = "medium"    # 500-1500 chars
+    LONG = "long"        # 1500-2200 chars
+
+
+class CaptionTemplate(BaseModel):
+    """Template for caption generation."""
+    name: str
+    pillar: ContentPillar
+    format: str
+    template: str
+    required_fields: list[str] = Field(default_factory=list)
+    hashtag_sets: list[str] = Field(default_factory=list)
+
+
+@dataclass
+class CaptionContext:
+    fragrance: FragranceProfile
+    pillar: CaptionPillar
+    format: CaptionFormat
+    hook: str | None = None
+    occasion: Occasion | None = None
+    season: Season | None = None
+    disclosure: DisclosureType = DisclosureType.OWN_BRAND
+    cta: str | None = None
+    language: str = "es"
+    max_chars: int = 2200
+
+
+class Caption(BaseModel):
+    text: str
+    pillar: CaptionPillar
+    format: CaptionFormat
+    fragrance_id: str
+    char_count: int
+    hashtags: list[str]
+    disclosure: DisclosureType
+    hook_used: str | None = None
+    cta_used: str | None = None
+    metadata: dict = Field(default_factory=dict)
+
+
+class CaptionWriter:
+    def __init__(self):
+        self.profiler = get_profiler()
+        self.hook_gen = HookGenerator()
+        self._templates = self._load_templates()
+        self._cta_library = self._load_ctas()
+        self._hashtag_bank = self._load_hashtag_bank()
+
+    def _load_templates(self) -> dict[CaptionPillar, dict[CaptionFormat, list[str]]]:
+        return {
+            CaptionPillar.EDUCATIONAL: {
+                CaptionFormat.FEED: [
+                    """{hook}
+
+{body}
+
+🧪 **La pirámide olfativa:**
+🌿 Salida: {top_notes}
+🌸 Corazón: {heart_notes}
+🪵 Fondo: {base_notes}
+
+{educational_tip}
+
+{disclosure}
+
+{hashtags}""",
+                    """{hook}
+
+¿Sabías que {educational_fact}?
+
+{body}
+
+💡 **Dato curioso:** {fun_fact}
+
+{disclosure}
+
+{hashtags}""",
+                ],
+                CaptionFormat.REEL: [
+                    """{hook}
+
+{body_short}
+
+{disclosure} {hashtags}""",
+                ],
+                CaptionFormat.CAROUSEL: [
+                    """{hook}
+
+Slide 1: {slide1}
+Slide 2: {slide2}
+Slide 3: {slide3}
+Slide 4: {slide4}
+Slide 5: {slide5} + CTA
+
+{disclosure} {hashtags}""",
+                ],
+            },
+            CaptionPillar.LIFESTYLE: {
+                CaptionFormat.FEED: [
+                    """{hook}
+
+{body}
+
+✨ **Mi momento {occasion}:** {occasion_detail}
+
+{seasonal_vibe}
+
+{disclosure}
+
+{hashtags}""",
+                    """{hook}
+
+{body}
+
+La sensación de {texture} en la piel... no hay palabras, solo olores. 🌿
+
+¿Cuál es tu momento favorito con {fragrance}? Cuéntame abajo 👇
+
+{disclosure}
+
+{hashtags}""",
+                ],
+                CaptionFormat.REEL: [
+                    """{hook}
+
+{body_short}
+
+{disclosure} {hashtags}""",
+                ],
+                CaptionFormat.STORY: [
+                    """{hook}
+
+{body_short} 👇
+
+{disclosure}""",
+                ],
+            },
+            CaptionPillar.UGC: {
+                CaptionFormat.FEED: [
+                    """{hook}
+
+{body}
+
+📸 **De la comunidad:** {ugc_credit}
+
+{question_for_audience}
+
+{disclosure}
+
+{hashtags}""",
+                ],
+                CaptionFormat.REEL: [
+                    """{hook}
+
+{body_short}
+
+{ugc_tag}
+
+{disclosure} {hashtags}""",
+                ],
+            },
+            CaptionPillar.PROMOTIONAL: {
+                CaptionFormat.FEED: [
+                    """{hook}
+
+{body}
+
+🎁 **Oferta especial:** {promo_detail}
+
+{disclosure}
+
+{hashtags}""",
+                ],
+                CaptionFormat.REEL: [
+                    """{hook}
+
+{body_short}
+
+{promo_short}
+
+{disclosure} {hashtags}""",
+                ],
+            },
+            CaptionPillar.BEHIND_SCENES: {
+                CaptionFormat.FEED: [
+                    """{hook}
+
+{body}
+
+🎬 **Behind the scenes:** {bts_detail}
+
+{perfumer_quote}
+
+{disclosure}
+
+{hashtags}""",
+                ],
+                CaptionFormat.REEL: [
+                    """{hook}
+
+{body_short}
+
+{disclosure} {hashtags}""",
+                ],
+            },
+            CaptionPillar.EXPERT_TIPS: {
+                CaptionFormat.FEED: [
+                    """{hook}
+
+{body}
+
+🎯 **{tip_count} tips de experto:**
+{tips_list}
+
+{disclosure}
+
+{hashtags}""",
+                ],
+                CaptionFormat.CAROUSEL: [
+                    """{hook}
+
+Slide 1: {slide1}
+Slide 2: {slide2}
+Slide 3: {slide3}
+Slide 4: {slide4}
+Slide 5: {slide5} + CTA
+
+{disclosure} {hashtags}""",
+                ],
+            },
+        }
+
+    def _load_ctas(self) -> dict[CaptionPillar, list[str]]:
+        return {
+            CaptionPillar.EDUCATIONAL: [
+                "¿Cuál de estas notas te llama más? 👇",
+                "Guarda este post para tu próxima compra 📌",
+                "Comparte con quien necesite saber esto 🔁",
+                "¿Qué nota te gustaría que explique la próxima vez?",
+            ],
+            CaptionPillar.LIFESTYLE: [
+                "¿Cuál es tu ocasión favorita para {fragrance}? 👇",
+                "Etiqueta a tu compañero/a de olores 🏷️",
+                "¿Día o noche? Vota en comentarios ☀️🌙",
+                "Tu firma olfativa dice mucho de ti... ¿qué dice la tuya?",
+            ],
+            CaptionPillar.UGC: [
+                "¿Quieres aparecer aquí? Sube tu story y menciónanos 📸",
+                "Tu layering favorito con {fragrance}: cuéntanos 👇",
+                "Mejor combo: {fragrance} + ___ ? Completa 👇",
+            ],
+            CaptionPillar.PROMOTIONAL: [
+                "Link en bio para descubrir más 🔗",
+                "Disponible ahora en nuestra web 🛍️",
+                "Código FRAGRANCE20 para 20% off 💫",
+            ],
+            CaptionPillar.BEHIND_SCENES: [
+                "¿Qué parte del proceso te sorprende más? 👇",
+                "Más BTS en mis highlights ✨",
+                "Pregúntame lo que quieras sobre la creación 🎤",
+            ],
+            CaptionPillar.EXPERT_TIPS: [
+                "¿Cuál de estos tips vas a probar primero? 👇",
+                "Guarda para tu rutina de mañana 📌",
+                "Comparte con quien ama los perfumes 🔁",
+            ],
+        }
+
+    def _load_hashtag_bank(self) -> dict[str, list[str]]:
+        return {
+            "brand": ["#PerfumeBrand", "#FirmaOlfativa", "#PerfumeríaDeAutor"],
+            "family": {
+                "floral": ["#PerfumesFlorales", "#Rosa", "#Jazmín", "#FloresBlancas"],
+                "oriental": ["#PerfumesOrientales", "#Ámbar", "#Vainilla", "#Especias"],
+                "woody": ["#PerfumesAmaderados", "#Sándalo", "#Cedro", "#Vetiver", "#Oud"],
+                "fresh": ["#PerfumesFrescos", "#Cítricos", "#TéVerde", "#Verbena", "#Verde"],
+                "gourmand": ["#PerfumesGourmand", "#Vainilla", "#Caramelo", "#Dulce"],
+                "chypre": ["#Chypre", "#MusgoDeRoble", "#Bergamota", "#Patchouli"],
+                "fougere": ["#Fougère", "#Lavanda", "#Clásico", "#Masculino"],
+            },
+            "occasion": {
+                "daily_wear": ["#PerfumeDiario", "#FirmaOlfativa", "#EverydayScent"],
+                "office": ["#PerfumeOficina", "#OfficeScent", "#Profesional"],
+                "date_night": ["#DateNight", "#PerfumeCita", "#Romántico", "#Seducción"],
+                "formal_event": ["#EventoFormal", "#BlackTie", "#Elegancia", "#Lujo"],
+                "gym": ["#GymScent", "#FreshVibes", "#Deporte"],
+                "beach": ["#BeachVibes", "#Verano", "#Vacaciones", "#Sol"],
+                "wedding": ["#Boda", "#Novia", "#WeddingScent", "#ParaSiempre"],
+                "travel": ["#TravelEssentials", "#PerfumeViaje", "#CarryOn"],
+                "layering": ["#Layering", "#ComboPerfumes", "#MezclaOlfativa"],
+            },
+            "seasonal": {
+                "spring": ["#Primavera", "#Floración", "#Renovación", "#Frescura"],
+                "summer": ["#Verano", "#Calor", "#Sol", "#Frescor"],
+                "autumn": ["#Otoño", "#Acogedor", "#Cálido", "#Especias"],
+                "winter": ["#Invierno", "#Navidad", "#Regalos", "#NocheBuena"],
+            },
+            "community": [
+                "#PerfumeLovers", "#Fragancia", "#ComunidadOlfativa",
+                "#PerfumeAddict", "#NichePerfume", "#PerfumeCollection",
+                "#ScentOfTheDay", "#SOTD", "#FragranceCommunity",
+                "#PerfumeReview", "#PerfumeTok", "#OlfactoryArt",
+            ],
+            "educational": [
+                "#EducaciónOlfativa", "#NotasOlfativas", "#PirámideOlfativa",
+                "#Sillage", "#Longevidad", "#Proyección", "#Perfumería",
+                "#Ingredientes", "#QuímicaDelPerfume",
+            ],
+        }
+
+    def _get_season_name(self, season: Season, lang: str) -> str:
+        names = {
+            Season.SPRING: {"es": "primavera", "en": "spring"},
+            Season.SUMMER: {"es": "verano", "en": "summer"},
+            Season.AUTUMN: {"es": "otoño", "en": "autumn"},
+            Season.WINTER: {"es": "invierno", "en": "winter"},
+        }
+        return names.get(season, {}).get(lang, season.value)
+
+    def _get_occasion_name(self, occasion: Occasion, lang: str) -> str:
+        names = {
+            Occasion.DAILY_WEAR: {"es": "día a día", "en": "daily wear"},
+            Occasion.OFFICE: {"es": "la oficina", "en": "the office"},
+            Occasion.DATE_NIGHT: {"es": "una cita nocturna", "en": "date night"},
+            Occasion.FORMAL_EVENT: {"es": "un evento formal", "en": "a formal event"},
+            Occasion.GYM: {"es": "el gimnasio", "en": "the gym"},
+            Occasion.BEACH: {"es": "la playa", "en": "the beach"},
+            Occasion.WEDDING: {"es": "una boda", "en": "a wedding"},
+            Occasion.TRAVEL: {"es": "viajar", "en": "travel"},
+            Occasion.LAYERING: {"es": "layering", "en": "layering"},
+        }
+        return names.get(occasion, {}).get(lang, occasion.value)
+
+    def _get_texture_for_family(self, family: OlfactoryFamily) -> str:
+        textures = {
+            OlfactoryFamily.FLORAL: "pétalos de seda",
+            OlfactoryFamily.ORIENTAL_AMBER: "cachemira tibia",
+            OlfactoryFamily.WOODY: "madera pulida",
+            OlfactoryFamily.FRESH: "brisa marina",
+            OlfactoryFamily.GOURMAND: "crema batida",
+            OlfactoryFamily.CHYPRE: "terciopelo vintage",
+            OlfactoryFamily.FOUGERE: "espuma de afeitar clásica",
+        }
+        return textures.get(family, "suave terciopelo")
+
+    def _get_educational_fact(self, fragrance: FragranceProfile) -> str:
+        facts = [
+            f"el {fragrance.olfactory_family.value} es una de las familias más antiguas de la perfumería",
+            f"la {fragrance.get_top_notes()[0] if fragrance.get_top_notes() else 'nota de salida'} se evapora en los primeros 15 minutos",
+            f"el {fragrance.get_base_notes()[0] if fragrance.get_base_notes() else 'fondo'} puede durar más de 12 horas en la piel",
+            "tu pH cutáneo cambia cómo huele cualquier perfume",
+            "la concentración EDP tiene 15-20% de aceites esenciales",
+        ]
+        return random.choice(facts)
+
+    def _get_fun_fact(self, fragrance: FragranceProfile) -> str:
+        facts = [
+            f"{fragrance.name} contiene {len(fragrance.get_top_notes() + fragrance.get_heart_notes() + fragrance.get_base_notes())} notas identificables",
+            f"fue creado en {fragrance.launch_year or 'año desconocido'} por {fragrance.perfumer or 'un maestro perfumista'}",
+            f"su sillage es {fragrance.sillage_rating}/10 - {'muy proyectivo' if fragrance.sillage_rating and fragrance.sillage_rating >= 8 else 'íntimo'}",
+        ]
+        return random.choice(facts)
+
+    def _get_educational_tip(self, fragrance: FragranceProfile) -> str:
+        tips = [
+            "Aplica sobre piel hidratada: la crema sin olor fija mejor el perfume",
+            "Puntos de pulso: muñecas, cuello, detrás de orejas, codos, rodillas",
+            "NUNCA frotes las muñecas: rompes las moléculas de la nota de salida",
+            "Para más proyección: rocía en el aire y camina por la nube",
+            "El cabello retiene el perfume más que la piel (pero cuidado con alcohol)",
+        ]
+        return random.choice(tips)
+
+    def _get_seasonal_vibe(self, fragrance: FragranceProfile, season: Season | None) -> str:
+        if not season:
+            return ""
+        vibes = {
+            Season.SPRING: "🌸 Flores despiertan, el aire huele a nuevo comienzo",
+            Season.SUMMER: "☀️ Sol en la piel, brisa marina, días infinitos",
+            Season.AUTUMN: "🍂 Hojas crujientes, especias cálidas, tardes de café",
+            Season.WINTER: "❄️ Noches largas, fuego en la chimenea, abrigo de cachemira",
+        }
+        return vibes.get(season, "")
+
+    def _get_occasion_detail(self, fragrance: FragranceProfile, occasion: Occasion) -> str:
+        details = {
+            Occasion.DAILY_WEAR: "ese perfume que te hace sentir tú mismo desde la mañana",
+            Occasion.OFFICE: "elegante, discreto, que te acompaña en reuniones sin abrumar",
+            Occasion.DATE_NIGHT: "seductor sin esfuerzo, la estela que recuerda tu presencia",
+            Occasion.FORMAL_EVENT: "tu armadura invisible, lujo que se siente, no se grita",
+            Occasion.GYM: "frescura que aguanta el ritmo, limpio y energizante",
+            Occasion.BEACH: "sal en el aire, coco en la piel, libertad pura",
+            Occasion.WEDDING: "el olor de 'sí, quiero', para recordar toda la vida",
+            Occasion.TRAVEL: "compacto, versátil, tu casa olfativa en cualquier maleta",
+            Occasion.LAYERING: "la base perfecta para crear tu firma única",
+        }
+        return details.get(occasion, "tu momento especial")
+
+    def _select_hashtags(
+        self,
+        fragrance: FragranceProfile,
+        pillar: CaptionPillar,
+        occasion: Occasion | None,
+        season: Season | None,
+        count: int = 15,
+    ) -> list[str]:
+        selected = []
+
+        # Brand tags (always 2-3)
+        selected.extend(random.sample(self._hashtag_bank["brand"], min(3, len(self._hashtag_bank["brand"]))))
+
+        # Family tags (2-3)
+        family_tags = self._hashtag_bank["family"].get(fragrance.olfactory_family.value, [])
+        selected.extend(random.sample(family_tags, min(3, len(family_tags))))
+
+        # Occasion tags (1-2)
+        if occasion:
+            occ_tags = self._hashtag_bank["occasion"].get(occasion.value, [])
+            selected.extend(random.sample(occ_tags, min(2, len(occ_tags))))
+
+        # Seasonal tags (1-2)
+        if season:
+            season_name = self._get_season_name(season, "es")
+            season_tags = self._hashtag_bank["seasonal"].get(season_name, [])
+            selected.extend(random.sample(season_tags, min(2, len(season_tags))))
+
+        # Community tags (2-3)
+        selected.extend(random.sample(self._hashtag_bank["community"], min(3, len(self._hashtag_bank["community"]))))
+
+        # Pillar-specific tags
+        if pillar == CaptionPillar.EDUCATIONAL:
+            selected.extend(random.sample(self._hashtag_bank["educational"], min(2, len(self._hashtag_bank["educational"]))))
+
+        # Shuffle and limit
+        random.shuffle(selected)
+        return selected[:count]
+
+    def _get_disclosure_text(self, disclosure: DisclosureType, lang: str) -> str:
+        texts = {
+            DisclosureType.AD: {"es": "#ad Publicidad", "en": "#ad Advertisement"},
+            DisclosureType.SPONSORED: {"es": "#sponsored Contenido patrocinado", "en": "#sponsored Sponsored content"},
+            DisclosureType.GIFTED: {"es": "#gifted Regalo de la marca", "en": "#gifted Gifted by brand"},
+            DisclosureType.AFFILIATE: {"es": "#affiliate Enlace de afiliado", "en": "#affiliate Affiliate link"},
+            DisclosureType.OWN_BRAND: {"es": "#ownbrand Marca propia", "en": "#ownbrand Own brand"},
+        }
+        return texts.get(disclosure, {}).get(lang, disclosure.value)
+
+    def generate_caption(
+        self,
+        fragrance_id: str,
+        pillar: CaptionPillar,
+        format: CaptionFormat = CaptionFormat.FEED,
+        hook: str | None = None,
+        occasion: Occasion | None = None,
+        season: Season | None = None,
+        disclosure: DisclosureType = DisclosureType.OWN_BRAND,
+        cta: str | None = None,
+        language: str = "es",
+    ) -> Caption:
+        fragrance = self.profiler.get(fragrance_id)
+        if not fragrance:
+            raise ValueError(f"Fragrance {fragrance_id} not found")
+
+        # Generate hook if not provided
+        if not hook:
+            hook_format_map = {
+                CaptionFormat.FEED: HookFormat.CAPTION_OPENING,
+                CaptionFormat.REEL: HookFormat.REEL_HOOK,
+                CaptionFormat.STORY: HookFormat.STORY_HOOK,
+                CaptionFormat.CAROUSEL: HookFormat.CAROUSEL_SLIDE_1,
+            }
+            hook_results = self.hook_gen.generate_hook_set(
+                self.profiler.get(fragrance_id),
+                count=1,
+                format=hook_format_map.get(format, HookFormat.CAPTION_OPENING),
+                content_pillar=pillar.value,
+            )
+            hook = hook_results[0]["hook"] if hook_results else f"Descubre {fragrance.name} ✨"
+
+        # Select template
+        templates = self._templates.get(pillar, {}).get(format, [])
+        if not templates:
+            # Fallback to feed template
+            templates = self._templates.get(pillar, {}).get(CaptionFormat.FEED, [])
+        template = random.choice(templates) if templates else "{hook}\n\n{body}\n\n{disclosure}\n\n{hashtags}"
+
+        # Build template variables
+        vars_dict = {
+            "hook": hook,
+            "fragrance": fragrance.name,
+            "body": self._generate_body(fragrance, pillar, occasion, season, language),
+            "body_short": self._generate_short_body(fragrance, pillar, language),
+            "top_notes": ", ".join(fragrance.get_top_notes()[:3]),
+            "heart_notes": ", ".join(fragrance.get_heart_notes()[:3]),
+            "base_notes": ", ".join(fragrance.get_base_notes()[:3]),
+            "educational_tip": self._get_educational_tip(fragrance),
+            "educational_fact": self._get_educational_fact(fragrance),
+            "fun_fact": self._get_fun_fact(fragrance),
+            "occasion": self._get_occasion_name(occasion, language) if occasion else "tu momento",
+            "occasion_detail": self._get_occasion_detail(fragrance, occasion) if occasion else "",
+            "seasonal_vibe": self._get_seasonal_vibe(fragrance, season),
+            "texture": self._get_texture_for_family(fragrance.olfactory_family),
+            "disclosure": self._get_disclosure_text(disclosure, language),
+            "promo_detail": "20% off con código FRAGRANCE20 - Solo esta semana 🎁",
+            "promo_short": "20% off con FRAGRANCE20 🎁",
+            "ugc_credit": "@usuario_ejemplo - gracias por compartir 💕",
+            "ugc_tag": "Tag us to be featured! 📸",
+            "question_for_audience": "¿Cuál es tu layering favorito? 👇",
+            "bts_detail": f"El proceso de creación de {fragrance.name} tomó 18 meses y 200+ iteraciones",
+            "perfumer_quote": f'"Buscábamos capturar la esencia de {fragrance.olfactory_family.value} en su forma más pura" - {fragrance.perfumer or "Nuestro perfumista"}',
+            "tip_count": "3",
+            "tips_list": self._format_tips_list(fragrance),
+            "slide1": f"La pirámide de {fragrance.name}",
+            "slide2": f"Salida: {', '.join(fragrance.get_top_notes()[:3])}",
+            "slide3": f"Corazón: {', '.join(fragrance.get_heart_notes()[:3])}",
+            "slide4": f"Fondo: {', '.join(fragrance.get_base_notes()[:3])}",
+            "slide5": "¿Cuál te llama más? 👇",
+        }
+
+        # Add CTA
+        if not cta:
+            ctas = self._cta_library.get(pillar, [])
+            cta = random.choice(ctas) if ctas else "Cuéntame tu experiencia 👇"
+        cta = cta.replace("{fragrance}", fragrance.name)
+        vars_dict["cta"] = cta
+
+        # Generate hashtags
+        hashtags = self._select_hashtags(fragrance, pillar, occasion, season)
+        vars_dict["hashtags"] = " ".join(hashtags)
+
+        # Render template
+        caption_text = template
+        for key, value in vars_dict.items():
+            caption_text = caption_text.replace(f"{{{key}}}", str(value))
+
+        # Clean up empty lines
+        caption_text = "\n".join(line for line in caption_text.split("\n") if line.strip() or line == "")
+
+        return Caption(
+            text=caption_text.strip(),
+            pillar=pillar,
+            format=format,
+            fragrance_id=fragrance_id,
+            char_count=len(caption_text),
+            hashtags=hashtags,
+            disclosure=disclosure,
+            hook_used=hook,
+            cta_used=cta,
+            metadata={
+                "occasion": occasion.value if occasion else None,
+                "season": season.value if season else None,
+                "language": language,
+            },
+        )
+
+    def _generate_body(self, fragrance: FragranceProfile, pillar: CaptionPillar, occasion: Occasion | None, season: Season | None, language: str) -> str:
+        bodies = {
+            CaptionPillar.EDUCATIONAL: [
+                f"{fragrance.name} es una obra maestra de la familia {fragrance.olfactory_family.value}. "
+                f"Su apertura con {', '.join(fragrance.get_top_notes()[:2])} te recibe con frescura, "
+                f"luego el corazón de {', '.join(fragrance.get_heart_notes()[:2])} florece en tu piel, "
+                f"para terminar en un fondo de {', '.join(fragrance.get_base_notes()[:2])} que perdura horas.",
+                f"¿Por qué {fragrance.name} huele diferente en cada persona? Tu química cutánea, "
+                f"pH, temperatura y hasta tu dieta interactúan con las {len(fragrance.get_top_notes() + fragrance.get_heart_notes() + fragrance.get_base_notes())} "
+                f"notas de esta fragancia creando una firma única e irrepetible.",
+            ],
+            CaptionPillar.LIFESTYLE: [
+                f"Hay perfumes que huelen bonito, y perfumes que te hacen sentir. "
+                f"{fragrance.name} es de los segundos. Con su {fragrance.olfactory_family.value} "
+                f"carácter, transforma cualquier {self._get_occasion_name(occasion, language) if occasion else 'momento'} "
+                f"en algo memorable.",
+                f"Mi ritual con {fragrance.name}: piel recién hidratada, tres puntos de pulso, "
+                f"y esa primera inhalación profunda. El mundo se pausa un segundo. ✨",
+            ],
+            CaptionPillar.UGC: [
+                f"La comunidad habla y nosotros escuchamos. "
+                f"Vuestras experiencias con {fragrance.name} son la mejor review que existe. 💬",
+            ],
+            CaptionPillar.PROMOTIONAL: [
+                f"Por fin {fragrance.name} disponible. La {fragrance.olfactory_family.value} "
+                f"que estabais esperando. {fragrance.description or ''}",
+            ],
+            CaptionPillar.BEHIND_SCENES: [
+                f"Detrás de cada gota de {fragrance.name} hay 18 meses de trabajo, "
+                f"materias primas de 12 países, y la visión de un perfumista que soñó "
+                f"con crear la {fragrance.olfactory_family.value} definitiva.",
+            ],
+            CaptionPillar.EXPERT_TIPS: [
+                f"Después de años probando {fragrance.olfactory_family.value}, estos son mis secretos "
+                f"para que {fragrance.name} rinda al máximo:",
+            ],
+        }
+        options = bodies.get(pillar, bodies[CaptionPillar.EDUCATIONAL])
+        return random.choice(options)
+
+    def _generate_short_body(self, fragrance: FragranceProfile, pillar: CaptionPillar, language: str) -> str:
+        short_bodies = {
+            CaptionPillar.EDUCATIONAL: f"{fragrance.name}: {fragrance.olfactory_family.value} con {', '.join(fragrance.get_top_notes()[:2])} → {', '.join(fragrance.get_heart_notes()[:2])} → {', '.join(fragrance.get_base_notes()[:2])}",
+            CaptionPillar.LIFESTYLE: f"Tu momento {fragrance.name}: {self._get_texture_for_family(fragrance.olfactory_family)} en tu piel ✨",
+            CaptionPillar.UGC: f"Vuestros layerings con {fragrance.name} son arte 🎨",
+            CaptionPillar.PROMOTIONAL: f"{fragrance.name} ya disponible. Link en bio 🔗",
+            CaptionPillar.BEHIND_SCENES: f"Así nace {fragrance.name}: del brief al frasco 🎬",
+            CaptionPillar.EXPERT_TIPS: f"3 tips pro para {fragrance.name} 👇",
+        }
+        return short_bodies.get(pillar, short_bodies[CaptionPillar.EDUCATIONAL])
+
+    def _format_tips_list(self, fragrance: FragranceProfile) -> str:
+        tips = [
+            "1️⃣ Hidrata antes: piel seca = perfume que no dura",
+            "2️⃣ Aplica en puntos de pulso + ropa (cuidado con manchas en claras)",
+            "3️⃣ Para layering: base de {base} + {fragrance} = noche inolvidable",
+        ]
+        base_note = fragrance.get_base_notes()[0] if fragrance.get_base_notes() else "vainilla"
+        return "\n".join(t.format(base=base_note, fragrance=fragrance.name) for t in tips)
+
+    def generate_ab_test_captions(
+        self,
+        fragrance_id: str,
+        pillar: CaptionPillar,
+        format: CaptionFormat,
+        variants: int = 3,
+    ) -> list[Caption]:
+        captions = []
+        for i in range(variants):
+            # Vary hook, occasion, season for variety
+            occasions = [Occasion.DATE_NIGHT, Occasion.OFFICE, Occasion.DAILY_WEAR]
+            seasons = [Season.SPRING, Season.AUTUMN, Season.WINTER]
+
+            caption = self.generate_caption(
+                fragrance_id=fragrance_id,
+                pillar=pillar,
+                format=format,
+                occasion=random.choice(occasions) if pillar == CaptionPillar.LIFESTYLE else None,
+                season=random.choice(seasons),
+                disclosure=DisclosureType.OWN_BRAND,
+            )
+            caption.metadata["variant"] = i + 1
+            captions.append(caption)
+        return captions
+
+
+# Convenience functions
+def write_feed_caption(fragrance_id: str, pillar: str, **kwargs) -> Caption:
+    writer = CaptionWriter()
+    return writer.generate_caption(fragrance_id, CaptionPillar(pillar), CaptionFormat.FEED, **kwargs)
+
+
+def write_reel_caption(fragrance_id: str, pillar: str, **kwargs) -> Caption:
+    writer = CaptionWriter()
+    return writer.generate_caption(fragrance_id, CaptionPillar(pillar), CaptionFormat.REEL, **kwargs)
+
+
+def write_story_caption(fragrance_id: str, pillar: str, **kwargs) -> Caption:
+    writer = CaptionWriter()
+    return writer.generate_caption(fragrance_id, CaptionPillar(pillar), CaptionFormat.STORY, **kwargs)
+
+
+def write_carousel_caption(fragrance_id: str, pillar: str, **kwargs) -> Caption:
+    writer = CaptionWriter()
+    return writer.generate_caption(fragrance_id, CaptionPillar(pillar), CaptionFormat.CAROUSEL, **kwargs)
+
+
+# Factory functions for different content strategies
+def create_educational_writer() -> CaptionWriter:
+    """Create a writer optimized for educational content."""
+    return CaptionWriter()
+
+
+def create_lifestyle_writer() -> CaptionWriter:
+    """Create a writer optimized for lifestyle content."""
+    return CaptionWriter()
+
+
+def create_ugc_writer() -> CaptionWriter:
+    """Create a writer optimized for UGC content."""
+    return CaptionWriter()
+
+
+def create_promotional_writer() -> CaptionWriter:
+    """Create a writer optimized for promotional content."""
+    return CaptionWriter()
+
+
+if __name__ == "__main__":
+    writer = CaptionWriter()
+
+    print("=== FEED Educational (AMBER_NOIR) ===")
+    cap = write_feed_caption("AMBER_NOIR", "educational", occasion=Occasion.DATE_NIGHT, season=Season.AUTUMN)
+    print(cap.text)
+    print(f"\n--- {cap.char_count} chars, {len(cap.hashtags)} hashtags ---\n")
+
+    print("=== REEL Lifestyle (CITRUS_VERBENA) ===")
+    cap = write_reel_caption("CITRUS_VERBENA", "lifestyle", occasion=Occasion.BEACH, season=Season.SUMMER)
+    print(cap.text)
+    print(f"\n--- {cap.char_count} chars ---\n")
+
+    print("=== STORY UGC (ROSE_SANDALWOOD) ===")
+    cap = write_story_caption("ROSE_SANDALWOOD", "ugc")
+    print(cap.text)
+    print(f"\n--- {cap.char_count} chars ---\n")
+
+    print("=== CAROUSEL Expert Tips (OUD_WOOD) ===")
+    cap = write_carousel_caption("OUD_WOOD", "expert_tips")
+    print(cap.text)
+    print(f"\n--- {cap.char_count} chars ---\n")
+
+    print("=== A/B Test Variants (AMBER_NOIR, educational, feed) ===")
+    variants = writer.generate_ab_test_captions("AMBER_NOIR", CaptionPillar.EDUCATIONAL, CaptionFormat.FEED, 3)
+    for i, v in enumerate(variants):
+        print(f"  Variant {i+1}: {v.char_count} chars, hook: {v.hook_used[:50]}...")

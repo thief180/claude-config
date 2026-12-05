@@ -1,0 +1,283 @@
+# Implementation Plan — NetShield
+
+**Version:** 1.0  
+**Date:** 2026-11-25  
+**Status:** Active  
+**Phases:** MVP → v1.0 → v1.5 → v2.0
+
+---
+
+## Phase Overview
+
+| Fase | Timeline | Objetivo Principal | Exit Criteria |
+|------|----------|-------------------|---------------|
+| **MVP** | Meses 1-4 | 1 sensor tipo, 5 detecciones, deploy seguro | PRODUCT_SCOPE.md §6 cumplido |
+| **v1.0** | Meses 5-8 | Multi-OS, HA, Dashboard, OpenWrt | Production-ready para PYME |
+| **v1.5** | Meses 9-12 | macOS, MSP multi-tenant, Air-gapped | Enterprise-ready |
+| **v2.0** | Meses 13-18 | Cloud-hosted, Plugin marketplace, WiFi 6E/7 | Platform |
+
+---
+
+## MVP (Meses 1-4) — Detailed Plan
+
+### Sprint 1-2: Foundation (Semanas 1-4)
+
+| Task ID | Task | Owner | Duration | Dependencies | Acceptance |
+|---------|------|-------|----------|--------------|------------|
+| T001 | Repo structure + CI/CD (GitHub Actions) | Platform | 1 semana | — | `make test` pasa, artifacts publicados |
+| T002 | Rust workspace + Go modules setup | Platform | 3 días | T001 | `cargo build`, `go build` OK |
+| T003 | eBPF CO-RE build pipeline (aya + cilium/ebpf) | Engine | 1 semana | T002 | Programas eBPF compilados para 5.10-6.12 |
+| T004 | AF_XDP skeleton (capture → parse → log) | Engine | 1 semana | T003 | 10Gbps line rate en lab (MoonGen) |
+| T005 | Protocol parsers: Ethernet, IP, TCP, UDP | Engine | 1 semana | T004 | Unit tests 100% coverage parsers |
+| T006 | SPIRE Server deployment (dev) + agent enrollment flow | Control Plane | 1 semana | T001 | Agent enrolls, gets SVID, mTLS handshake |
+| T007 | Controller gRPC API scaffold (protobuf) | Control Plane | 1 semana | T001 | `grpcurl` health check OK |
+
+**Sprint 1-2 Deliverable:** Engine capturando packets, agent enrollando, controller respondiendo health checks.
+
+### Sprint 3-4: Core Detection (Semanas 5-8)
+
+| Task ID | Task | Owner | Duration | Dependencies | Acceptance |
+|---------|------|-------|----------|--------------|------------|
+| T008 | DNS parser + TLS (SNI, JA3, cert) | Engine | 1 semana | T005 | PCAP test: DNS qnames, JA3 fingerprints |
+| T009 | HTTP parser (request/response) | Engine | 1 semana | T005 | PCAP test: method, host, headers |
+| T010 | Sigma rule engine (rust-sigma / custom) | Engine | 1 semana | T008, T009 | 10 reglas Sigma cargadas, hot-reload |
+| T011 | Custom DSL para reglas (expr/lang) | Engine | 1 semana | T010 | DSL: `tcp.dport == 445 && smb.cmd == 0x72` |
+| T012 | Rule linting + unit test framework | Engine | 3 días | T011 | `netshield rule test rule.yaml` pasa |
+| T013 | Alert output (OTel JSON + local queue) | Engine | 3 días | T010 | Alertas estructuradas en stdout/file |
+| T014 | Agent eBPF manager (load/unload, maps, CO-RE) | Agent | 1 semana | T003 | Programas XDP/TC/kprobe cargados |
+| T015 | Agent telemetry collector (OTel push) | Agent | 1 semana | T006, T014 | Métricas/Logs/Traces en controller |
+
+**Sprint 3-4 Deliverable:** Engine detectando DNS/TLS/HTTP, reglas Sigma+DSL funcionando, agent enviando telemetría.
+
+### Sprint 5-6: 5 Detecciones Prioritarias (Semanas 9-12)
+
+| Task ID | Detección | MITRE | Sensor | Reglas | Validación |
+|---------|-----------|-------|--------|--------|------------|
+| T016 | **ARP Spoofing** | T1557.001 | Engine (XDP) + Agent (eBPF) | Sigma: `arp_poisoning`, DSL: `arp.opcode==2 && arp.sender_mac!=arp.sender_hw` | Lab: bettercap ARP spoof, <100ms detection |
+| T017 | **DNS Tunneling** | T1071.004 | Engine (DNS parser) | DSL: `dns.qname.len > 50 && dns.qtype == TXT`, entropy > 3.5 | Lab: iodine/dnscat2, FP < 0.1% |
+| T018 | **Lateral Movement SMB** | T1021.002 | Agent (eBPF syscall + SMB) | Sigma: `smb_admin_share_access`, DSL: `smb.tree_connect =~ \\\\.*\\ADMIN\$` | Lab: psexec/wmiexec, detection + canary |
+| T019 | **WiFi Evil Twin** | T1203 | WiFi Module | Beacon analysis: BSSID/SSID mismatch, signal delta > 10dB | Lab: hostapd-mana, 2 APs mismo SSID |
+| T020 | **Credential Access LSASS** | T1003.001 | Agent (eBPF + canary) | kprobe: `ptrace`/`process_vm_readv` en LSASS, canary credential access | Lab: mimikatz/sekurlsa, alert + block |
+
+**Sprint 5-6 Deliverable:** 5 detecciones validadas con PCAPs de prueba, métricas FP/FN, unit tests.
+
+### Sprint 7-8: Deploy Seguro + Hardening (Semanas 13-16)
+
+| Task ID | Task | Owner | Duration | Dependencies | Acceptance |
+|---------|------|-------|----------|--------------|------------|
+| T021 | Agent OTA updates (cosign signed, rollback) | Agent | 1 semana | T006 | Update corrupto → rollback <5min |
+| T022 | Controller HA (Raft, 3-node, leader election) | Control Plane | 1 semana | T007 | Kill leader → failover <30s |
+| T023 | RBAC + MFA (WebAuthn) en Dashboard | Dashboard | 1 semana | T007 | Admin login requiere WebAuthn |
+| T024 | Immutable audit log (hash chain, WORM) | Control Plane | 1 semana | T007 | `netshield audit verify` pasa |
+| T025 | Config versioning + drift detection (60s) | Control Plane | 1 semana | T022 | Drift detectado <1min, auto-sync |
+| T026 | Agent anti-tampering (L1-L4) | Agent | 1 semana | T014 | fsverity, eBPF self-monitor, signed config |
+| T027 | Degraded mode (fail_observational default) | Agent + Engine | 1 semana | T021 | Controller down 5min → cached rules active |
+| T028 | Documentation: Quickstarts (Docker, OpenWrt, binary) | Docs | 3 días | T021 | External reviewer deploy <30min |
+
+**Sprint 7-8 Deliverable:** MVP completo — deploy seguro, HA, anti-tampering, modo degradado, docs.
+
+### MVP Exit Criteria Validation
+
+| Criterio | Validación | Responsable | Fecha Target |
+|----------|------------|-------------|--------------|
+| 1 sensor tipo operativo | Engine 10Gbps lab + pilot site | Engine Lead | Semana 16 |
+| 5 detecciones validadas | PCAP tests + FP/FN metrics | Detection Lead | Semana 12 |
+| Deploy/actualización segura | Red team exercise + OTA test | Platform Lead | Semana 16 |
+| Control plane mínimo | Chaos test (kill leader, partition) | Control Plane Lead | Semana 14 |
+| Dashboard funcional | UX test (hunt <10min, WCAG AA) | Dashboard Lead | Semana 16 |
+| Privacidad validada | Audit externo (0 critical/high) | Privacy Lead | Semana 16 |
+| Documentación mínima | External reviewer test | Docs Lead | Semana 16 |
+
+---
+
+## v1.0 (Meses 5-8) — Production Ready
+
+### Epic 1: Multi-OS Support
+| Task | Description | Target |
+|------|-------------|--------|
+| OpenWrt packaging | opkg, musl target, procd init, UCI config | Mes 5 |
+| Windows Agent | ETW/WFP fallback, MSI installer, service | Mes 6 |
+| macOS Agent | EndpointSecurity + Network Extension, notarization | Mes 7 |
+| Feature parity matrix | Document gaps, roadmap per OS | Mes 6 |
+
+### Epic 2: Controller HA Hardening
+| Task | Description | Target |
+|------|-------------|--------|
+| etcd disaster recovery | PITR, cross-region replica, restore test | Mes 5 |
+| SPIRE HA | 3+ server replicas, upstream CA rotation | Mes 5 |
+| Multi-site support | Site federation, config inheritance | Mes 6 |
+| Backup/restore automation | Weekly restore tests, documented runbooks | Mes 6 |
+
+### Epic 3: Dashboard v1
+| Task | Description | Target |
+|------|-------------|--------|
+| Topología real-time | Cytoscape.js force-directed, WebSocket | Mes 5 |
+| Alert timeline + MITRE heatmap | TanStack Query, filters, clickable | Mes 6 |
+| Threat hunt query builder | KQL-style, saved hunts, export STIX | Mes 7 |
+| Compliance reports | SOC2 evidence, GDPR DPIA, PCI-DSS | Mes 7 |
+| Accessibility | WCAG 2.1 AA audit, remediation | Mes 8 |
+
+### Epic 4: WiFi Module v1
+| Task | Description | Target |
+|------|-------------|--------|
+| Driver matrix validation | mt76, ath9k/10k/11k, iwlwifi, rtl88xx | Mes 5 |
+| Channel hopping + regulatory | ETSI/FCC/IC, DFS/TPC support | Mes 5 |
+| KRACK replay detection | EAPOL replay counter validation | Mes 6 |
+| PMKID capture (opt-in) | Privacy-controlled, hashed MAC | Mes 6 |
+| Client fingerprinting | OUI, sequence numbers, probe analysis | Mes 7 |
+
+---
+
+## v1.5 (Meses 9-12) — Enterprise Ready
+
+### Epic 1: MSP Multi-Tenancy
+- Namespace isolation, RBAC per tenant, resource quotas
+- White-label dashboard, custom branding
+- Revenue share billing, NFR license management
+- Deal registration portal
+
+### Epic 2: Air-Gapped Mode
+- USB/physical media rule updates (signed)
+- Offline enrollment (pre-provisioned certificates)
+- Log export (encrypted, structured)
+- Local-only threat intel feeds
+
+### Epic 3: Advanced Detection
+- ML advisory (isolation forest) para FP tuning
+- Baseliner EWMA + seasonality
+- Playbook runner (SOAR-lite) con approval gates
+- Enricher: GeoIP, ASN, AbuseIPDB, VT, OTX
+
+### Epic 4: Certifications
+- Pentest externo (scope, 0 critical/high)
+- Code audit (Trail of Bits o equivalente)
+- SOC2 Type II evidence collection
+- SBOM/SLSA L2 pipeline
+
+---
+
+## v2.0 (Meses 13-18) — Platform
+
+### Epic 1: Cloud-Hosted Controller Option
+- Managed control plane (SaaS)
+- Data residency controls (EU/US/APAC)
+- Terraform provider, Kubernetes operator
+
+### Epic 2: Plugin Marketplace
+- WASM plugin SDK (Rust/Go/TS/Python templates)
+- OCI registry integration, signature verification
+- Community + curated plugins, revenue share
+- Plugin sandboxing (fuel, memory, time limits)
+
+### Epic 3: WiFi 6E/7 + Advanced Wireless
+- 6 GHz support (driver maturity dependent)
+- 802.11be (WiFi 7) parsing
+- BLE/Zigbee/Thread (separate radio)
+
+### Epic 4: Threat Intel Platform
+- 5+ honeypots (Cowrie, Dionaea, ConPot)
+- Kafka/Fluent Bit → enrichment → STIX/TAXII
+- MISP instance (private + public communities)
+- Attribution clustering (SSL certs, WHOIS, pDNS)
+- Feed monetization (free/pro/enterprise tiers)
+
+---
+
+## Resource Allocation
+
+| Role | MVP (FTE) | v1.0 (FTE) | v1.5 (FTE) | v2.0 (FTE) |
+|------|-----------|------------|------------|------------|
+| **Engine Lead (Rust/eBPF)** | 1.0 | 1.0 | 0.5 | 0.5 |
+| **Agent Lead (Go/eBPF)** | 1.0 | 1.0 | 0.5 | 0.5 |
+| **Control Plane Lead (Go/k8s)** | 1.0 | 1.0 | 1.0 | 1.0 |
+| **Detection Engineer** | 1.0 | 1.0 | 1.0 | 1.0 |
+| **WiFi Engineer (Rust/nl80211)** | 0.5 | 1.0 | 0.5 | 0.5 |
+| **Dashboard Lead (React/TS/Go)** | 0.5 | 1.0 | 1.0 | 1.0 |
+| **Platform/DevOps** | 0.5 | 1.0 | 1.0 | 1.0 |
+| **Security/Privacy** | 0.5 | 0.5 | 1.0 | 1.0 |
+| **Docs/Tech Writer** | 0.25 | 0.5 | 0.5 | 0.5 |
+| **QA/Red Team** | 0.25 | 0.5 | 1.0 | 1.0 |
+| **Total** | **6.5** | **8.5** | **8.0** | **8.0** |
+
+---
+
+## Milestones Summary
+
+| Hito | Fecha Target | Entregable Clave |
+|------|--------------|------------------|
+| **M1: Foundation Ready** | Mes 1 | Engine capture, agent enroll, controller API |
+| **M2: Core Detection** | Mes 2 | Parsers, Sigma/DSL, alert output |
+| **M3: 5 Detecciones Validadas** | Mes 3 | PCAP tests, FP/FN metrics |
+| **M4: MVP Complete** | Mes 4 | Deploy seguro, HA, docs, privacy audit |
+| **M5: v1.0 Beta** | Mes 6 | Multi-OS, Dashboard, WiFi v1 |
+| **M6: v1.0 GA** | Mes 8 | Production-ready, pilot customers |
+| **M7: v1.5 Beta** | Mes 10 | MSP, Air-gapped, Advanced detection |
+| **M8: v1.5 GA** | Mes 12 | Enterprise certifications |
+| **M9: v2.0 Beta** | Mes 15 | Cloud-hosted, Plugin marketplace |
+| **M10: v2.0 GA** | Mes 18 | Platform launch |
+
+---
+
+## Dependencies Between Phases
+
+```mermaid
+graph TD
+    MVP --> v1.0
+    v1.0 --> v1.5
+    v1.5 --> v2.0
+    
+    MVP -.->|OpenWrt packaging| v1.0
+    MVP -.->|Windows/macOS agent| v1.0
+    MVP -.->|Dashboard core| v1.0
+    MVP -.->|WiFi module| v1.0
+    
+    v1.0 -.->|MSP multi-tenancy| v1.5
+    v1.0 -.->|Air-gapped mode| v1.5
+    v1.0 -.->|Advanced detection| v1.5
+    v1.0 -.->|Certifications| v1.5
+    
+    v1.5 -.->|Cloud-hosted| v2.0
+    v1.5 -.->|Plugin marketplace| v2.0
+    v1.5 -.->|WiFi 6E/7| v2.0
+    v1.5 -.->|Threat intel platform| v2.0
+```
+
+---
+
+## Risk Mitigation (Cross-Phase)
+
+| Riesgo | Fase Afectada | Mitigación |
+|--------|---------------|------------|
+| eBPF kernel compatibility | Todas | CI matrix: 5.10, 5.15, 6.1, 6.6, 6.12 LTS; BTF CO-RE obligatorio |
+| WiFi driver fragmentation | MVP, v1.0 | Hardware Qualification List (10+ NICs), driver version pinning |
+| FP rate inaceptable | MVP, v1.0 | Baseliner + FP tuner desde día 1, shadow mode default, rule linting |
+| Windows eBPF maturity | v1.0 | Fallback ETW/WFP documentado, feature parity matrix, separate sprint |
+| Controller HA complexity | MVP, v1.0 | Start simple (k3s 3-node), Raft leader election, documented runbooks |
+| Supply chain compromise | Todas | SLSA L2, SBOM, reproducible builds, cosign, pinned deps, Trivy en CI |
+| Performance regression | Todas | Benchmarks en CI (pktgen/MoonGen), alert si >5% degradation |
+
+---
+
+## Budget Estimate (Rough Order of Magnitude)
+
+| Categoría | MVP | v1.0 | v1.5 | v2.0 | Total |
+|-----------|-----|------|------|------|-------|
+| **Personnel** | $400k | $600k | $600k | $600k | $2.2M |
+| **Infrastructure (CI, labs, cloud)** | $50k | $100k | $150k | $200k | $500k |
+| **Hardware (NICs, APs, TPMs, test gear)** | $30k | $50k | $30k | $20k | $130k |
+| **Security (pentest, audit, certifications)** | $20k | $50k | $150k | $100k | $320k |
+| **Legal/Compliance** | $10k | $20k | $50k | $50k | $130k |
+| **Contingency (20%)** | $102k | $164k | $196k | $194k | $656k |
+| **Total** | **$612k** | **$984k** | **$1.176M** | **$1.164M** | **$3.936M** |
+
+---
+
+## References
+
+- PRODUCT_SCOPE.md — Customer profile, exit criteria, quality gates
+- ADR/001-stack-selection.md — Technology choices
+- ADR/002-deployment-model.md — Deployment profiles
+- ADR/003-zero-trust-architecture.md — Security architecture
+- ADR/004-control-plane-security.md — Control plane security
+- TEST_PLAN.md — Testing strategy (next document)
+- RISK_REGISTER.md — Detailed risk register (next document)

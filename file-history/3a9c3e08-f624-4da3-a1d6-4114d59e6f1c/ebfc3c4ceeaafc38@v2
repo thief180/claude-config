@@ -1,0 +1,397 @@
+/**
+ * Git Package Lock Manager
+ *
+ * Prevents conflicts when multiple agents work on shared packages
+ * (ui-components, utils, database, auth) by providing file-level locking.
+ */
+
+import { spawn, SpawnOptions } from 'child_process';
+import { promises as fs } from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+// Shared packages that need locking
+export const SHARED_PACKAGES = [
+  'ui-components',
+  'utils',
+  'database',
+  'auth',
+  'api-gateway',
+] as const;
+
+export type SharedPackage = typeof SHARED_PACKAGES[number];
+
+export interface LockInfo {
+  package: SharedPackage;
+  agentId: string;
+  timestamp: number;
+  files: string[];
+  operation: 'read' | 'write' | 'refactor' | 'test';
+}
+
+export interface LockResult {
+  success: boolean;
+  lockId?: string;
+  error?: string;
+  conflictingLock?: LockInfo;
+}
+
+// In-memory lock store (in production, use Redis)
+const lockStore = new Map<string, LockInfo>();
+
+// Generate unique lock ID
+function generateLockId(pkg: SharedPackage, agentId: string): string {
+  return `${pkg}:${agentId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// Get package path
+function getPackagePath(pkg: SharedPackage): string {
+  return path.join(REPO_ROOT, 'packages', pkg);
+}
+
+// Check if package is a shared package
+export function isSharedPackage(pkg: string): pkg is SharedPackage {
+  return SHARED_PACKAGES.includes(pkg as SharedPackage);
+}
+
+// Acquire lock on a package
+export async function acquirePackageLock(
+  pkg: SharedPackage,
+  agentId: string,
+  files: string[] = [],
+  operation: LockInfo['operation'] = 'write',
+  timeoutMs: number = 30000
+): Promise<LockResult> {
+  const lockKey = `${pkg}:write`;
+  const existingLock = lockStore.get(lockKey);
+
+  if (existingLock) {
+    // Check if lock expired (older than 10 minutes)
+    if (Date.now() - existingLock.timestamp > 600000) {
+      // Force release stale lock
+      lockStore.delete(lockKey);
+    } else {
+      return {
+        success: false,
+        error: `Package ${pkg} is locked by agent ${existingLock.agentId}`,
+        conflictingLock: existingLock,
+      };
+    }
+  }
+
+  const lockId = generateLockId(pkg, agentId);
+  const lockInfo: LockInfo = {
+    package: pkg,
+    agentId,
+    timestamp: Date.now(),
+    files,
+    operation,
+  };
+
+  lockStore.set(lockKey, lockInfo);
+
+  // Also create a physical lock file for cross-process visibility
+  const lockFile = path.join(REPO_ROOT, '.claude', 'locks', `${pkg}.lock`);
+  await fs.writeFile(lockFile, JSON.stringify({ ...lockInfo, lockId }), 'utf-8');
+
+  return { success: true, lockId };
+}
+
+// Release lock on a package
+export async function releasePackageLock(pkg: SharedPackage, agentId: string, lockId?: string): Promise<boolean> {
+  const lockKey = `${pkg}:write`;
+  const existingLock = lockStore.get(lockKey);
+
+  if (!existingLock) {
+    return false;
+  }
+
+  if (existingLock.agentId !== agentId) {
+    throw new Error(`Cannot release lock: package ${pkg} is locked by different agent ${existingLock.agentId}`);
+  }
+
+  if (lockId && !lockId.includes(existingLock.agentId)) {
+    throw new Error(`Invalid lock ID for package ${pkg}`);
+  }
+
+  lockStore.delete(lockKey);
+
+  // Remove physical lock file
+  const lockFile = path.join(REPO_ROOT, '.claude', 'locks', `${pkg}.lock`);
+  try {
+    await fs.unlink(lockFile);
+  } catch {
+    // Ignore if file doesn't exist
+  }
+
+  return true;
+}
+
+// Read lock status
+export async function getLockStatus(pkg: SharedPackage): Promise<LockInfo | null> {
+  const lockKey = `${pkg}:write`;
+  return lockStore.get(lockKey) ?? null;
+}
+
+// Get all active locks
+export async function getAllLocks(): Promise<LockInfo[]> {
+  return Array.from(lockStore.values());
+}
+
+// Force release all locks for an agent (cleanup)
+export async function releaseAllAgentLocks(agentId: string): Promise<number> {
+  let released = 0;
+  for (const [key, lock] of lockStore.entries()) {
+    if (lock.agentId === agentId) {
+      lockStore.delete(key);
+      const pkg = key.split(':')[0];
+      const lockFile = path.join(REPO_ROOT, '.claude', 'locks', `${pkg}.lock`);
+      try {
+        await fs.unlink(lockFile);
+      } catch {}
+      released++;
+    }
+  }
+  return released;
+}
+
+// Execute command with package lock
+export async function withPackageLock<T>(
+  pkg: SharedPackage,
+  agentId: string,
+  fn: () => Promise<T>,
+  options: {
+    files?: string[];
+    operation?: LockInfo['operation'];
+    timeoutMs?: number;
+    retries?: number;
+    retryDelayMs?: number;
+  } = {}
+): Promise<T> {
+  const { files = [], operation = 'write', timeoutMs = 30000, retries = 3, retryDelayMs = 1000 } = options;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const result = await acquirePackageLock(pkg, agentId, files, operation, timeoutMs);
+
+    if (result.success) {
+      try {
+        return await fn();
+      } finally {
+        await releasePackageLock(pkg, agentId, result.lockId);
+      }
+    }
+
+    if (attempt < retries) {
+      console.log(`[Lock] Package ${pkg} locked, retrying in ${retryDelayMs}ms (attempt ${attempt + 1}/${retries})`);
+      await new Promise(resolve => setTimeout(resolve, retryDelayMs));
+    }
+  }
+
+  throw new Error(`Failed to acquire lock for package ${pkg} after ${retries} retries`);
+}
+
+// Execute command with multiple package locks (acquired in consistent order to prevent deadlocks)
+export async function withPackageLocks<T>(
+  packages: SharedPackage[],
+  agentId: string,
+  fn: () => Promise<T>,
+  options: {
+    files?: Record<SharedPackage, string[]>;
+    operation?: LockInfo['operation'];
+    timeoutMs?: number;
+  } = {}
+): Promise<T> {
+  // Sort packages to prevent deadlocks
+  const sortedPackages = [...packages].sort();
+
+  const acquiredLocks: { pkg: SharedPackage; lockId: string }[] = [];
+
+  try {
+    for (const pkg of sortedPackages) {
+      const result = await acquirePackageLock(
+        pkg,
+        agentId,
+        options.files?.[pkg] ?? [],
+        options.operation ?? 'write',
+        options.timeoutMs ?? 30000
+      );
+
+      if (!result.success) {
+        throw new Error(`Failed to acquire lock for ${pkg}: ${result.error}`);
+      }
+
+      acquiredLocks.push({ pkg, lockId: result.lockId! });
+    }
+
+    return await fn();
+  } finally {
+    // Release in reverse order
+    for (const { pkg, lockId } of acquiredLocks.reverse()) {
+      await releasePackageLock(pkg, agentId, lockId);
+    }
+  }
+}
+
+// Git operations with locking
+export async function gitCommitWithLock(
+  pkg: SharedPackage,
+  agentId: string,
+  message: string,
+  files: string[]
+): Promise<{ success: boolean; hash?: string; error?: string }> {
+  return withPackageLock(pkg, agentId, async () => {
+    const pkgPath = getPackagePath(pkg);
+    const opts: SpawnOptions = { cwd: pkgPath, stdio: 'pipe' };
+
+    // Stage files
+    await execCommand('git', ['add', ...files], opts);
+
+    // Commit
+    const { stdout } = await execCommand('git', ['commit', '-m', message], opts);
+
+    // Get commit hash
+    const { stdout: hash } = await execCommand('git', ['rev-parse', 'HEAD'], opts);
+
+    return { success: true, hash: hash.trim() };
+  }, { files, operation: 'write' });
+}
+
+export async function gitPullWithLock(
+  pkg: SharedPackage,
+  agentId: string
+): Promise<{ success: boolean; output?: string; error?: string }> {
+  return withPackageLock(pkg, agentId, async () => {
+    const pkgPath = getPackagePath(pkg);
+    const opts: SpawnOptions = { cwd: pkgPath, stdio: 'pipe' };
+
+    const { stdout } = await execCommand('git', ['pull', '--rebase'], opts);
+
+    return { success: true, output: stdout };
+  }, { operation: 'read' });
+}
+
+export async function gitPushWithLock(
+  pkg: SharedPackage,
+  agentId: string,
+  branch: string = 'main'
+): Promise<{ success: boolean; error?: string }> {
+  return withPackageLock(pkg, agentId, async () => {
+    const pkgPath = getPackagePath(pkg);
+    const opts: SpawnOptions = { cwd: pkgPath, stdio: 'pipe' };
+
+    await execCommand('git', ['push', 'origin', branch], opts);
+
+    return { success: true };
+  }, { operation: 'write' });
+}
+
+// Helper to execute commands
+function execCommand(command: string, args: string[], options: SpawnOptions): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(command, args, options);
+    let stdout = '';
+    let stderr = '';
+
+    proc.stdout?.on('data', (data) => { stdout += data.toString(); });
+    proc.stderr?.on('data', (data) => { stderr += data.toString(); });
+
+    proc.on('close', (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        reject(new Error(`Command failed with code ${code}: ${stderr}`));
+      }
+    });
+
+    proc.on('error', reject);
+  });
+}
+
+// Lock decorator for class methods
+export function withLock(
+  pkg: SharedPackage,
+  options: {
+    files?: string[];
+    operation?: LockInfo['operation'];
+    agentIdParam?: string; // parameter name that contains agentId
+  } = {}
+) {
+  return function (target: any, propertyKey: string, descriptor: PropertyDescriptor) {
+    const originalMethod = descriptor.value;
+
+    descriptor.value = async function (...args: any[]) {
+      const agentId = options.agentIdParam ? args.find((a: any) => a?.[options.agentIdParam])?.[options.agentIdParam] : 'unknown';
+      const files = options.files ?? [];
+
+      return withPackageLock(pkg, agentId, () => originalMethod.apply(this, args), { files, operation: options.operation });
+    };
+
+    return descriptor;
+  };
+}
+
+// CLI interface
+async function main() {
+  const args = process.argv.slice(2);
+  const command = args[0];
+
+  switch (command) {
+    case 'acquire': {
+      const pkg = args[1] as SharedPackage;
+      const agentId = args[2] || `agent-${process.pid}`;
+      const result = await acquirePackageLock(pkg, agentId);
+      console.log(JSON.stringify(result, null, 2));
+      process.exit(result.success ? 0 : 1);
+    }
+
+    case 'release': {
+      const pkg = args[1] as SharedPackage;
+      const agentId = args[2] || `agent-${process.pid}`;
+      const lockId = args[3];
+      const result = await releasePackageLock(pkg, agentId, lockId);
+      console.log(JSON.stringify({ success: result }, null, 2));
+      process.exit(result ? 0 : 1);
+    }
+
+    case 'status': {
+      const pkg = args[1] as SharedPackage;
+      const status = pkg ? await getLockStatus(pkg) : await getAllLocks();
+      console.log(JSON.stringify(status, null, 2));
+      break;
+    }
+
+    case 'cleanup': {
+      const agentId = args[1] || `agent-${process.pid}`;
+      const count = await releaseAllAgentLocks(agentId);
+      console.log(JSON.stringify({ released: count }, null, 2));
+      break;
+    }
+
+    default:
+      console.error('Usage: package-lock-manager.ts <acquire|release|status|cleanup> [args...]');
+      process.exit(1);
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch(console.error);
+}
+
+export default {
+  acquirePackageLock,
+  releasePackageLock,
+  getLockStatus,
+  getAllLocks,
+  releaseAllAgentLocks,
+  withPackageLock,
+  withPackageLocks,
+  gitCommitWithLock,
+  gitPullWithLock,
+  gitPushWithLock,
+  SHARED_PACKAGES,
+  isSharedPackage,
+};

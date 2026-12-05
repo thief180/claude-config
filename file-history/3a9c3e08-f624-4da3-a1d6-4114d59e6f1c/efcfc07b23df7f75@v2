@@ -1,0 +1,55 @@
+<#
+.SYNOPSIS
+    Interactive permission acceptance for all 14 agents via WSL tmux.
+    Run in PowerShell: .\accept-interactive.ps1
+    Opens each session in WSL terminal for you to accept the prompt.
+#>
+
+Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host "  Interactive Permission Acceptance for 14 Agents" -ForegroundColor Green
+Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host ""
+Write-Host "This will open each tmux session in a WSL terminal window." -ForegroundColor Cyan
+Write-Host "For EACH session:" -ForegroundColor Yellow
+Write-Host "  1. Terminal opens attached to session" -ForegroundColor Gray
+Write-Host "  2. Press [Down Arrow] then [Enter] to select 'Yes, I accept'" -ForegroundColor Gray
+Write-Host "  3. Press [Ctrl+B] then [D] to detach and continue to next" -ForegroundColor Gray
+Write-Host ""
+Write-Host "Models (accept once per model):" -ForegroundColor Cyan
+Write-Host "  fable-5.2  → 1 session (planner)" -ForegroundColor Gray
+Write-Host "  sonnet-5.5 → 8 sessions (generators, social, content, research, devops)" -ForegroundColor Gray
+Write-Host "  haiku-5.5  → 5 sessions (evaluators, lead gen)" -ForegroundColor Gray
+Write-Host ""
+Read-Host "Press Enter to start"
+
+$Sessions = @(
+    @{Name='kbeauty-planner'; Model='fable-5.2'}
+    @{Name='kbeauty-gen-1'; Model='sonnet-5.5'}
+    @{Name='kbeauty-gen-2'; Model='sonnet-5.5'}
+    @{Name='kbeauty-gen-3'; Model='sonnet-5.5'}
+    @{Name='kbeauty-eval-1'; Model='haiku-5.5'}
+    @{Name='kbeauty-eval-2'; Model='haiku-5.5'}
+    @{Name='kbeauty-social'; Model='sonnet-5.5'}
+    @{Name='kbeauty-content-1'; Model='sonnet-5.5'}
+    @{Name='kbeauty-content-2'; Model='sonnet-5.5'}
+    @{Name='kbeauty-research-1'; Model='sonnet-5.5'}
+    @{Name='kbeauty-research-2'; Model='sonnet-5.5'}
+    @{Name='kbeauty-lead-1'; Model='haiku-5.5'}
+    @{Name='kbeauty-lead-2'; Model='haiku-5.5'}
+    @{Name='kbeauty-devops'; Model='sonnet-5.5'}
+)
+
+foreach ($s in $Sessions) {
+    Write-Host "`n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -ForegroundColor Cyan
+    Write-Host "  Session: $($s.Name) (model: $($s.Model))" -ForegroundColor Yellow
+    Write-Host "  → Terminal will open. Press Down+Enter, then Ctrl+B D" -ForegroundColor Gray
+    Write-Host "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" -ForegroundColor Cyan
+
+    # Open new WSL terminal attached to session
+    Start-Process wsl.exe -ArgumentList "--exec", "bash", "-c", "tmux attach -t $($s.Name)" -Wait
+
+    Write-Host "  ✓ Detached from $($s.Name)" -ForegroundColor Green
+}
+
+Write-Host "`n✅ All done! Agents should now be running." -ForegroundColor Green
+Write-Host "Check status: wsl --exec bash -c 'tmux list-sessions'" -ForegroundColor Gray

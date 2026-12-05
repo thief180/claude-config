@@ -1,0 +1,487 @@
+import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
+import { Check, Loader2 } from 'lucide-react';
+
+interface DropdownItem<T> {
+  id: string;
+  label: string;
+  description?: string;
+  icon?: React.ReactNode;
+  disabled?: boolean;
+  data?: T;
+}
+
+interface HoverDropdownProps<T> {
+  trigger?: React.ReactNode;
+  children?: React.ReactNode;
+  items: DropdownItem<T>[];
+  selectedId?: string | null;
+  onSelect: (item: DropdownItem<T>) => void;
+  placement?: 'bottom' | 'bottom-start' | 'bottom-end' | 'top' | 'top-start' | 'top-end';
+  width?: string;
+  maxHeight?: string;
+  showSearch?: boolean;
+  searchPlaceholder?: string;
+  emptyMessage?: string;
+  loadingId?: string | null;
+  className?: string;
+}
+
+export function HoverDropdown<T>({
+  trigger,
+  children,
+  items,
+  selectedId,
+  onSelect,
+  placement = 'bottom-start',
+  width = 'w-64',
+  maxHeight = 'max-h-96',
+  showSearch = false,
+  searchPlaceholder = 'Buscar...',
+  emptyMessage = 'No hay opciones',
+  loadingId,
+  className = '',
+}: HoverDropdownProps<T>) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [hoveredIndex, setHoveredIndex] = useState(-1);
+  const [dropdownPosition, setDropdownPosition] = useState<{ top: number; left: number; transform?: string; maxHeight?: number; parsedMaxHeight?: number } | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dropdownHoverRef = useRef(false);
+  const triggerHoverRef = useRef(false);
+
+  const triggerContent = trigger ?? children;
+
+  const filteredItems = items.filter(item =>
+    item.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    item.description?.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  // Inject animation styles on mount (client-side only)
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    const existing = document.getElementById('hover-dropdown-styles');
+    if (!existing) {
+      const style = document.createElement('style');
+      style.id = 'hover-dropdown-styles';
+      style.textContent = '@keyframes slideDown { 0% { opacity: 0; transform: translateY(-8px); } 100% { opacity: 1; transform: translateY(0); } } .animate-slide-down { animation: slideDown 0.15s var(--ease-out) forwards; }';
+      document.head.appendChild(style);
+    }
+  }, []);
+
+  const calculatePosition = useCallback(() => {
+    const triggerEl = triggerRef.current;
+    if (!triggerEl) return;
+
+    const rect = triggerEl.getBoundingClientRect();
+    const viewportHeight = window.innerHeight;
+    const viewportWidth = window.innerWidth;
+
+    // Parse width from Tailwind class (e.g., "w-64" -> 256, "w-80" -> 320, "w-56" -> 224)
+    const widthMatch = width.match(/w-(\d+)/);
+    const remValue = widthMatch ? parseInt(widthMatch[1], 10) : 16; // default w-64 = 16rem
+    const dropdownWidth = remValue * 16; // 1rem = 16px
+
+    // Parse maxHeight from Tailwind class (e.g., "max-h-96" -> 384, "max-h-[400px]" -> 400)
+    const maxHeightMatch = maxHeight.match(/max-h-(\d+)|max-h-\[(\d+)px\]/);
+    const maxHeightValue = maxHeightMatch
+      ? (maxHeightMatch[1] ? parseInt(maxHeightMatch[1], 10) * 4 : parseInt(maxHeightMatch[2], 10))
+      : 384; // default max-h-96 = 384px
+    const dropdownHeight = maxHeightValue;
+
+    // Store parsed maxHeight for fallback in render
+    const parsedMaxHeight = maxHeightValue;
+
+    let top = 0;
+    let left = 0;
+    let transform = '';
+    let finalPlacement = placement;
+    let availableHeight = dropdownHeight;
+
+    // Helper to calculate position for a given placement
+    const computePosition = (p: typeof placement) => {
+      let t = 0, l = 0, tf = '';
+      switch (p) {
+        case 'bottom':
+          t = rect.bottom + 4;
+          l = rect.left + rect.width / 2;
+          tf = 'translateX(-50%)';
+          break;
+        case 'bottom-start':
+          t = rect.bottom + 4;
+          l = rect.left;
+          break;
+        case 'bottom-end':
+          t = rect.bottom + 4;
+          l = rect.right;
+          tf = 'translateX(-100%)';
+          break;
+        case 'top':
+          t = rect.top - 4;
+          l = rect.left + rect.width / 2;
+          tf = 'translateX(-50%) translateY(-100%)';
+          break;
+        case 'top-start':
+          t = rect.top - 4;
+          l = rect.left;
+          tf = 'translateY(-100%)';
+          break;
+        case 'top-end':
+          t = rect.top - 4;
+          l = rect.right;
+          tf = 'translateX(-100%) translateY(-100%)';
+          break;
+        default:
+          t = rect.bottom + 4;
+          l = rect.left;
+      }
+      return { top: t, left: l, transform: tf };
+    };
+
+    // Calculate available space in both directions
+    const spaceBelow = viewportHeight - rect.bottom - 4; // space from trigger bottom to viewport bottom
+    const spaceAbove = rect.top - 4; // space from viewport top to trigger top
+
+    // 1. Calculate initial position for original placement
+    const initial = computePosition(placement);
+    top = initial.top;
+    left = initial.left;
+    transform = initial.transform;
+
+    // 2. Check bottom overflow - if original placement is bottom and dropdown would overflow viewport bottom
+    if (placement.startsWith('bottom') && spaceBelow < dropdownHeight) {
+      // Check if top has more space
+      if (spaceAbove >= dropdownHeight || spaceAbove > spaceBelow) {
+        // Flip to top equivalent
+        const newPlacement = placement.replace('bottom', 'top') as typeof placement;
+        finalPlacement = newPlacement;
+        const flipped = computePosition(newPlacement);
+        top = flipped.top;
+        left = flipped.left;
+        transform = flipped.transform;
+        availableHeight = Math.min(dropdownHeight, spaceAbove - 8); // clamp to available space
+      } else {
+        // Stay bottom but clamp height to available space
+        finalPlacement = placement;
+        availableHeight = Math.min(dropdownHeight, spaceBelow - 8);
+      }
+    }
+
+    // 3. Check top overflow on FINAL placement - if dropdown would overflow viewport top
+    if (finalPlacement.startsWith('top') && spaceAbove < dropdownHeight) {
+      // Check if bottom has more space
+      if (spaceBelow >= dropdownHeight || spaceBelow > spaceAbove) {
+        // Flip to bottom equivalent
+        const newPlacement = finalPlacement.replace('top', 'bottom') as typeof placement;
+        finalPlacement = newPlacement;
+        const flipped = computePosition(newPlacement);
+        top = flipped.top;
+        left = flipped.left;
+        transform = flipped.transform;
+        availableHeight = Math.min(dropdownHeight, spaceBelow - 8);
+      } else {
+        // Stay top but clamp height to available space
+        finalPlacement = finalPlacement;
+        availableHeight = Math.min(dropdownHeight, spaceAbove - 8);
+      }
+    }
+
+    // 4. Check right overflow with FINAL placement
+    // Calculate the actual right edge based on transform
+    let effectiveLeft = left;
+    if (transform.includes('translateX(-100%)')) {
+      effectiveLeft = left - dropdownWidth;
+    } else if (transform.includes('translateX(-50%)')) {
+      effectiveLeft = left - dropdownWidth / 2;
+    }
+
+    if (effectiveLeft + dropdownWidth > viewportWidth) {
+      if (finalPlacement === 'bottom-start' || finalPlacement === 'top-start') {
+        // Flip to end
+        const newPlacement = finalPlacement.replace('start', 'end') as typeof placement;
+        finalPlacement = newPlacement;
+        const flipped = computePosition(newPlacement);
+        top = flipped.top;
+        left = flipped.left;
+        transform = flipped.transform;
+      } else if (finalPlacement === 'bottom' || finalPlacement === 'top') {
+        // Center but clamp
+        const newLeft = Math.min(left, viewportWidth - dropdownWidth - 8);
+        const newTransform = finalPlacement.startsWith('top')
+          ? 'translateX(-50%) translateY(-100%)'
+          : 'translateX(-50%)';
+        left = newLeft;
+        transform = newTransform;
+      }
+    }
+
+    // 5. Check left overflow with FINAL placement
+    if (effectiveLeft < 0) {
+      if (finalPlacement === 'bottom-end' || finalPlacement === 'top-end') {
+        // Flip to start
+        const newPlacement = finalPlacement.replace('end', 'start') as typeof placement;
+        finalPlacement = newPlacement;
+        const flipped = computePosition(newPlacement);
+        top = flipped.top;
+        left = flipped.left;
+        transform = flipped.transform;
+      } else if (finalPlacement === 'bottom' || finalPlacement === 'top') {
+        left = 8;
+        transform = finalPlacement.startsWith('top')
+          ? 'translateX(-50%) translateY(-100%)'
+          : 'translateX(-50%)';
+      }
+    }
+
+    // Ensure minimum height
+    availableHeight = Math.max(availableHeight, 120);
+
+    setDropdownPosition({ top, left, transform, maxHeight: availableHeight, parsedMaxHeight });
+  }, [placement, width, maxHeight]);
+
+  const handleResize = useCallback(() => {
+    if (isOpen) {
+      calculatePosition();
+    }
+  }, [isOpen, calculatePosition]);
+
+  // Scroll handler: only close if trigger is no longer visible (scrolled out of viewport)
+  const handleScroll = useCallback(() => {
+    if (!isOpen) return;
+    const triggerEl = triggerRef.current;
+    if (!triggerEl) return;
+    const rect = triggerEl.getBoundingClientRect();
+    const viewportHeight = window.innerHeight;
+    const viewportWidth = window.innerWidth;
+    // Close if trigger is completely outside viewport
+    if (rect.bottom < 0 || rect.top > viewportHeight || rect.right < 0 || rect.left > viewportWidth) {
+      setIsOpen(false);
+      setHoveredIndex(-1);
+      setSearchQuery('');
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleClickOutside = (e: MouseEvent) => {
+      // Only close on actual click (not mousedown), and ignore right-click
+      if (e.button !== 0) return;
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        if (!triggerRef.current || !triggerRef.current.contains(e.target as Node)) {
+          setIsOpen(false);
+          setHoveredIndex(-1);
+          setSearchQuery('');
+        }
+      }
+    };
+
+    document.addEventListener('click', handleClickOutside);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      document.removeEventListener('click', handleClickOutside);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [isOpen, handleScroll, handleResize]);
+
+  useEffect(() => {
+    if (isOpen && showSearch && searchInputRef.current) {
+      searchInputRef.current.focus();
+    }
+  }, [isOpen, showSearch]);
+
+  // Keyboard navigation
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      switch (e.key) {
+        case 'ArrowDown':
+          e.preventDefault();
+          setHoveredIndex(i => Math.min(i + 1, filteredItems.length - 1));
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          setHoveredIndex(i => Math.max(i - 1, 0));
+          break;
+        case 'Enter':
+          e.preventDefault();
+          if (hoveredIndex >= 0 && filteredItems[hoveredIndex]) {
+            onSelect(filteredItems[hoveredIndex]);
+            setIsOpen(false);
+            setHoveredIndex(-1);
+            setSearchQuery('');
+          }
+          break;
+        case 'Escape':
+          setIsOpen(false);
+          setHoveredIndex(-1);
+          setSearchQuery('');
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, filteredItems, hoveredIndex, onSelect]);
+
+  const handleMouseEnter = useCallback(() => {
+    triggerHoverRef.current = true;
+    // Compute position BEFORE opening to avoid flash
+    calculatePosition();
+    setIsOpen(true);
+    setHoveredIndex(-1);
+  }, [calculatePosition]);
+
+  const handleMouseLeave = useCallback(() => {
+    triggerHoverRef.current = false;
+    // Use timeout to allow mouse to move from trigger to dropdown
+    timeoutRef.current = setTimeout(() => {
+      if (!triggerHoverRef.current && !dropdownHoverRef.current) {
+        setIsOpen(false);
+        setHoveredIndex(-1);
+        setSearchQuery('');
+      }
+    }, 100);
+  }, []);
+
+  const handleDropdownMouseEnter = useCallback(() => {
+    dropdownHoverRef.current = true;
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }, []);
+
+  const handleDropdownMouseLeave = useCallback(() => {
+    dropdownHoverRef.current = false;
+    timeoutRef.current = setTimeout(() => {
+      if (!triggerHoverRef.current && !dropdownHoverRef.current) {
+        setIsOpen(false);
+        setHoveredIndex(-1);
+        setSearchQuery('');
+      }
+    }, 100);
+  }, []);
+
+  // Cleanup timeouts on unmount
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleItemClick = (item: DropdownItem<T>) => {
+    if (!item.disabled) {
+      onSelect(item);
+      setIsOpen(false);
+      setHoveredIndex(-1);
+      setSearchQuery('');
+    }
+  };
+
+  const handleItemMouseEnter = (index: number) => {
+    setHoveredIndex(index);
+  };
+
+  const renderItems = () => {
+    if (filteredItems.length === 0) {
+      return (
+        <div className="px-3 py-4 text-center text-sm text-[var(--fg-muted)]">
+          {emptyMessage}
+        </div>
+      );
+    }
+
+    return filteredItems.map((item, index) => {
+      const baseClass = 'w-full text-left px-3 py-2 rounded-lg transition-all duration-100 ease-out flex items-center gap-2 group';
+      const selectedClass = item.id === selectedId
+        ? 'bg-[var(--accent-lime)]/10 text-[var(--accent-lime)]'
+        : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--fg-primary)]';
+      const hoverClass = hoveredIndex === index ? ' bg-[var(--bg-hover)] text-[var(--fg-primary)]' : '';
+      const disabledClass = item.disabled ? ' opacity-50 cursor-not-allowed' : '';
+      const fullClass = baseClass + ' ' + selectedClass + hoverClass + disabledClass;
+
+      return (
+        <button
+          key={item.id}
+          onClick={() => handleItemClick(item)}
+          onMouseEnter={() => handleItemMouseEnter(index)}
+          disabled={item.disabled || loadingId === item.id}
+          className={fullClass}
+          style={{ animationDelay: (index * 20) + 'ms' }}
+          role="menuitem"
+          aria-selected={item.id === selectedId}
+          aria-disabled={item.disabled || loadingId === item.id}
+        >
+          {item.icon && <span className="flex-shrink-0 text-[var(--fg-muted)]">{item.icon}</span>}
+          <div className="flex-1 min-w-0">
+            <div className="font-medium text-sm truncate">{item.label}</div>
+            {item.description && (
+              <div className="text-xs text-[var(--fg-muted)] truncate">{item.description}</div>
+            )}
+          </div>
+          {item.id === selectedId && !loadingId && <Check className="w-4 h-4 text-[var(--accent-lime)] flex-shrink-0" />}
+          {loadingId === item.id && <Loader2 className="w-4 h-4 text-[var(--accent-cyan)] animate-spin flex-shrink-0" />}
+        </button>
+      );
+    });
+  };
+
+  return (
+    <div className={"relative inline-block " + className}>
+      <div
+        ref={triggerRef}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+      >
+        {triggerContent}
+      </div>
+
+      {isOpen && dropdownPosition && (
+        <div
+          ref={dropdownRef}
+          className={"fixed z-50 " + width}
+          style={{
+            top: dropdownPosition.top,
+            left: dropdownPosition.left,
+            transform: dropdownPosition.transform || 'none',
+          }}
+          onMouseEnter={handleDropdownMouseEnter}
+          onMouseLeave={handleDropdownMouseLeave}
+          role="menu"
+        >
+          <div className="animate-slide-down">
+            <div className="glass rounded-xl border border-[var(--border-primary)] shadow-[0_0_40px_rgba(0,0,0,0.6),0_0_0_1px_rgba(0,212,255,0.1)] overflow-hidden">
+            <>
+              {showSearch && (
+                <div className="p-2 border-b border-[var(--border-primary)]">
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    placeholder={searchPlaceholder}
+                    className="w-full px-3 py-2 bg-[var(--bg-tertiary)] border border-[var(--border-primary)] rounded-lg text-[var(--fg-primary)] placeholder-[var(--fg-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--accent-lime)] focus:border-transparent"
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+
+              <div className="overflow-y-auto p-1" style={{ maxHeight: dropdownPosition.maxHeight ? `${dropdownPosition.maxHeight}px` : (dropdownPosition.parsedMaxHeight ? `${dropdownPosition.parsedMaxHeight}px` : undefined) }}>
+                {renderItems()}
+              </div>
+            </>
+          </div>
+        </div>
+      </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""
+Hook: validate_opsec_output.py
+Validates output operations for OPSEC compliance:
+- Rate limit compliance
+- TOS compliance
+- No detection evasion
+- Proper logging
+"""
+import json
+import sys
+import re
+from pathlib import Path
+from datetime import datetime, timedelta
+from typing import Any
+
+
+def load_daily_limits() -> dict:
+    """Load daily limits from config."""
+    config_dir = Path(__file__).parent.parent.parent / "config"
+    with open(config_dir / "daily_limits.json", 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def check_rate_limit_compliance(action: str, site: str, context: dict, limits: dict) -> tuple[bool, list[str]]:
+    """Check if output action complies with rate limits."""
+    errors = []
+
+    site_limits = limits.get(site, limits.get("global", {}))
+
+    # Check daily counters (would read from counter file)
+    daily_searches = context.get("daily_searches", 0)
+    daily_applies = context.get("daily_applies", 0)
+
+    max_searches = site_limits.get("max_searches_per_day", limits["global"]["max_searches_per_day"])
+    max_applies = site_limits.get("max_applies_per_day", limits["global"]["max_applies_per_day"])
+
+    if action == "search" and daily_searches >= max_searches:
+        errors.append(f"Daily search limit exceeded for {site}: {daily_searches}/{max_searches}")
+
+    if action == "apply" and daily_applies >= max_applies:
+        errors.append(f"Daily apply limit exceeded for {site}: {daily_applies}/{max_applies}")
+
+    # Check intervals
+    last_action_time = context.get("last_action_time")
+    if last_action_time:
+        last_time = datetime.fromisoformat(last_action_time)
+        elapsed = (datetime.now() - last_time).total_seconds()
+
+        if action == "search":
+            min_interval = site_limits.get("min_search_interval_sec", limits["global"]["min_search_interval_sec"])
+            if elapsed < min_interval:
+                errors.append(f"Search interval too short: {elapsed:.0f}s < {min_interval}s")
+
+        if action == "apply":
+            min_interval = site_limits.get("min_apply_interval_sec", limits["global"]["min_apply_interval_sec"])
+            if elapsed < min_interval:
+                errors.append(f"Apply interval too short: {elapsed:.0f}s < {min_interval}s")
+
+    return len(errors) == 0, errors
+
+
+def check_tos_compliance(action: str, site: str, context: dict) -> tuple[bool, list[str]]:
+    """Check TOS compliance for the action."""
+    errors = []
+
+    # LinkedIn specific
+    if site == "linkedin":
+        if action == "scrape" and not context.get("use_api", False):
+            errors.append("LinkedIn scraping without API may violate TOS")
+        if context.get("bypass_login", False):
+            errors.append("Bypassing LinkedIn login violates TOS")
+        if context.get("mass_connect", False):
+            errors.append("Mass connection requests violate LinkedIn TOS")
+
+    # Computrabajo specific
+    if site == "computrabajo":
+        if context.get("bypass_captcha", False):
+            errors.append("CAPTCHA bypass violates Computrabajo TOS")
+        if context.get("scrape_all_pages", False):
+            errors.append("Scraping all pages may violate TOS")
+
+    # Laborum specific
+    if site == "laborum":
+        if context.get("bypass_cloudflare", False):
+            errors.append("Cloudflare bypass violates Laborum TOS")
+        if context.get("api_abuse", False):
+            errors.append("API abuse detected")
+
+    # General
+    if context.get("ignore_robots_txt", False):
+        errors.append("Ignoring robots.txt violates TOS")
+
+    if context.get("fake_user_agent", False):
+        errors.append("Faking user agent may violate TOS")
+
+    return len(errors) == 0, errors
+
+
+def check_detection_evasion(context: dict) -> tuple[bool, list[str]]:
+    """Check for bot detection evasion attempts."""
+    errors = []
+
+    evasion_indicators = [
+        "stealth_mode",
+        "headless_false",
+        "disable_webdriver",
+        "mask_automation",
+        "rotate_fingerprint",
+        "use_undetected_chromedriver",
+        "playwright_stealth",
+        "selenium_stealth",
+        "human_like_delays",
+        "random_mouse_movements",
+        "simulate_human_typing",
+    ]
+
+    for indicator in evasion_indicators:
+        if context.get(indicator, False):
+            errors.append(f"Detection evasion technique detected: {indicator}")
+
+    # Allow some legitimate stealth settings
+    allowed_stealth = [
+        "respect_rate_limits",
+        "random_delay",
+        "realistic_viewport",
+        "persistent_context",
+    ]
+
+    return len(errors) == 0, errors
+
+
+def check_logging_compliance(action: str, context: dict) -> tuple[bool, list[str]]:
+    """Check that actions are properly logged."""
+    errors = []
+
+    required_log_fields = [
+        "timestamp",
+        "action",
+        "site",
+        "job_id",
+        "result",
+    ]
+
+    for field in required_log_fields:
+        if field not in context:
+            errors.append(f"Missing required log field: {field}")
+
+    if not context.get("logged_to_operations", False):
+        errors.append("Action not logged to operations.log")
+
+    if not context.get("evidence_captured", False) and action in ["apply", "search"]:
+        errors.append("No evidence captured for action")
+
+    return len(errors) == 0, errors
+
+
+def main():
+    """Main hook entry point."""
+    try:
+        input_data = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        print(json.dumps({"allowed": False, "errors": ["Invalid JSON input"]}))
+        sys.exit(1)
+
+    action = input_data.get("action", "")
+    site = input_data.get("site", "")
+    context = input_data.get("context", {})
+
+    errors = []
+    limits = load_daily_limits()
+
+    # Check rate limits
+    allowed, new_errors = check_rate_limit_compliance(action, site, context, limits)
+    errors.extend(new_errors)
+
+    # Check TOS compliance
+    allowed, new_errors = check_tos_compliance(action, site, context)
+    errors.extend(new_errors)
+
+    # Check detection evasion
+    allowed, new_errors = check_detection_evasion(context)
+    errors.extend(new_errors)
+
+    # Check logging
+    allowed, new_errors = check_logging_compliance(action, context)
+    errors.extend(new_errors)
+
+    result = {
+        "allowed": len(errors) == 0,
+        "errors": errors,
+        "action": action,
+        "site": site,
+        "timestamp": datetime.now().isoformat()
+    }
+
+    print(json.dumps(result))
+
+    if errors:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

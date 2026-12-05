@@ -1,0 +1,85 @@
+# Build stage
+FROM node:20 AS builder
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 make g++ sqlite3 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY server/package*.json ./server/
+COPY client/package*.json ./client/
+
+# Instalar TODAS las deps (incluyendo dev: typescript, tsx, etc.)
+RUN cd server && npm install
+RUN cd client && npm install
+
+COPY server/ ./server/
+COPY client/ ./client/
+
+RUN cd server && npm run build
+RUN cd client && npm run build
+
+# Production stage - use Python 3.13 slim (has TypeIs + StrEnum + PEP 695), then install Node
+FROM python:3.13-slim AS production
+
+WORKDIR /app
+
+# Instalar dependencias del sistema + build tools para compilar dependencias nativas
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    sqlite3 libstdc++6 ca-certificates curl gnupg \
+    build-essential pkg-config python3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Instalar Node.js 20
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && apt-get update && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+# Instalar official Anthropic CLI (requerido por free-claude-code) - versión 2.1.330+ para compatibilidad con fcc-server
+RUN npm install -g @anthropic-ai/claude-code@2.1.330
+
+# Instalar gosu para cambio de usuario seguro
+RUN apt-get update && apt-get install -y --no-install-recommends gosu && rm -rf /var/lib/apt/lists/*
+
+# Crear usuario node (Python slim no lo tiene por defecto)
+RUN groupadd -g 1000 node && useradd -u 1000 -g node -m -s /bin/bash node
+
+# Crear directorio home
+RUN mkdir -p /home/node && chown node:node /home/node
+
+# Instalar free-claude-code (Alishahryar1) via pip desde GitHub releases (usar .whl pre-compilado, no requiere gcc)
+RUN pip install --no-cache-dir --break-system-packages --ignore-requires-python \
+    https://github.com/Alishahryar1/free-claude-code/releases/download/v6.19.41/free_claude_code-6.19.41-py3-none-any.whl \
+    && echo "free-claude-code instalado" \
+    # Parchear forward references: agregar from __future__ import annotations a archivos afectados
+    && find /usr/local/lib/python3.13/site-packages/free_claude_code -name "*.py" -exec sed -i '1i from __future__ import annotations' {} \; \
+    # Parchear sintaxis except antigua (Python 2): except A, B -> except (A, B)
+    && find /usr/local/lib/python3.13/site-packages/free_claude_code -name "*.py" -exec sed -i 's/except \([^,]*\), \([^:)]*\):)/except (\1, \2):/g' {} \; \
+    && find /usr/local/lib/python3.13/site-packages/free_claude_code -name "*.py" -exec sed -i 's/except \([^,]*\), \([^:)]*\):/except (\1, \2):/g' {} \; \
+    && fcc-claude --version
+
+
+# Copiar solo archivos de producción (sin node_modules dev, sin source .ts)
+COPY --from=builder --chown=node:node /app/server/dist ./server/dist
+COPY --from=builder --chown=node:node /app/server/node_modules ./server/node_modules
+COPY --from=builder --chown=node:node /app/client/dist ./client/dist
+COPY --from=builder --chown=node:node /app/server/package.json ./server/package.json
+
+# Crear directorios de datos
+RUN mkdir -p /app/data /app/public/images && chown -R node:node /app/data /app/public
+
+# Copiar entrypoint
+COPY docker-entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+EXPOSE 3000
+
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV FCC_CLAUDE_CMD=fcc-claude
+ENV CLAUDE_CONFIG_DIR=/home/node/.claude
+ENV HOME=/home/node
+
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["node", "server/dist/index.js"]

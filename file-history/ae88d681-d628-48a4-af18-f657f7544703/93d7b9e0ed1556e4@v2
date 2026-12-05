@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://job-applier/schemas/matching.json",
+  "title": "Matching Result Schema",
+  "type": "object",
+  "required": ["job_id", "cv_id", "overall_score", "component_scores", "classification", "analyzed_at"],
+  "properties": {
+    "job_id": {"type": "string", "minLength": 1, "maxLength": 100},
+    "cv_id": {"type": "string", "minLength": 1, "maxLength": 100},
+    "overall_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "component_scores": {
+      "type": "object",
+      "required": ["hard_skills", "experience", "education", "soft_skills", "semantic"],
+      "properties": {
+        "hard_skills": {"type": "number", "minimum": 0, "maximum": 100},
+        "experience": {"type": "number", "minimum": 0, "maximum": 100},
+        "education": {"type": "number", "minimum": 0, "maximum": 100},
+        "soft_skills": {"type": "number", "minimum": 0, "maximum": 100},
+        "semantic": {"type": "number", "minimum": 0, "maximum": 100}
+      }
+    },
+    "classification": {"type": "string", "enum": ["auto_apply", "pending_review", "rejected"]},
+    "matched_skills": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
+    "missing_skills": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    "skill_gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["skill", "importance", "cv_level", "jd_level"],
+        "properties": {
+          "skill": {"type": "string"},
+          "importance": {"type": "string", "enum": ["critical", "important", "nice_to_have"]},
+          "cv_level": {"type": "string", "enum": ["none", "beginner", "intermediate", "advanced", "expert"]},
+          "jd_level": {"type": "string", "enum": ["beginner", "intermediate", "advanced", "expert"]}
+        }
+      },
+      "maxItems": 20
+    },
+    "experience_match": {
+      "type": "object",
+      "properties": {
+        "cv_years": {"type": "integer", "minimum": 0},
+        "required_years": {"type": "integer", "minimum": 0},
+        "relevance_score": {"type": "number", "minimum": 0, "maximum": 100},
+        "matches_jd_role": {"type": "boolean"}
+      }
+    },
+    "education_match": {
+      "type": "object",
+      "properties": {
+        "cv_highest_degree": {"type": "string"},
+        "jd_required_degree": {"type": "string"},
+        "meets_requirement": {"type": "boolean"},
+        "field_match": {"type": "boolean"}
+      }
+    },
+    "bonuses_applied": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+    "penalties_applied": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+    "recommendation": {"type": "string", "enum": ["strong_match", "good_match", "partial_match", "weak_match", "no_match"]},
+    "notes": {"type": "string", "maxLength": 1000},
+    "analyzed_at": {"type": "string", "format": "date-time"},
+    "analyzer_version": {"type": "string"}
+  }
+}

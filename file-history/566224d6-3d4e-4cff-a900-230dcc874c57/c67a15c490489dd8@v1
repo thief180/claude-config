@@ -1,0 +1,96 @@
+import { Request, Response, NextFunction } from 'express';
+import { ZodError } from 'zod';
+import { Prisma } from '@prisma/client';
+import { AppError, ValidationError, isOperationalError, formatErrorResponse } from '@kbeauty/utils';
+import { config } from '../config';
+
+export class HttpError extends AppError {
+  constructor(message: string, statusCode: number, code: string, details?: Record<string, unknown>) {
+    super(message, statusCode, code, details);
+  }
+}
+
+export function errorHandler(
+  err: Error,
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  // Log error
+  console.error('Error:', {
+    message: err.message,
+    stack: err.stack,
+    path: req.path,
+    method: req.method,
+    ip: req.ip,
+    userAgent: req.get('user-agent'),
+  });
+
+  // Handle Zod validation errors
+  if (err instanceof ZodError) {
+    const errors: Record<string, string[]> = {};
+    err.errors.forEach((e) => {
+      const path = e.path.join('.');
+      if (!errors[path]) errors[path] = [];
+      errors[path].push(e.message);
+    });
+    
+    return res.status(400).json(
+      formatErrorResponse(new ValidationError('Validation failed', errors))
+    );
+  }
+
+  // Handle Prisma errors
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === 'P2002') {
+      const field = (err.meta?.target as string[])?.join(', ') || 'field';
+      return res.status(409).json(
+        formatErrorResponse(new HttpError(`${field} already exists`, 409, 'CONFLICT', { field }))
+      );
+    }
+    if (err.code === 'P2025') {
+      return res.status(404).json(
+        formatErrorResponse(new HttpError('Record not found', 404, 'NOT_FOUND'))
+      );
+    }
+  }
+
+  // Handle custom app errors
+  if (err instanceof AppError) {
+    return res.status(err.statusCode).json(formatErrorResponse(err));
+  }
+
+  // Handle multer errors (file upload)
+  if (err.name === 'MulterError') {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json(
+        formatErrorResponse(new HttpError('File too large', 413, 'FILE_TOO_LARGE'))
+      );
+    }
+    return res.status(400).json(
+      formatErrorResponse(new HttpError(err.message, 400, 'UPLOAD_ERROR'))
+    );
+  }
+
+  // Default error
+  const statusCode = 500;
+  const message = config.env === 'production' 
+    ? 'An unexpected error occurred' 
+    : err.message;
+  
+  return res.status(statusCode).json(
+    formatErrorResponse(new HttpError(message, statusCode, 'INTERNAL_ERROR'))
+  );
+}
+
+export function notFoundHandler(req: Request, res: Response) {
+  res.status(404).json(
+    formatErrorResponse(new HttpError(`Route ${req.method} ${req.path} not found`, 404, 'NOT_FOUND'))
+  );
+}
+
+export function asyncHandler(fn: Function) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}

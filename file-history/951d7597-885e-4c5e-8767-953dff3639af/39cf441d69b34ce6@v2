@@ -1,0 +1,295 @@
+//! Protocol parsers for network traffic analysis
+
+pub mod ethernet;
+pub mod ipv4;
+pub mod ipv6;
+pub mod tcp;
+pub mod udp;
+pub mod arp;
+pub mod ndp;
+pub mod dns;
+pub mod http;
+pub mod tls;
+pub mod dhcp;
+pub mod mdns;
+pub mod smb;
+pub mod netbios;
+pub mod reassembly;
+pub mod flow;
+
+use anyhow::Result;
+use bytes::BytesMut;
+use netsword_config::{ParsersConfig, ParserType};
+use crate::flow::FlowTable;
+use crate::reassembly::ReassemblyBuffer;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// Parsed packet metadata
+#[derive(Debug, Clone, Default)]
+pub struct ParsedPacket {
+    pub ethernet: Option<ethernet::EthernetHeader>,
+    pub ipv4: Option<ipv4::Ipv4Header>,
+    pub ipv6: Option<ipv6::Ipv6Header>,
+    pub tcp: Option<tcp::TcpHeader>,
+    pub udp: Option<udp::UdpHeader>,
+    pub icmp: Option<icmp::IcmpHeader>,
+    pub arp: Option<arp::ArpPacket>,
+    pub ndp: Option<ndp::NdpPacket>,
+    pub dns: Option<dns::DnsPacket>,
+    pub http: Option<http::HttpTransaction>,
+    pub tls: Option<tls::TlsRecord>,
+    pub dhcp: Option<dhcp::DhcpPacket>,
+    pub mdns: Option<mdns::MdnsPacket>,
+    pub smb: Option<smb::SmbPacket>,
+    pub netbios: Option<netbios::NetbiosPacket>,
+    pub flow_key: Option<flow::FlowKey>,
+    pub timestamp_ns: u64,
+    pub length: usize,
+}
+
+/// ICMP parser module
+mod icmp {
+    use anyhow::Result;
+    use bytes::BytesMut;
+
+    #[derive(Debug, Clone)]
+    pub struct IcmpHeader {
+        pub icmp_type: u8,
+        pub code: u8,
+        pub checksum: u16,
+        pub rest: Vec<u8>,
+    }
+
+    impl IcmpHeader {
+        pub fn parse(data: &[u8]) -> Result<Self> {
+            if data.len() < 4 {
+                anyhow::bail!("ICMP header too short");
+            }
+            Ok(Self {
+                icmp_type: data[0],
+                code: data[1],
+                checksum: u16::from_be_bytes([data[2], data[3]]),
+                rest: data[4..].to_vec(),
+            })
+        }
+    }
+}
+pub use icmp::IcmpHeader;
+
+/// Parser engine that coordinates all protocol parsers
+pub struct ParserEngine {
+    config: ParsersConfig,
+    flow_table: Arc<Mutex<FlowTable>>,
+    reassembly: Arc<Mutex<ReassemblyBuffer>>,
+}
+
+impl ParserEngine {
+    pub fn new(config: ParsersConfig) -> Self {
+        Self {
+            config,
+            flow_table: Arc::new(Mutex::new(FlowTable::new(
+                config.reassembly.max_concurrent_streams,
+            ))),
+            reassembly: Arc::new(Mutex::new(ReassemblyBuffer::new(
+                config.reassembly.max_fragments,
+                config.reassembly.timeout_ms,
+            ))),
+        }
+    }
+
+    pub async fn parse(&self, data: &[u8], meta: &crate::capture::PacketMeta) -> Result<ParsedPacket> {
+        let mut parsed = ParsedPacket {
+            timestamp_ns: meta.timestamp_ns,
+            length: data.len(),
+            ..Default::default()
+        };
+
+        let mut offset = 0;
+
+        // Ethernet
+        if self.config.enabled.contains(&ParserType::Ethernet) {
+            if let Ok((eth, new_offset)) = ethernet::parse(data, offset) {
+                parsed.ethernet = Some(eth);
+                offset = new_offset;
+            }
+        }
+
+        // Dispatch based on EtherType
+        if let Some(eth) = &parsed.ethernet {
+            match eth.ethertype {
+                ethernet::EtherType::IPv4 => {
+                    if self.config.enabled.contains(&ParserType::Ipv4) {
+                        if let Ok((ip, new_offset)) = ipv4::parse(data, offset) {
+                            parsed.ipv4 = Some(ip);
+                            offset = new_offset;
+                        }
+                    }
+                }
+                ethernet::EtherType::IPv6 => {
+                    if self.config.enabled.contains(&ParserType::Ipv6) {
+                        if let Ok((ip, new_offset)) = ipv6::parse(data, offset) {
+                            parsed.ipv6 = Some(ip);
+                            offset = new_offset;
+                        }
+                    }
+                }
+                ethernet::EtherType::ARP => {
+                    if self.config.enabled.contains(&ParserType::Arp) {
+                        if let Ok(arp) = arp::parse(data, offset) {
+                            parsed.arp = Some(arp);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // IP protocol dispatch
+        let (src_ip, dst_ip, protocol) = if let Some(ipv4) = &parsed.ipv4 {
+            (ipv4.src_addr, ipv4.dst_addr, ipv4.protocol)
+        } else if let Some(ipv6) = &parsed.ipv6 {
+            (ipv6.src_addr, ipv6.dst_addr, ipv6.next_header)
+        } else {
+            (None, None, 0)
+        };
+
+        if protocol == 0 {
+            return Ok(parsed);
+        }
+
+        // Transport layer
+        match protocol {
+            6 => { // TCP
+                if self.config.enabled.contains(&ParserType::Tcp) {
+                    if let Ok((tcp, new_offset)) = tcp::parse(data, offset) {
+                        parsed.tcp = Some(tcp);
+                        offset = new_offset;
+                    }
+                }
+            }
+            17 => { // UDP
+                if self.config.enabled.contains(&ParserType::Udp) {
+                    if let Ok((udp, new_offset)) = udp::parse(data, offset) {
+                        parsed.udp = Some(udp);
+                        offset = new_offset;
+                    }
+                }
+            }
+            1 => { // ICMP
+                if let Ok(icmp) = IcmpHeader::parse(&data[offset..]) {
+                    parsed.icmp = Some(icmp);
+                }
+            }
+            58 => { // ICMPv6
+                if self.config.enabled.contains(&ParserType::Ndp) {
+                    if let Ok(ndp) = ndp::parse(data, offset) {
+                        parsed.ndp = Some(ndp);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // Application layer (based on ports)
+        if let (Some(tcp), Some(src_ip), Some(dst_ip)) = (&parsed.tcp, src_ip, dst_ip) {
+            let flow_key = flow::FlowKey::new(src_ip, dst_ip, tcp.src_port, tcp.dst_port, 6);
+            parsed.flow_key = Some(flow_key.clone());
+
+            // Check for reassembly
+            if self.config.reassembly.enabled {
+                if let Some(reassembled) = self.reassembly.lock().await.process(&flow_key, tcp, &data[offset..]) {
+                    // Parse reassembled data
+                    self.parse_application_layer(&reassembled, &mut parsed, tcp.src_port, tcp.dst_port).await?;
+                } else {
+                    // Parse individual segment
+                    self.parse_application_layer(&data[offset..], &mut parsed, tcp.src_port, tcp.dst_port).await?;
+                }
+            } else {
+                self.parse_application_layer(&data[offset..], &mut parsed, tcp.src_port, tcp.dst_port).await?;
+            }
+
+            // Update flow table
+            self.flow_table.lock().await.update(&flow_key, tcp);
+        } else if let (Some(udp), Some(src_ip), Some(dst_ip)) = (&parsed.udp, src_ip, dst_ip) {
+            let flow_key = flow::FlowKey::new(src_ip, dst_ip, udp.src_port, udp.dst_port, 17);
+            parsed.flow_key = Some(flow_key.clone());
+
+            self.parse_application_layer(&data[offset..], &mut parsed, udp.src_port, udp.dst_port).await?;
+            self.flow_table.lock().await.update(&flow_key, udp);
+        }
+
+        Ok(parsed)
+    }
+
+    async fn parse_application_layer(&self, data: &[u8], parsed: &mut ParsedPacket, src_port: u16, dst_port: u16) -> Result<()> {
+        // DNS (port 53)
+        if (src_port == 53 || dst_port == 53) && self.config.enabled.contains(&ParserType::Dns) {
+            if let Ok(dns) = dns::parse(data) {
+                parsed.dns = Some(dns);
+            }
+        }
+
+        // HTTP (port 80, 8080, 8000)
+        if matches!(dst_port, 80 | 8080 | 8000 | 8081 | 8888) && self.config.enabled.contains(&ParserType::Http) {
+            if let Ok(http) = http::parse_request(data) {
+                parsed.http = Some(http);
+            }
+        } else if matches!(src_port, 80 | 8080 | 8000 | 8081 | 8888) && self.config.enabled.contains(&ParserType::Http) {
+            if let Ok(http) = http::parse_response(data) {
+                parsed.http = Some(http);
+            }
+        }
+
+        // TLS (port 443, 8443)
+        if matches!(dst_port, 443 | 8443) && self.config.enabled.contains(&ParserType::Tls) {
+            if let Ok(tls) = tls::parse_client_hello(data) {
+                parsed.tls = Some(tls);
+            }
+        } else if matches!(src_port, 443 | 8443) && self.config.enabled.contains(&ParserType::Tls) {
+            if let Ok(tls) = tls::parse_server_hello(data) {
+                parsed.tls = Some(tls);
+            }
+        }
+
+        // DHCP (ports 67, 68)
+        if (src_port == 67 || dst_port == 67 || src_port == 68 || dst_port == 68) && self.config.enabled.contains(&ParserType::Dhcp) {
+            if let Ok(dhcp) = dhcp::parse(data) {
+                parsed.dhcp = Some(dhcp);
+            }
+        }
+
+        // mDNS (port 5353)
+        if (src_port == 5353 || dst_port == 5353) && self.config.enabled.contains(&ParserType::Mdns) {
+            if let Ok(mdns) = mdns::parse(data) {
+                parsed.mdns = Some(mdns);
+            }
+        }
+
+        // SMB (port 445)
+        if (src_port == 445 || dst_port == 445) && self.config.enabled.contains(&ParserType::Smb) {
+            if let Ok(smb) = smb::parse(data) {
+                parsed.smb = Some(smb);
+            }
+        }
+
+        // NetBIOS (port 137, 138, 139)
+        if matches!(dst_port, 137 | 138 | 139) && self.config.enabled.contains(&ParserType::Netbios) {
+            if let Ok(nb) = netbios::parse(data) {
+                parsed.netbios = Some(nb);
+            }
+        }
+
+        Ok(())
+    }
+
+    pub async fn get_flow_stats(&self) -> flow::FlowStats {
+        self.flow_table.lock().await.stats()
+    }
+}
+
+impl Default for ParserEngine {
+    fn default() -> Self {
+        Self::new(ParsersConfig::default())
+    }
+}

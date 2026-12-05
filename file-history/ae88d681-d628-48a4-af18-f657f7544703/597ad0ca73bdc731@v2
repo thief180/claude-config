@@ -1,0 +1,40 @@
+import re
+
+with open('sites/computrabajo/debug_detail.html', 'r', encoding='utf-8') as f:
+    html = f.read()
+
+# Find the main job detail section
+patterns = [
+    (r'<h1[^>]*>(.*?)</h1>', 'h1'),
+    (r'class="title"[^>]*>(.*?)</', 'class=title'),
+    (r'class="company"[^>]*>(.*?)</', 'class=company'),
+    (r'class="location"[^>]*>(.*?)</', 'class=location'),
+    (r'class="description"[^>]*>(.*?)</', 'class=description'),
+    (r'class="salary"[^>]*>(.*?)</', 'class=salary'),
+    (r'itemprop="title"[^>]*>(.*?)</', 'itemprop=title'),
+    (r'itemprop="hiringOrganization"[^>]*>(.*?)</', 'itemprop=hiringOrganization'),
+    (r'itemprop="jobLocation"[^>]*>(.*?)</', 'itemprop=jobLocation'),
+    (r'itemprop="description"[^>]*>(.*?)</', 'itemprop=description'),
+    (r'itemprop="baseSalary"[^>]*>(.*?)</', 'itemprop=baseSalary'),
+    (r'data-href-offer-apply=["\']([^"\']+)["\']', 'data-href-offer-apply'),
+]
+
+for p, name in patterns:
+    matches = re.findall(p, html, re.IGNORECASE | re.DOTALL)
+    if matches:
+        print(f'Pattern ({name}):')
+        for m in matches[:3]:
+            print(f'  {m[:200]}')
+        print()
+
+# Also find all unique class names that might be relevant
+class_matches = re.findall(r'class="([^"]*)"', html)
+unique_classes = set()
+for c in class_matches:
+    for part in c.split():
+        if any(kw in part.lower() for kw in ['job', 'offer', 'title', 'company', 'location', 'desc', 'salary', 'apply', 'detail', 'card', 'listing', 'box']):
+            unique_classes.add(part)
+
+print('\nRelevant class names:')
+for c in sorted(unique_classes):
+    print(f'  {c}')

@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""
+Perfume Marketing Automation — Repository Structure Validator
+Validates monorepo structure integrity, required files, and naming conventions.
+"""
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class Severity(Enum):
+    ERROR = "ERROR"
+    WARNING = "WARNING"
+    INFO = "INFO"
+
+
+@dataclass
+class ValidationResult:
+    severity: Severity
+    message: str
+    path: str | None = None
+    suggestion: str | None = None
+
+
+@dataclass
+class StructureValidator:
+    root: Path
+    results: list[ValidationResult] = field(default_factory=list)
+
+    def add_result(self, severity: Severity, message: str, path: str | None = None, suggestion: str | None = None) -> None:
+        self.results.append(ValidationResult(severity, message, path, suggestion))
+
+    def error(self, message: str, path: str | None = None, suggestion: str | None = None) -> None:
+        self.add_result(Severity.ERROR, message, path, suggestion)
+
+    def warning(self, message: str, path: str | None = None, suggestion: str | None = None) -> None:
+        self.add_result(Severity.WARNING, message, path, suggestion)
+
+    def info(self, message: str, path: str | None = None, suggestion: str | None = None) -> None:
+        self.add_result(Severity.INFO, message, path, suggestion)
+
+    def validate(self) -> bool:
+        """Run all validation checks. Returns True if no errors."""
+        self.check_root_files()
+        self.check_directories()
+        self.check_docs()
+        self.check_schemas()
+        self.check_scripts()
+        self.check_docker()
+        self.check_github_workflows()
+        self.check_src_structure()
+        self.check_evidence_structure()
+        self.check_naming_conventions()
+        self.check_gitignore()
+        self.check_pyproject()
+
+        return not any(r.severity == Severity.ERROR for r in self.results)
+
+    def check_root_files(self) -> None:
+        """Validate required root-level files."""
+        required_files = [
+            "README.md",
+            "Makefile",
+            ".env.example",
+            "pyproject.toml",
+            ".gitignore",
+            "LICENSE",
+        ]
+
+        for file in required_files:
+            if not (self.root / file).exists():
+                self.error(f"Missing required file: {file}", file, f"Create {file} at repository root")
+
+        # Check optional but recommended files
+        optional_files = [
+            "CHANGELOG.md",
+            "CONTRIBUTING.md",
+            "CODE_OF_CONDUCT.md",
+        ]
+
+        for file in optional_files:
+            if not (self.root / file).exists():
+                self.info(f"Optional file not found: {file}", file, f"Consider adding {file}")
+
+    def check_directories(self) -> None:
+        """Validate required directory structure."""
+        required_dirs = [
+            "docs",
+            "schemas",
+            "scripts",
+            "docker",
+            "src",
+            "tests",
+            "evidence",
+            "logs",
+            ".github/workflows",
+        ]
+
+        for dir_path in required_dirs:
+            full_path = self.root / dir_path
+            if not full_path.exists():
+                self.error(f"Missing required directory: {dir_path}", dir_path, f"Create directory {dir_path}")
+            elif not full_path.is_dir():
+                self.error(f"Path exists but is not a directory: {dir_path}", dir_path)
+
+        # Check subdirectories
+        evidence_subdirs = ["raw", "processed", "screenshots", "archive"]
+        for subdir in evidence_subdirs:
+            if not (self.root / "evidence" / subdir).exists():
+                self.warning(f"Missing evidence subdirectory: evidence/{subdir}", f"evidence/{subdir}")
+
+        docs_subdirs = ["briefs", "reports"]
+        for subdir in docs_subdirs:
+            if not (self.root / "docs" / subdir).exists():
+                self.warning(f"Missing docs subdirectory: docs/{subdir}", f"docs/{subdir}")
+
+        tests_subdirs = ["unit", "integration", "e2e"]
+        for subdir in tests_subdirs:
+            if not (self.root / "tests" / subdir).exists():
+                self.warning(f"Missing tests subdirectory: tests/{subdir}", f"tests/{subdir}")
+
+    def check_docs(self) -> None:
+        """Validate documentation files."""
+        required_docs = [
+            "docs/architecture.md",
+            "docs/methodology.md",
+            "docs/runbook.md",
+        ]
+
+        for doc in required_docs:
+            if not (self.root / doc).exists():
+                self.error(f"Missing required documentation: {doc}", doc, f"Create {doc}")
+
+        # Check for content briefs
+        briefs_dir = self.root / "docs" / "briefs"
+        if briefs_dir.exists():
+            brief_files = list(briefs_dir.glob("*.md"))
+            if not brief_files:
+                self.warning("No content briefs found in docs/briefs/", "docs/briefs/", "Add campaign briefs as .md files")
+
+    def check_schemas(self) -> None:
+        """Validate JSON Schema files."""
+        required_schemas = [
+            "schemas/content_schema.json",
+            "schemas/analytics_schema.json",
+        ]
+
+        for schema in required_schemas:
+            path = self.root / schema
+            if not path.exists():
+                self.error(f"Missing required schema: {schema}", schema, f"Create {schema}")
+            else:
+                # Validate JSON syntax
+                try:
+                    with open(path) as f:
+                        json.load(f)
+                except json.JSONDecodeError as e:
+                    self.error(f"Invalid JSON in schema: {schema} - {e}", schema, "Fix JSON syntax")
+
+                # Validate it's a valid JSON Schema
+                try:
+                    import jsonschema
+                    with open(path) as f:
+                        schema_data = json.load(f)
+                    jsonschema.Draft202012Validator.check_schema(schema_data)
+                except jsonschema.SchemaError as e:
+                    self.error(f"Invalid JSON Schema: {schema} - {e}", schema, "Fix schema definition")
+                except ImportError:
+                    self.warning("jsonschema not installed, skipping schema validation", schema)
+
+    def check_scripts(self) -> None:
+        """Validate script files."""
+        required_scripts = [
+            "scripts/setup.sh",
+            "scripts/validate_structure.py",
+            "scripts/install_schedules.py",
+            "scripts/validate_examples.py",
+        ]
+
+        for script in required_scripts:
+            path = self.root / script
+            if not path.exists():
+                self.warning(f"Missing script: {script}", script, f"Create {script}")
+            elif script.endswith(".sh") and not path.stat().st_mode & 0o111:
+                self.warning(f"Script not executable: {script}", script, f"Run: chmod +x {script}")
+
+    def check_docker(self) -> None:
+        """Validate Docker configuration."""
+        dockerfile = self.root / "docker" / "Dockerfile"
+        compose_file = self.root / "docker" / "docker-compose.yml"
+
+        if not dockerfile.exists():
+            self.error("Missing Dockerfile", "docker/Dockerfile", "Create docker/Dockerfile")
+        else:
+            # Check for multi-stage build
+            content = dockerfile.read_text()
+            if "AS base" not in content and "AS builder" not in content:
+                self.warning("Dockerfile should use multi-stage build", "docker/Dockerfile")
+            if "HEALTHCHECK" not in content:
+                self.warning("Dockerfile missing HEALTHCHECK", "docker/Dockerfile")
+            if "USER appuser" not in content:
+                self.warning("Dockerfile should use non-root user", "docker/Dockerfile")
+
+        if not compose_file.exists():
+            self.error("Missing docker-compose.yml", "docker/docker-compose.yml", "Create docker/docker-compose.yml")
+        else:
+            content = compose_file.read_text()
+            required_services = ["api", "worker", "scheduler", "postgres", "redis"]
+            for service in required_services:
+                if service not in content:
+                    self.warning(f"docker-compose.yml missing service: {service}", "docker/docker-compose.yml")
+
+    def check_github_workflows(self) -> None:
+        """Validate GitHub Actions workflows."""
+        workflows_dir = self.root / ".github" / "workflows"
+        if not workflows_dir.exists():
+            self.error("Missing .github/workflows directory", ".github/workflows")
+            return
+
+        required_workflows = ["ci.yml", "schedule.yml"]
+        for workflow in required_workflows:
+            path = workflows_dir / workflow
+            if not path.exists():
+                self.error(f"Missing required workflow: {workflow}", str(path), f"Create {path}")
+
+        # Validate workflow YAML syntax
+        try:
+            import yaml
+            for workflow_file in workflows_dir.glob("*.yml"):
+                with open(workflow_file) as f:
+                    yaml.safe_load(f)
+        except ImportError:
+            self.warning("PyYAML not installed, skipping workflow YAML validation")
+        except yaml.YAMLError as e:
+            self.error(f"Invalid YAML in workflow: {e}", str(workflow_file))
+
+    def check_src_structure(self) -> None:
+        """Validate source code structure."""
+        src_dir = self.root / "src"
+        if not src_dir.exists():
+            self.error("Missing src directory", "src")
+            return
+
+        required_modules = [
+            "src/__init__.py",
+            "src/api/__init__.py",
+            "src/api/main.py",
+            "src/claude_integration.py",
+            "src/api_clients/__init__.py",
+            "src/api_clients/instagram.py",
+            "src/api_clients/facebook.py",
+            "src/validators/__init__.py",
+            "src/validators/brand_safety.py",
+            "src/validators/rate_limits.py",
+            "src/validators/compliance.py",
+            "src/scheduler/__init__.py",
+            "src/scheduler/main.py",
+            "src/evidence/__init__.py",
+            "src/evidence/logger.py",
+            "src/evidence/verify_chain.py",
+            "src/analytics/__init__.py",
+            "src/analytics/pipeline.py",
+            "src/analytics/fetch_insights.py",
+            "src/analytics/report.py",
+            "src/analytics/alert.py",
+            "src/db/__init__.py",
+            "src/db/migrate.py",
+            "src/worker/__init__.py",
+            "src/worker/main.py",
+        ]
+
+        for module in required_modules:
+            if not (self.root / module).exists():
+                self.warning(f"Missing source module: {module}", module, f"Create {module}")
+
+        # Check for __pycache__ directories (should be gitignored)
+        for pycache in src_dir.rglob("__pycache__"):
+            self.warning(f"Found __pycache__ directory (should be gitignored): {pycache.relative_to(self.root)}", str(pycache.relative_to(self.root)))
+
+    def check_evidence_structure(self) -> None:
+        """Validate evidence directory structure and chain of custody."""
+        evidence_dir = self.root / "evidence"
+        if not evidence_dir.exists():
+            return
+
+        # Check chain of custody log
+        custody_log = evidence_dir / "chain_of_custody.log"
+        if not custody_log.exists():
+            self.warning("Missing chain_of_custody.log", "evidence/chain_of_custody.log", "Create empty chain_of_custody.log")
+        else:
+            # Validate log format (append-only, ISO8601 timestamps)
+            try:
+                lines = custody_log.read_text().strip().split('\n')
+                for i, line in enumerate(lines):
+                    if line and not line.startswith('#'):
+                        parts = line.split(' ', 2)
+                        if len(parts) < 3:
+                            self.warning(f"Chain of custody log line {i+1} malformed: {line}", str(custody_log))
+            except Exception as e:
+                self.warning(f"Could not validate chain_of_custody.log: {e}", str(custody_log))
+
+    def check_naming_conventions(self) -> None:
+        """Validate naming conventions across the repository."""
+        # Check for content directories following convention
+        content_dirs = list((self.root / "content").glob("**/*")) if (self.root / "content").exists() else []
+        for content_dir in content_dirs:
+            if content_dir.is_dir():
+                # Should follow: content/<campaign>/<format>-<fragrance>-<hook>
+                parts = content_dir.relative_to(self.root / "content").parts
+                if len(parts) >= 2:
+                    filename = parts[-1]
+                    if not (filename.count('-') >= 2):
+                        self.warning(
+                            f"Content directory doesn't follow naming convention: {content_dir.relative_to(self.root)}",
+                            str(content_dir.relative_to(self.root)),
+                            "Use format: <format>-<fragrance>-<hook>"
+                        )
+
+    def check_gitignore(self) -> None:
+        """Validate .gitignore contains required patterns."""
+        gitignore = self.root / ".gitignore"
+        if not gitignore.exists():
+            self.error("Missing .gitignore", ".gitignore", "Create .gitignore")
+            return
+
+        content = gitignore.read_text()
+        required_patterns = [
+            ".env",
+            ".venv/",
+            "__pycache__/",
+            "*.pyc",
+            ".pytest_cache/",
+            ".mypy_cache/",
+            ".ruff_cache/",
+            "htmlcov/",
+            ".coverage",
+            "evidence/raw/",
+            "logs/*.log",
+            "backups/",
+            "*.sqlite",
+            "*.db",
+            ".DS_Store",
+            "Thumbs.db",
+        ]
+
+        for pattern in required_patterns:
+            if pattern not in content:
+                self.warning(f".gitignore missing pattern: {pattern}", ".gitignore", f"Add {pattern} to .gitignore")
+
+    def check_pyproject(self) -> None:
+        """Validate pyproject.toml configuration."""
+        pyproject = self.root / "pyproject.toml"
+        if not pyproject.exists():
+            self.error("Missing pyproject.toml", "pyproject.toml", "Create pyproject.toml")
+            return
+
+        try:
+            import tomllib
+        except ImportError:
+            try:
+                import tomli as tomllib
+            except ImportError:
+                self.warning("tomli not installed, skipping pyproject.toml validation")
+                return
+
+        with open(pyproject, "rb") as f:
+            data = tomllib.load(f)
+
+        # Check required sections
+        required_sections = ["project", "tool.ruff", "tool.mypy", "tool.pytest.ini_options"]
+        for section in required_sections:
+            keys = section.split(".")
+            current = data
+            for key in keys:
+                if key not in current:
+                    self.warning(f"pyproject.toml missing section: {section}", "pyproject.toml")
+                    break
+                current = current[key]
+
+        # Check project metadata
+        project = data.get("project", {})
+        required_fields = ["name", "version", "description", "requires-python", "dependencies"]
+        for field in required_fields:
+            if field not in project:
+                self.warning(f"pyproject.toml project missing field: {field}", "pyproject.toml")
+
+        # Check dependencies include required packages
+        deps = project.get("dependencies", [])
+        required_deps = [
+            "pydantic",
+            "pydantic-settings",
+            "httpx",
+            "redis",
+            "asyncpg",
+            "typer",
+            "structlog",
+            "opentelemetry-api",
+            "opentelemetry-sdk",
+        ]
+        for dep in required_deps:
+            if not any(dep in d for d in deps):
+                self.warning(f"Missing required dependency: {dep}", "pyproject.toml", f"Add {dep} to dependencies")
+
+        # Check dev dependencies
+        optional_deps = data.get("project", {}).get("optional-dependencies", {})
+        dev_deps = optional_deps.get("dev", [])
+        required_dev_deps = [
+            "pytest",
+            "pytest-cov",
+            "pytest-asyncio",
+            "ruff",
+            "mypy",
+            "pre-commit",
+        ]
+        for dep in required_dev_deps:
+            if not any(dep in d for d in dev_deps):
+                self.warning(f"Missing dev dependency: {dep}", "pyproject.toml", f"Add {dep} to dev dependencies")
+
+
+def main() -> int:
+    root = Path.cwd()
+    validator = StructureValidator(root)
+
+    print("🔍 Validating repository structure...")
+    print(f"   Root: {root}")
+    print()
+
+    success = validator.validate()
+
+    # Print results
+    errors = [r for r in validator.results if r.severity == Severity.ERROR]
+    warnings = [r for r in validator.results if r.severity == Severity.WARNING]
+    infos = [r for r in validator.results if r.severity == Severity.INFO]
+
+    if errors:
+        print(f"\n❌ {len(errors)} ERROR(S):")
+        for r in errors:
+            path_info = f" [{r.path}]" if r.path else ""
+            print(f"   {r.message}{path_info}")
+            if r.suggestion:
+                print(f"      → {r.suggestion}")
+
+    if warnings:
+        print(f"\n⚠️  {len(warnings)} WARNING(S):")
+        for r in warnings:
+            path_info = f" [{r.path}]" if r.path else ""
+            print(f"   {r.message}{path_info}")
+            if r.suggestion:
+                print(f"      → {r.suggestion}")
+
+    if infos:
+        print(f"\nℹ️  {len(infos)} INFO:")
+        for r in infos:
+            path_info = f" [{r.path}]" if r.path else ""
+            print(f"   {r.message}{path_info}")
+
+    print()
+    if success:
+        print("✅ Structure validation PASSED")
+        return 0
+    else:
+        print("❌ Structure validation FAILED")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

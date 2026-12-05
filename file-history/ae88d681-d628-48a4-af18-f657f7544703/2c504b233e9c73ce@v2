@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""
+Hook: validate_opsec_write.py
+Validates write operations for OPSEC compliance:
+- No false claims in CV/cover letter
+- No invented skills/experience
+- Data privacy compliance
+- Audit trail maintenance
+"""
+import json
+import sys
+import re
+from pathlib import Path
+from datetime import datetime
+from typing import Any
+
+
+def load_cv_data(cv_path: str) -> dict:
+    """Load structured CV data for verification."""
+    try:
+        with open(cv_path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except:
+        return {}
+
+
+def check_honest_claims(content: str, cv_data: dict, doc_type: str) -> tuple[bool, list[str]]:
+    """Check that claims in document match CV data."""
+    errors = []
+    content_lower = content.lower()
+
+    # Extract skills from CV
+    cv_skills = set()
+    for skill in cv_data.get("skills", []):
+        cv_skills.add(skill.get("name", "").lower())
+
+    # Extract experience from CV
+    cv_companies = set()
+    cv_roles = set()
+    for exp in cv_data.get("experience", []):
+        cv_companies.add(exp.get("company", "").lower())
+        cv_roles.add(exp.get("role", "").lower())
+
+    # Extract education from CV
+    cv_degrees = set()
+    cv_institutions = set()
+    for edu in cv_data.get("education", []):
+        cv_degrees.add(edu.get("degree", "").lower())
+        cv_institutions.add(edu.get("institution", "").lower())
+
+    # Check for invented skills (skills mentioned but not in CV)
+    skill_claims = re.findall(r'\b(?:experience with|proficient in|skilled in|expert in|mastery of|knowledge of)\s+([^.]+)', content_lower)
+    for claim in skill_claims:
+        claimed_skills = [s.strip() for s in re.split(r'[,&/]', claim)]
+        for skill in claimed_skills:
+            skill = skill.strip()
+            if len(skill) > 2 and skill not in cv_skills:
+                # Check if it's a close match
+                close_match = False
+                for cv_skill in cv_skills:
+                    if skill in cv_skill or cv_skill in skill:
+                        close_match = True
+                        break
+                if not close_match:
+                    errors.append(f"Potential invented skill claim: '{skill}' not found in CV")
+
+    # Check for invented companies/roles
+    for company in cv_companies:
+        if company and company not in content_lower and doc_type == "cover_letter":
+            # This is OK - not all companies need to be mentioned
+            pass
+
+    # Check for false degree claims
+    degree_claims = re.findall(r'\b(?:bachelor|master|phd|doctorate|degree in|graduated from)\s+([^.]+)', content_lower)
+    for claim in degree_claims:
+        if not any(inst in claim for inst in cv_institutions):
+            errors.append(f"Potential false degree claim: '{claim}' - institution not in CV")
+
+    # Check for exaggerated experience years
+    year_claims = re.findall(r'(\d+)\+?\s*years?\s*(?:of\s*)?experience', content_lower)
+    for claim in year_claims:
+        claimed_years = int(claim)
+        # Get max years from CV
+        max_cv_years = 0
+        for exp in cv_data.get("experience", []):
+            try:
+                start = int(exp.get("start_date", "2020")[:4])
+                end_str = exp.get("end_date", "present").lower()
+                if "present" in end_str:
+                    end = 2025
+                else:
+                    end = int(end_str[:4])
+                max_cv_years += max(0, end - start)
+            except:
+                pass
+
+        if claimed_years > max_cv_years + 2:  # Allow 2 year buffer
+            errors.append(f"Experience years claim ({claimed_years}) exceeds CV total ({max_cv_years})")
+
+    return len(errors) == 0, errors
+
+
+def check_data_privacy(content: str, context: dict) -> tuple[bool, list[str]]:
+    """Check for PII leakage."""
+    errors = []
+
+    # Check for sensitive data that shouldn't be in generated docs
+    sensitive_patterns = [
+        (r'\b\d{3}-\d{2}-\d{4}\b', "SSN"),
+        (r'\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b', "Credit card"),
+        (r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', "Email"),
+        (r'\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b', "Phone"),
+    ]
+
+    for pattern, label in sensitive_patterns:
+        matches = re.findall(pattern, content)
+        if matches:
+            # Allow candidate's own contact info in CV/cover letter
+            if context.get("allow_own_contact", False) and label in ["Email", "Phone"]:
+                continue
+            errors.append(f"Potential {label} leak detected: {matches[:3]}")
+
+    # Check for API keys, tokens
+    secret_patterns = [
+        r'(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token)\s*[:=]\s*[\w-]{20,}',
+        r'(password|passwd|pwd)\s*[:=]\s*\S+',
+        r'(LI_AT|SESSION|JWT)\s*[:=]\s*[\w-]{20,}',
+    ]
+
+    for pattern in secret_patterns:
+        if re.search(pattern, content, re.IGNORECASE):
+            errors.append(f"Potential secret/credential leak detected")
+
+    return len(errors) == 0, errors
+
+
+def check_audit_trail(file_path: str, context: dict) -> tuple[bool, list[str]]:
+    """Check that write operations maintain audit trail."""
+    errors = []
+
+    # Check if file is in evidence directory (should be append-only)
+    path = Path(file_path)
+    if "evidence/raw" in str(path):
+        # Check if file already exists (WORM violation)
+        if path.exists():
+            errors.append(f"WORM violation: Attempting to overwrite immutable evidence file: {file_path}")
+
+    # Check if operation is logged
+    if not context.get("logged", False):
+        errors.append("Write operation not logged to audit trail")
+
+    return len(errors) == 0, errors
+
+
+def main():
+    """Main hook entry point."""
+    try:
+        input_data = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        print(json.dumps({"allowed": False, "errors": ["Invalid JSON input"]}))
+        sys.exit(1)
+
+    file_path = input_data.get("file_path", "")
+    content = input_data.get("content", "")
+    doc_type = input_data.get("doc_type", "unknown")  # cv, cover_letter, application, etc.
+    context = input_data.get("context", {})
+    cv_path = input_data.get("cv_path", "")
+
+    errors = []
+
+    # Load CV for verification
+    cv_data = load_cv_data(cv_path) if cv_path else {}
+
+    # Check honest claims
+    allowed, new_errors = check_honest_claims(content, cv_data, doc_type)
+    errors.extend(new_errors)
+
+    # Check data privacy
+    allowed, new_errors = check_data_privacy(content, context)
+    errors.extend(new_errors)
+
+    # Check audit trail
+    allowed, new_errors = check_audit_trail(file_path, context)
+    errors.extend(new_errors)
+
+    result = {
+        "allowed": len(errors) == 0,
+        "errors": errors,
+        "file_path": file_path,
+        "doc_type": doc_type,
+        "timestamp": datetime.now().isoformat()
+    }
+
+    print(json.dumps(result))
+
+    if errors:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,201 @@
+# Leyline Plugin Makefile
+# Infrastructure utilities: token tracking, quota management, plugin updates
+#
+# Uses shared Make includes from abstract plugin for DRY compliance
+
+.PHONY: help deps test clean \
+        install-hooks status ci mutation-test benchmark memory-profile demo-tokens demo-quota \
+        demo-skills demo-formatting demo-reinstall-all-plugins demo-update-all-plugins \
+        demo-verify-plugin test-reinstall-all-plugins test-update-all-plugins test-verify-plugin \
+        plugin-check debug-variables
+
+# Plugin-specific variables (must be before include)
+SRC_DIRS := src tests scripts
+COV_DIRS := src/leyline
+MYPY_TARGETS := src/
+BANDIT_TARGETS := src/
+TEST_UNIT_ARGS := -v -m "not integration"
+
+# Include shared configuration from abstract plugin
+ABSTRACT_DIR := ../abstract
+include $(ABSTRACT_DIR)/config/make/common.mk
+include $(ABSTRACT_DIR)/config/make/python.mk
+
+# Default target
+help: ## Show this help message
+	@echo "Leyline Plugin - Make Targets"
+	@echo "=============================="
+	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+# ---------- Dependencies ----------
+deps: ## Install and sync dependencies
+	$(UV) sync
+
+# ---------- Testing ----------
+test: ## Run all tests
+	$(PYTEST) tests/ -v
+
+# ---------- CI ----------
+ci: lint type-check test ## Run CI pipeline
+	@echo "CI pipeline completed!"
+
+# ---------- Maintenance ----------
+clean: ## Clean up generated files
+	rm -rf .pytest_cache htmlcov .coverage .mypy_cache .ruff_cache 2>/dev/null || true
+	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
+	find . -type f -name "*.pyc" -delete 2>/dev/null || true
+
+status: ## Show project overview
+	@echo "Leyline Plugin Status:"
+	@echo "Skills:   $$(find skills/ -name 'SKILL.md' 2>/dev/null | wc -l)"
+	@echo "Commands: $$(find commands/ -maxdepth 1 -name '*.md' 2>/dev/null | wc -l)"
+	@echo "Source:   $$(find src/ -name '*.py' 2>/dev/null | wc -l) Python files"
+	@echo "Tests:    $$(find tests/ -name 'test_*.py' 2>/dev/null | wc -l)"
+
+install-hooks: ## Install pre-commit hooks
+	@echo "Installing pre-commit hooks..."
+	@if [ -f .pre-commit-config.yaml ]; then \
+		$(UV_RUN) pre-commit install; \
+	else \
+		echo "No .pre-commit-config.yaml found"; \
+	fi
+
+# ---------- Advanced Testing ----------
+mutation-test: ## Run mutation testing
+	$(MUTMUT) run --paths-to-mutate src/leyline --tests-dir tests/
+
+benchmark: ## Run performance benchmarks (token estimation)
+	@# pytest-benchmark is an optional dev extra. Detect it explicitly so a
+	@# real benchmark failure fails the target instead of being reported as a
+	@# missing plugin. pytest exit 5 means nothing was collected, not failure.
+	@if ! $(UV_RUN) python -c "import pytest_benchmark" 2>/dev/null; then \
+		echo "Not applicable: pytest-benchmark is not installed"; \
+	else \
+		status=0; \
+		$(PYTEST) --benchmark-only --benchmark-sort=mean || status=$$?; \
+		if [ $$status -eq 5 ]; then \
+			echo "Not applicable: no benchmark tests are defined"; \
+		elif [ $$status -ne 0 ]; then \
+			exit $$status; \
+		fi; \
+	fi
+
+memory-profile: ## Profile memory usage
+	@if $(UV_RUN) python -c "import memory_profiler" 2>/dev/null; then \
+		for script in scripts/*.py; do \
+			$(UV_RUN) python -m memory_profiler "$$script" || exit 1; \
+		done; \
+	else \
+		echo "memory_profiler is not installed in this environment: uv pip install memory_profiler"; \
+		exit 1; \
+	fi
+
+# ---------- Demo/Dogfood Targets ----------
+demo-tokens: ## Demo token estimation on leyline source
+	@echo "=== Leyline Token Demo ==="
+	@echo "Demonstrating token tracking capabilities..."
+	@echo ""
+	@echo "Step 1: Source code metrics"
+	@echo "Python files: $$(find src/ -name '*.py' 2>/dev/null | wc -l)"
+	@echo "Total lines: $$(find src/ -name '*.py' -exec cat {} \; 2>/dev/null | wc -l)"
+	@echo ""
+	@echo "Step 2: Token module check"
+	@$(UV_RUN) python -c "from leyline.tokens import estimate_tokens; print(f'Token estimator available: {estimate_tokens([], \"sample prompt\")} tokens for a sample prompt')"
+	@echo ""
+	@echo "Token demo complete."
+
+demo-quota: ## Demo quota tracking
+	@echo "=== Leyline Quota Demo ==="
+	@echo "Demonstrating quota tracking capabilities..."
+	@echo ""
+	@echo "Step 1: Quota tracker check"
+	@$(UV_RUN) python -c "from leyline.quota_tracker import QuotaTracker; print('QuotaTracker available')"
+	@echo ""
+	@echo "Step 2: MECW module check"
+	@$(UV_RUN) python -c "from leyline.mecw import *; print('MECW utilities available')"
+	@echo ""
+	@echo "Quota demo complete."
+
+demo-skills: ## Validate leyline skill structure
+	@echo "=== Leyline Skills Demo ==="
+	@echo "Infrastructure skills:"
+	@for skill in skills/*/SKILL.md; do \
+		name=$$(sed -n '1,10s/^name:[[:space:]]*//p' "$$skill"); \
+		echo "  - $$name"; \
+	done
+	@echo ""
+	@echo "Commands:"
+	@find commands/ -maxdepth 1 -name "*.md" 2>/dev/null | wc -l | xargs -I{} echo "  {} commands defined"
+
+demo-formatting: ## Validate markdown-formatting skill structure
+	@echo "=== Markdown Formatting Skill Demo ==="
+	@echo "Checking skill structure..."
+	@test -f skills/markdown-formatting/SKILL.md && \
+		echo "  SKILL.md: OK" || echo "  SKILL.md: MISSING"
+	@test -f skills/markdown-formatting/modules/wrapping-rules.md && \
+		echo "  wrapping-rules.md: OK" || echo "  wrapping-rules.md: MISSING"
+	@echo ""
+	@echo "Frontmatter:"
+	@head -10 skills/markdown-formatting/SKILL.md | grep -E '^(name|category|estimated_tokens):' | sed 's/^/  /'
+	@echo ""
+	@echo "Checking prose compliance (lines > 80 chars outside code blocks):"
+	@awk '/^```/ { code = !code; next } \
+		!code && length($$0) > 80 && $$0 !~ /^\|/ && $$0 !~ /^---/ { n++ } \
+		END { printf "  %d violations found\n", n }' skills/markdown-formatting/SKILL.md
+	@echo ""
+	@echo "Formatting skill demo complete."
+
+demo-reinstall-all-plugins: ## Demo reinstall-all-plugins command (LIVE)
+	@echo "=== Leyline Reinstall All Plugins Demo (LIVE) ==="
+	@echo ""
+	@echo "Scanning installed plugins..."
+	@find ../../plugins/ -maxdepth 1 -mindepth 1 -type d | sort | while read dir; do \
+		name=$$(basename "$$dir"); \
+		has_manifest=$$(test -f "$$dir/.claude-plugin/plugin.json" -o -f "$$dir/openpackage.yml" && echo "OK" || echo "MISSING"); \
+		echo "  $$name: manifest=$$has_manifest"; \
+	done
+	@echo ""
+	@echo "Use /leyline:reinstall-all-plugins for full reinstall workflow."
+
+demo-update-all-plugins: ## Demo update-all-plugins command (LIVE)
+	@echo "=== Leyline Update All Plugins Demo (LIVE) ==="
+	@echo ""
+	@echo "Plugin versions:"
+	@for dir in ../../plugins/*/; do \
+		[ -f "$$dir/openpackage.yml" ] || continue; \
+		name=$$(basename "$$dir"); \
+		ver=$$(awk '/version/ { print $$2; exit }' "$$dir/openpackage.yml"); \
+		echo "  $$name: $${ver:-?}"; \
+	done
+	@echo ""
+	@echo "Use /leyline:update-all-plugins for full update workflow."
+
+demo-verify-plugin: ## Demo verify-plugin attestation check (LIVE)
+	@echo "=== Leyline Verify Plugin Demo (LIVE) ==="
+	@echo ""
+	@echo "Verifying leyline plugin structure..."
+	@fail=0; \
+	if [ -f openpackage.yml ]; then echo "  openpackage.yml: OK"; else echo "  openpackage.yml: MISSING"; fail=1; fi; \
+	if [ -d skills ]; then echo "  skills/: OK ($$(find skills/ -name 'SKILL.md' | wc -l) skills)"; else echo "  skills/: MISSING"; fail=1; fi; \
+	if [ -d src ]; then echo "  src/: OK ($$(find src/ -name '*.py' | wc -l) files)"; else echo "  src/: MISSING"; fail=1; fi; \
+	if [ -d tests ]; then echo "  tests/: OK ($$(find tests/ -name 'test_*.py' | wc -l) tests)"; else echo "  tests/: MISSING"; fail=1; fi; \
+	exit $$fail
+	@echo ""
+	@echo "Use /leyline:verify-plugin for full attestation verification."
+
+test-reinstall-all-plugins: ## Test reinstall-all-plugins (runs plugin health tests)
+	$(PYTEST) tests/test_plugin_health.py -v
+
+test-update-all-plugins: ## Test update-all-plugins (runs update workflow tests)
+	$(PYTEST) tests/test_update_all_plugins.py -v
+
+test-verify-plugin: ## Test verify-plugin (runs plugin health tests)
+	$(PYTEST) tests/test_plugin_health.py -v
+
+plugin-check: demo-tokens demo-quota demo-skills demo-formatting demo-reinstall-all-plugins demo-update-all-plugins demo-verify-plugin status ## Run all demo workflows
+	@echo ""
+	@echo "=== Leyline Plugin Check Complete ==="
+
+# Include local overrides if they exist (before catch-all rule)
+Makefile.local:;
+-include Makefile.local

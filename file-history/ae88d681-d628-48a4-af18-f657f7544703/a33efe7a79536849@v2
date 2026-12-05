@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""
+Tests para validate_opsec_output.py hook
+Valida detección de secrets, PII, tokens en output.
+"""
+import json, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+HOOK = ROOT / ".claude" / "hooks" / "validate_opsec_output.py"
+
+def run_hook(tool_name: str, tool_output: str) -> tuple[int, str, str]:
+    input_data = {
+        "tool_name": tool_name,
+        "tool_output": tool_output
+    }
+    proc = subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=json.dumps(input_data).encode(),
+        capture_output=True,
+        cwd=ROOT
+    )
+    return proc.returncode, proc.stdout.decode(), proc.stderr.decode()
+
+def test_li_at_cookie_detected():
+    """li_at cookie debe detectarse como high severity."""
+    output = "Command completed. Set-Cookie: li_at=AQEDAT123456789; Path=/; Domain=.linkedin.com"
+    code, out, err = run_hook("Bash", output)
+    assert "OPSEC ALERT" in err
+    assert "linkedin_cookie" in err
+    assert "high" in err.lower() or "critical" in err.lower()
+    print("✅ li_at cookie detectada")
+    return True
+
+def test_jwt_token_detected():
+    """JWT tokens deben detectarse."""
+    jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    output = f"Response: {jwt}"
+    code, out, err = run_hook("Bash", output)
+    assert "OPSEC ALERT" in err
+    assert "jwt_token" in err
+    print("✅ JWT token detectado")
+    return True
+
+def test_base64_token_detected():
+    """Tokens base64 largos deben detectarse."""
+    token = "aGVsbG8gd29ybGQgdGhpcyBpcyBhIHZlcnkgbG9uZyBiYXNlNjQgZW5jb2RlZCBzdHJpbmcgdGhhdCBzaG91bGQgYmUgZGV0ZWN0ZWQgYXMgYSB0b2tlbg=="
+    output = f"Auth header: Bearer {token}"
+    code, out, err = run_hook("Bash", output)
+    assert "OPSEC ALERT" in err
+    assert "base64_token" in err
+    print("✅ Base64 token detectado")
+    return True
+
+def test_email_phone_detected():
+    """Emails y teléfonos (no propios) deben detectarse."""
+    output = "Contact: recruiter@company.com, +1-555-123-4567"
+    code, out, err = run_hook("Bash", output)
+    assert "OPSEC ALERT" in err
+    assert "email" in err.lower()
+    assert "phone_number" in err.lower()
+    print("✅ Email y teléfono de terceros detectados")
+    return True
+
+def test_own_email_phone_allowed():
+    """Propio email/teléfono del candidato NO debe alertar (es conocido)."""
+    output = "Mi contacto: luciano.sthioul@gmail.com, +56 9 7702 2255"
+    code, out, err = run_hook("Bash", output)
+    # No debe alertar para datos propios conocidos
+    if "OPSEC ALERT" in err:
+        # Verificar que no sea por estos campos
+        assert "luciano.sthioul" not in err or "email" not in err.lower()
+    print("✅ Datos propios del candidato no alertan")
+    return True
+
+def test_ipv4_detected():
+    """IPv4 reales deben detectarse y defangearse."""
+    output = "Server IP: 192.168.1.100 and 10.0.0.5"
+    code, out, err = run_hook("Bash", output)
+    assert "OPSEC ALERT" in err
+    assert "ipv4" in err.lower()
+    print("✅ IPv4 detectada")
+    return True
+
+def test_no_secrets_clean_output():
+    """Output limpio no debe alertar."""
+    output = "Job search completed. Found 25 jobs matching criteria."
+    code, out, err = run_hook("Bash", output)
+    assert "OPSEC ALERT" not in err
+    print("✅ Output limpio sin alertas")
+    return True
+
+def test_third_party_pii_detected():
+    """Nombres de recruiters/entrevistadores deben detectarse."""
+    output = "Recruiter: Jane Smith will interview you. Interviewer: John Doe from Engineering."
+    code, out, err = run_hook("Bash", output)
+    assert "OPSEC ALERT" in err
+    assert "recruiter_name" in err or "interviewer_name" in err
+    print("✅ PII de terceros detectada")
+    return True
+
+def run_all_tests():
+    tests = [
+        ("li_at cookie detected", test_li_at_cookie_detected),
+        ("JWT token detected", test_jwt_token_detected),
+        ("Base64 token detected", test_base64_token_detected),
+        ("Email/phone detected", test_email_phone_detected),
+        ("Own email/phone allowed", test_own_email_phone_allowed),
+        ("IPv4 detected", test_ipv4_detected),
+        ("Clean output no alert", test_no_secrets_clean_output),
+        ("Third-party PII detected", test_third_party_pii_detected),
+    ]
+
+    passed = 0
+    failed = 0
+    for name, test_fn in tests:
+        try:
+            result = test_fn()
+            if result:
+                passed += 1
+            else:
+                failed += 1
+                print(f"❌ {name}: FAILED")
+        except AssertionError as e:
+            failed += 1
+            print(f"❌ {name}: ASSERTION FAILED - {e}")
+        except Exception as e:
+            failed += 1
+            print(f"❌ {name}: ERROR - {e}")
+
+    print(f"\n{'='*50}")
+    print(f"Results: {passed} passed, {failed} failed")
+    return failed == 0
+
+if __name__ == "__main__":
+    success = run_all_tests()
+    sys.exit(0 if success else 1)

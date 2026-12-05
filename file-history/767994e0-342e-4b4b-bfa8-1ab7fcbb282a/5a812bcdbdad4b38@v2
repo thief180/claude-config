@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""
+Replay Parser Service - Parses .rofl files and outputs JSONL timeline.
+"""
+
+import os
+import json
+import asyncio
+from pathlib import Path
+from typing import Dict, Any, List, Optional
+from aiohttp import web
+
+try:
+    from python_rofl import Rofl
+    ROFL_AVAILABLE = True
+except ImportError:
+    ROFL_AVAILABLE = False
+    Rofl = None
+
+
+class ReplayParser:
+    def __init__(self, replays_dir: str = "/replays", output_dir: str = "/output"):
+        self.replays_dir = Path(replays_dir)
+        self.output_dir = Path(output_dir)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def parse_replay(self, replay_path: Path, champion: str = None) -> Dict[str, Any]:
+        """Parse a single .rofl file"""
+        if not ROFL_AVAILABLE:
+            return {
+                "error": "python-rofl not installed. Install with: pip install python-rofl",
+                "metadata": {},
+                "participants": [],
+                "timeline": [],
+                "focus_champion": None
+            }
+
+        rofl = Rofl(str(replay_path))
+
+        # Extract metadata
+        metadata = {
+            "game_id": rofl.metadata.game_id,
+            "game_length": rofl.metadata.game_length,
+            "game_mode": rofl.metadata.game_mode,
+            "game_type": rofl.metadata.game_type,
+            "map_id": rofl.metadata.map_id,
+            "platform_id": rofl.metadata.platform_id,
+            "season_id": rofl.metadata.season_id,
+            "patch_version": f"{rofl.metadata.major_version}.{rofl.metadata.minor_version}",
+        }
+
+        # Extract participants
+        participants = []
+        for p in rofl.metadata.participants:
+            participants.append({
+                "champion_id": p.champion_id,
+                "champion_name": p.champion_name,
+                "team_id": p.team_id,
+                "summoner_name": p.summoner_name,
+                "summoner_level": p.summoner_level,
+                "spell1_id": p.spell1_id,
+                "spell2_id": p.spell2_id,
+                "perks": p.perks,
+                "stats": {
+                    "kills": p.stats.kills,
+                    "deaths": p.stats.deaths,
+                    "assists": p.stats.assists,
+                    "total_damage_dealt": p.stats.total_damage_dealt,
+                    "total_damage_taken": p.stats.total_damage_taken,
+                    "gold_earned": p.stats.gold_earned,
+                    "minions_killed": p.stats.minions_killed,
+                    "neutral_minions_killed": p.stats.neutral_minions_killed,
+                    "vision_score": p.stats.vision_score,
+                    "wards_placed": p.stats.wards_placed,
+                    "wards_killed": p.stats.wards_killed,
+                }
+            })
+
+        # Extract timeline events
+        timeline = []
+        for frame in rofl.frames:
+            for event in frame.events:
+                timeline.append({
+                    "timestamp": event.timestamp,
+                    "type": event.type,
+                    "killer_id": getattr(event, "killer_id", None),
+                    "victim_id": getattr(event, "victim_id", None),
+                    "assisting_ids": getattr(event, "assisting_ids", None),
+                    "position": getattr(event, "position", None),
+                    "item_id": getattr(event, "item_id", None),
+                    "skill_slot": getattr(event, "skill_slot", None),
+                    "level_up_type": getattr(event, "level_up_type", None),
+                    "ward_type": getattr(event, "ward_type", None),
+                    "monster_type": getattr(event, "monster_type", None),
+                    "building_type": getattr(event, "building_type", None),
+                    "tower_type": getattr(event, "tower_type", None),
+                })
+
+        # Find focus champion if specified
+        focus_participant = None
+        if champion:
+            for p in participants:
+                if p["champion_name"].lower() == champion.lower():
+                    focus_participant = p
+                    break
+
+        return {
+            "metadata": metadata,
+            "participants": participants,
+            "timeline": timeline,
+            "focus_champion": focus_participant
+        }
+
+    def save_output(self, replay_name: str, data: Dict[str, Any]):
+        """Save parsed data to output directory"""
+        # Save full JSON
+        json_path = self.output_dir / f"{replay_name}.json"
+        with open(json_path, "w") as f:
+            json.dump(data, f, indent=2)
+
+        # Save JSONL timeline
+        jsonl_path = self.output_dir / f"{replay_name}_timeline.jsonl"
+        with open(jsonl_path, "w") as f:
+            for event in data["timeline"]:
+                f.write(json.dumps(event) + "\n")
+
+        # Save key moments summary
+        key_moments = self._extract_key_moments(data)
+        moments_path = self.output_dir / f"{replay_name}_moments.json"
+        with open(moments_path, "w") as f:
+            json.dump(key_moments, f, indent=2)
+
+        return {
+            "json": str(json_path),
+            "jsonl": str(jsonl_path),
+            "moments": str(moments_path)
+        }
+
+    def _extract_key_moments(self, data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Extract key moments from timeline"""
+        moments = []
+
+        for event in data["timeline"]:
+            if event["type"] in ["CHAMPION_KILL", "BUILDING_KILL", "ELITE_MONSTER_KILL"]:
+                moments.append({
+                    "timestamp": event["timestamp"],
+                    "type": event["type"],
+                    "details": event
+                })
+
+        return moments
+
+
+async def parse_handler(request: web.Request) -> web.Response:
+    """Handle parse request"""
+    data = await request.json()
+    replay_name = data.get("replay")
+    champion = data.get("champion")
+
+    if not replay_name:
+        return web.json_response({"error": "replay parameter required"}, status=400)
+
+    replay_path = Path("/replays") / replay_name
+    if not replay_path.exists():
+        return web.json_response({"error": f"Replay not found: {replay_name}"}, status=404)
+
+    parser = ReplayParser()
+
+    try:
+        # Run in thread pool to avoid blocking
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(None, parser.parse_replay, replay_path, champion)
+        output_files = await loop.run_in_executor(None, parser.save_output, replay_name, result)
+
+        return web.json_response({
+            "success": True,
+            "replay": replay_name,
+            "output_files": output_files,
+            "summary": {
+                "game_id": result["metadata"]["game_id"],
+                "duration": result["metadata"]["game_length"],
+                "participants": len(result["participants"]),
+                "events": len(result["timeline"]),
+                "key_moments": len(result.get("key_moments", []))
+            }
+        })
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=500)
+
+
+async def health_handler(request: web.Request) -> web.Response:
+    return web.json_response({"status": "ok"})
+
+
+def create_app():
+    app = web.Application()
+    app.router.add_get("/health", health_handler)
+    app.router.add_post("/parse", parse_handler)
+    return app
+
+
+def main():
+    port = int(os.environ.get("PORT", "8081"))
+    app = create_app()
+    web.run_app(app, host="0.0.0.0", port=port)
+
+
+if __name__ == "__main__":
+    main()

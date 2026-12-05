@@ -1,0 +1,193 @@
+﻿//! Agent framework for netsword network protection suite
+
+pub mod framework;
+pub mod enricher;
+pub mod fp_tuner;
+pub mod baseliner;
+pub mod playbook;
+pub mod integration;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, RwLock};
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
+
+/// Unique identifier for an agent
+pub type AgentId = Uuid;
+
+/// Agent capabilities that can be queried and matched
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Capability {
+    Capture, Parsing, Detection, Response, WifiMonitor, WifiRogueAp,
+    WifiPmkidSae, WifiFingerprinting, ArpNdp, DhcpSnooping, Canaries,
+    LateralMovement, WindowsHardening, LinuxHardening, MacosHardening,
+    ThreatIntel, FalsePositiveTuning, BaselineLearning, PlaybookExecution,
+    Compliance, Custom(String),
+}
+
+impl std::fmt::Display for Capability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { Capability::Custom(s) => write!(f, "custom:{}", s), _ => write!(f, "{:?}", self) }
+    }
+}
+
+/// Agent type classification
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentType { Sensor, Controller, Endpoint, Gateway, Specialized }
+
+/// Agent status
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentStatus { Starting, Online, Degraded, Offline, Updating, Stopping, Error }
+
+/// Agent configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    pub id: AgentId, pub name: String, pub agent_type: AgentType, pub capabilities: Vec<Capability>,
+    pub controller_endpoint: String, pub heartbeat_interval: Duration, pub health_check_interval: Duration,
+    pub config_reload_interval: Duration, pub max_queue_size: usize, pub enable_tls: bool,
+    pub custom: HashMap<String, serde_json::Value>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self { Self { id: Uuid::new_v4(), name: format!("agent-{}", Uuid::new_v4().simple()), agent_type: AgentType::Sensor, capabilities: vec![], controller_endpoint: "http://localhost:8080".to_string(), heartbeat_interval: Duration::from_secs(30), health_check_interval: Duration::from_secs(60), config_reload_interval: Duration::from_secs(300), max_queue_size: 10000, enable_tls: true, custom: HashMap::new() } }
+}
+
+/// Agent metadata for registration and discovery
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentMetadata {
+    pub id: AgentId, pub name: String, pub agent_type: AgentType, pub capabilities: Vec<Capability>,
+    pub version: String, pub os: String, pub architecture: String, pub hostname: String,
+    pub ip_addresses: Vec<String>, pub tags: Vec<String>, pub registered_at: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>, pub status: AgentStatus, pub config_hash: String,
+}
+
+/// Agent health information
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentHealth {
+    pub agent_id: AgentId, pub status: AgentStatus, pub cpu_usage: f32, pub memory_usage: f32,
+    pub disk_usage: f32, pub network_usage: f32, pub uptime: Duration, pub last_heartbeat: DateTime<Utc>,
+    pub errors: Vec<String>, pub warnings: Vec<String>, pub metrics: HashMap<String, f64>,
+}
+
+/// Message types for agent communication
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AgentMessage {
+    Register(AgentMetadata), RegisterResponse { success: bool, agent_id: Option<AgentId>, message: String },
+    Heartbeat { agent_id: AgentId, timestamp: DateTime<Utc>, health: Option<AgentHealth> },
+    HeartbeatAck { timestamp: DateTime<Utc> }, ConfigUpdate { agent_id: AgentId, config: AgentConfig },
+    ConfigAck { agent_id: AgentId, success: bool }, Command { command_id: Uuid, command: String, params: serde_json::Value },
+    CommandResponse { command_id: Uuid, success: bool, result: serde_json::Value, error: Option<String> },
+    Event { event_id: Uuid, event_type: String, payload: serde_json::Value, timestamp: DateTime<Utc> },
+    Data { agent_id: AgentId, data_type: String, payload: Vec<u8>, timestamp: DateTime<Utc> },
+    PluginLoad { plugin_name: String, config: serde_json::Value }, PluginUnload { plugin_name: String },
+    PluginList, PluginListResponse { plugins: Vec<PluginInfo> }, Shutdown { reason: String },
+}
+
+/// Plugin information
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginInfo {
+    pub name: String, pub version: String, pub description: String, pub author: String,
+    pub capabilities: Vec<Capability>, pub loaded: bool, pub config_schema: Option<serde_json::Value>,
+}
+
+/// Trait for agent plugins/extensions
+#[async_trait]
+pub trait AgentPlugin: Send + Sync {
+    fn name(&self) -> &str; fn version(&self) -> &str; fn description(&self) -> &str; fn capabilities(&self) -> Vec<Capability>;
+    async fn initialize(&mut self, config: serde_json::Value) -> Result<()>;
+    async fn start(&mut self) -> Result<()>; async fn stop(&mut self) -> Result<()>;
+    async fn handle_message(&mut self, message: AgentMessage) -> Result<Option<AgentMessage>>;
+    async fn health_check(&self) -> Result<AgentHealth>; fn config_schema(&self) -> Option<serde_json::Value> { None }
+}
+
+/// Agent plugin manager
+pub struct PluginManager {
+    plugins: DashMap<String, Box<dyn AgentPlugin>>, load_order: Vec<String>,
+}
+
+impl PluginManager {
+    pub fn new() -> Self { Self { plugins: DashMap::new(), load_order: Vec::new() } }
+    pub async fn load_plugin(&mut self, mut plugin: Box<dyn AgentPlugin>, config: serde_json::Value) -> Result<()> {
+        let name = plugin.name().to_string(); plugin.initialize(config).await?; plugin.start().await?;
+        self.plugins.insert(name.clone(), plugin); self.load_order.push(name); Ok(())
+    }
+    pub async fn unload_plugin(&mut self, name: &str) -> Result<()> {
+        if let Some((_, mut plugin)) = self.plugins.remove(name) { plugin.stop().await?; self.load_order.retain(|n| n != name); Ok(()) } else { Err(anyhow::anyhow!("Plugin not found: {}", name)) }
+    }
+    pub async fn handle_message(&self, message: AgentMessage) -> Result<Vec<AgentMessage>> {
+        let mut responses = Vec::new(); for name in &self.load_order { if let Some(mut plugin) = self.plugins.get_mut(name) { if let Some(response) = plugin.handle_message(message.clone()).await? { responses.push(response); } } } Ok(responses)
+    }
+    pub fn list_plugins(&self) -> Vec<PluginInfo> { self.plugins.iter().map(|entry| { let plugin = entry.value(); PluginInfo { name: plugin.name().to_string(), version: plugin.version().to_string(), description: plugin.description().to_string(), author: "Unknown".to_string(), capabilities: plugin.capabilities(), loaded: true, config_schema: plugin.config_schema() } }).collect() }
+    pub async fn health_check_all(&self) -> Result<Vec<AgentHealth>> { let mut results = Vec::new(); for entry in self.plugins.iter() { let health = entry.value().health_check().await?; results.push(health); } Ok(results) }
+}
+
+impl Default for PluginManager { fn default() -> Self { Self::new() } }
+
+/// Agent event bus for internal communication
+pub struct AgentEventBus { sender: mpsc::UnboundedSender<AgentMessage>, receiver: Arc<RwLock<Option<mpsc::UnboundedReceiver<AgentMessage>>>> }
+
+impl AgentEventBus {
+    pub fn new() -> Self { let (sender, receiver) = mpsc::unbounded_channel(); Self { sender, receiver: Arc::new(RwLock::new(Some(receiver))) } }
+    pub fn send(&self, message: AgentMessage) -> Result<()> { self.sender.send(message).map_err(|e| anyhow::anyhow!("Failed to send message: {}", e)) }
+    pub async fn receive(&self) -> Option<AgentMessage> { let mut receiver_guard = self.receiver.write().await; if let Some(receiver) = receiver_guard.as_mut() { receiver.recv().await } else { None } }
+    pub fn subscribe(&self) -> mpsc::UnboundedReceiver<AgentMessage> { let (_, receiver) = mpsc::unbounded_channel(); receiver }
+}
+
+impl Default for AgentEventBus { fn default() -> Self { Self::new() } }
+
+/// Core agent trait
+#[async_trait]
+pub trait Agent: Send + Sync {
+    fn config(&self) -> &AgentConfig; fn metadata(&self) -> &AgentMetadata; fn status(&self) -> AgentStatus; fn set_status(&mut self, status: AgentStatus);
+    async fn start(&mut self) -> Result<()>; async fn stop(&mut self) -> Result<()>;
+    async fn restart(&mut self) -> Result<()> { self.stop().await?; self.start().await }
+    async fn handle_message(&mut self, message: AgentMessage) -> Result<Option<AgentMessage>>;
+    async fn health_check(&self) -> Result<AgentHealth>; async fn send_heartbeat(&mut self) -> Result<()>;
+    fn plugin_manager(&mut self) -> &mut PluginManager; fn event_bus(&self) -> &AgentEventBus;
+}
+
+/// Base agent implementation
+pub struct BaseAgent {
+    config: AgentConfig, metadata: AgentMetadata, status: AgentStatus,
+    plugin_manager: PluginManager, event_bus: AgentEventBus,
+    message_queue: mpsc::UnboundedSender<AgentMessage>, shutdown_signal: Arc<tokio::sync::Notify>,
+}
+
+impl BaseAgent {
+    pub fn new(config: AgentConfig) -> (Self, mpsc::UnboundedReceiver<AgentMessage>) {
+        let (message_sender, message_receiver) = mpsc::unbounded_channel();
+        let metadata = AgentMetadata { id: config.id, name: config.name.clone(), agent_type: config.agent_type, capabilities: config.capabilities.clone(), version: env!("CARGO_PKG_VERSION").to_string(), os: std::env::consts::OS.to_string(), architecture: std::env::consts::ARCH.to_string(), hostname: hostname::get().unwrap_or_default().to_string_lossy().to_string(), ip_addresses: get_local_ips(), tags: Vec::new(), registered_at: Utc::now(), last_seen: Utc::now(), status: AgentStatus::Starting, config_hash: compute_config_hash(&config) };
+        let agent = Self { config, metadata, status: AgentStatus::Starting, plugin_manager: PluginManager::new(), event_bus: AgentEventBus::new(), message_queue: message_sender, shutdown_signal: Arc::new(tokio::sync::Notify::new()) };
+        (agent, message_receiver)
+    }
+
+    pub fn config(&self) -> &AgentConfig { &self.config }
+    pub fn metadata(&self) -> &AgentMetadata { &self.metadata }
+    pub fn status(&self) -> AgentStatus { self.status }
+    pub fn set_status(&mut self, status: AgentStatus) { self.status = status; self.metadata.status = status; self.metadata.last_seen = Utc::now(); }
+    pub fn plugin_manager(&mut self) -> &mut PluginManager { &mut self.plugin_manager }
+    pub fn event_bus(&self) -> &AgentEventBus { &self.event_bus }
+    pub async fn send_message(&self, message: AgentMessage) -> Result<()> { self.message_queue.send(message).map_err(|e| anyhow::anyhow!("Failed to queue message: {}", e)) }
+    pub async fn send_heartbeat(&mut self) -> Result<()> { let health = self.health_check().await.ok(); let message = AgentMessage::Heartbeat { agent_id: self.config.id, timestamp: Utc::now(), health }; self.send_message(message).await }
+    pub async fn register(&mut self) -> Result<()> { self.set_status(AgentStatus::Starting); let message = AgentMessage::Register(self.metadata.clone()); self.send_message(message).await }
+    pub fn shutdown_signal(&self) -> Arc<tokio::sync::Notify> { self.shutdown_signal.clone() }
+}
+
+fn get_local_ips() -> Vec<String> { vec!["127.0.0.1".to_string()] }
+fn compute_config_hash(config: &AgentConfig) -> String { use std::collections::hash_map::DefaultHasher; use std::hash::{Hash, Hasher}; let mut hasher = DefaultHasher::new(); config.id.hash(&mut hasher); config.name.hash(&mut hasher); config.agent_type.hash(&mut hasher); for cap in &config.capabilities { cap.hash(&mut hasher); } format!("{:x}", hasher.finish()) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn test_agent_config_default() { let config = AgentConfig::default(); assert!(!config.id.is_nil()); assert_eq!(config.agent_type, AgentType::Sensor); assert_eq!(config.heartbeat_interval, Duration::from_secs(30)); }
+    #[test] fn test_capability_display() { assert_eq!(Capability::Capture.to_string(), "Capture"); assert_eq!(Capability::Custom("test".to_string()).to_string(), "custom:test"); }
+    #[tokio::test] async fn test_plugin_manager() { let mut manager = PluginManager::new(); let plugins = manager.list_plugins(); assert!(plugins.is_empty()); }
+}

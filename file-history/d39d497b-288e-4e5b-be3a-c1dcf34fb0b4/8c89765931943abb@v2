@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.claude.fallback-proxy</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/USERNAME/projects/fallback/target/release/claude-fallback-proxy</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/USERNAME/projects/fallback</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>FALLBACK_CONFIG</key>
+        <string>/Users/USERNAME/projects/fallback/config.toml</string>
+        <key>RUST_LOG</key>
+        <string>info,claude_fallback_proxy=debug</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+        <key>Crashed</key>
+        <true/>
+    </dict>
+
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/USERNAME/projects/fallback/logs/stdout.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/USERNAME/projects/fallback/logs/stderr.log</string>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

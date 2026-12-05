@@ -1,0 +1,350 @@
+//! WASM plugin runtime for detection
+
+use anyhow::{Result, Context};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tracing::{info, warn};
+use wasmtime::{Engine, Module, Store, Linker, Val, Func, Extern, Instance, Config, Strategy};
+
+use crate::types::*;
+
+/// WASM plugin host functions
+pub mod host {
+    use super::*;
+    use wasmtime::{Func, Val, ValType};
+
+    /// Host function: log message from plugin
+    pub fn host_log(mut caller: wasmtime::Caller<'_, PluginState>, level: i32, msg_ptr: i32, msg_len: i32) -> wasmtime::Result<()> {
+        let memory = match caller.get_export("memory") {
+            Some(wasmtime::Extern::Memory(mem)) => mem,
+            _ => return Err(wasmtime::Error::msg("Memory export not found")),
+        };
+
+        let data = memory.data(&caller);
+        let start = msg_ptr as usize;
+        let end = start + msg_len as usize;
+        let msg = String::from_utf8_lossy(&data[start..end]);
+
+        match level {
+            0 => tracing::error!("[WASM] {}", msg),
+            1 => tracing::warn!("[WASM] {}", msg),
+            2 => tracing::info!("[WASM] {}", msg),
+            3 => tracing::debug!("[WASM] {}", msg),
+            _ => tracing::trace!("[WASM] {}", msg),
+        }
+        Ok(())
+    }
+
+    /// Host function: get event field
+    pub fn host_get_field(mut caller: wasmtime::Caller<'_, PluginState>, field_ptr: i32, field_len: i32, out_ptr: i32, out_len: i32) -> wasmtime::Result<i32> {
+        let memory = match caller.get_export("memory") {
+            Some(wasmtime::Extern::Memory(mem)) => mem,
+            _ => return Err(wasmtime::Error::msg("Memory export not found")),
+        };
+
+        // Extract field name first
+        let field = {
+            let data = memory.data(&caller);
+            let start = field_ptr as usize;
+            let end = start + field_len as usize;
+            String::from_utf8_lossy(&data[start..end]).into_owned()
+        };
+
+        // Now get mutable access to state
+        let state = caller.data();
+        if let Some(event) = &state.current_event {
+            if let Some(value) = event.metadata.get(&field) {
+                let json = serde_json::to_string(value).map_err(wasmtime::Error::msg)?;
+                let out_data = memory.data_mut(&mut caller);
+                let out_start = out_ptr as usize;
+                let out_end = (out_ptr + out_len as i32) as usize;
+                let copy_len = json.len().min(out_end - out_start);
+                out_data[out_start..out_start + copy_len].copy_from_slice(&json.as_bytes()[..copy_len]);
+                return Ok(copy_len as i32);
+            }
+        }
+        Ok(0)
+    }
+
+    /// Host function: emit alert
+    pub fn host_emit_alert(mut caller: wasmtime::Caller<'_, PluginState>, severity: i32, msg_ptr: i32, msg_len: i32) -> wasmtime::Result<()> {
+        let memory = match caller.get_export("memory") {
+            Some(wasmtime::Extern::Memory(mem)) => mem,
+            _ => return Err(wasmtime::Error::msg("Memory export not found")),
+        };
+
+        // Extract message first
+        let msg = {
+            let data = memory.data(&caller);
+            let start = msg_ptr as usize;
+            let end = start + msg_len as usize;
+            String::from_utf8_lossy(&data[start..end]).into_owned()
+        };
+
+        // Now get mutable access to state
+        let state = caller.data_mut();
+        state.alerts.push(PluginAlert {
+            severity: match severity {
+                0 => Severity::Info,
+                1 => Severity::Low,
+                2 => Severity::Medium,
+                3 => Severity::High,
+                4 => Severity::Critical,
+                _ => Severity::Info,
+            },
+            message: msg,
+        });
+        Ok(())
+    }
+
+    /// Host function: get current timestamp
+    pub fn host_get_timestamp(_caller: wasmtime::Caller<'_, PluginState>) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+}
+
+/// Plugin state shared with WASM modules
+#[derive(Default)]
+pub struct PluginState {
+    pub current_event: Option<DetectionEvent>,
+    pub alerts: Vec<PluginAlert>,
+    pub metadata: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginAlert {
+    pub severity: Severity,
+    pub message: String,
+}
+
+/// WASM Plugin Runtime
+pub struct WasmRuntime {
+    config: WasmConfig,
+    engine: Engine,
+    plugins: HashMap<String, WasmPluginInstance>,
+}
+
+struct WasmPluginInstance {
+    module: Arc<Module>,
+    instance: Instance,
+    store: Store<PluginState>,
+    process_func: Func,
+    init_func: Option<Func>,
+    cleanup_func: Option<Func>,
+}
+
+impl WasmRuntime {
+    pub fn new(config: WasmConfig) -> Result<Self> {
+        let mut wasm_config = Config::new();
+        wasm_config.cranelift_opt_level(wasmtime::OptLevel::Speed);
+        wasm_config.strategy(Strategy::Cranelift);
+        wasm_config.consume_fuel(true);
+
+        let engine = Engine::new(&wasm_config)
+            .context("Failed to create WASM engine")?;
+
+        Ok(Self {
+            config,
+            engine,
+            plugins: HashMap::new(),
+        })
+    }
+
+    /// Load all plugins from configured paths
+    pub async fn load_plugins(&mut self) -> Result<Vec<WasmPlugin>> {
+        let mut loaded = Vec::new();
+
+        // Collect paths first to avoid borrow checker issues
+        let paths = self.config.plugin_paths.clone();
+        for path in paths {
+            let plugins = self.load_plugins_from_path(&path).await?;
+            loaded.extend(plugins);
+        }
+
+        Ok(loaded)
+    }
+
+    async fn load_plugins_from_path(&mut self, path: &str) -> Result<Vec<WasmPlugin>> {
+        let path = Path::new(path);
+        let mut loaded = Vec::new();
+
+        if path.is_dir() {
+            let entries = tokio::fs::read_dir(path).await?;
+            let mut entries = entries;
+            while let Some(entry) = entries.next_entry().await? {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("wasm") {
+                    if let Ok(plugin) = self.load_plugin(&path).await {
+                        loaded.push(plugin);
+                    }
+                }
+            }
+        }
+
+        Ok(loaded)
+    }
+
+    /// Load a single WASM plugin
+    async fn load_plugin(&mut self, path: &Path) -> Result<WasmPlugin> {
+        let bytes = tokio::fs::read(path).await?;
+        let module = Module::new(&self.engine, &bytes)
+            .with_context(|| format!("Failed to compile WASM module: {:?}", path))?;
+
+        let mut linker = Linker::new(&self.engine);
+
+        // Add host functions
+        linker.func_wrap("host", "log", host::host_log)?;
+        linker.func_wrap("host", "get_field", host::host_get_field)?;
+        linker.func_wrap("host", "emit_alert", host::host_emit_alert)?;
+        linker.func_wrap("host", "get_timestamp", host::host_get_timestamp)?;
+
+        let mut store = Store::new(&self.engine, PluginState::default());
+        // Resource limiter disabled for simplicity - would need custom implementation
+        // store.limiter(|_| Box::new(MyResourceLimiter::new(self.config.memory_limit_pages * 65536)));
+
+        let instance = linker.instantiate(&mut store, &module)
+            .context("Failed to instantiate WASM module")?;
+
+        // Get exports
+        let process_func = instance.get_func(&mut store, "process")
+            .context("Plugin missing 'process' function")?;
+
+        let init_func = instance.get_func(&mut store, "init");
+        let cleanup_func = instance.get_func(&mut store, "cleanup");
+
+        // Call init if present
+        if let Some(init) = init_func {
+            init.call(&mut store, &[], &mut []).context("Plugin init failed")?;
+        }
+
+        let plugin_id = path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let exports: Vec<String> = instance.exports(&mut store)
+            .map(|e| e.name().to_string())
+            .collect();
+
+        let module_arc = Arc::new(module);
+
+        let plugin = WasmPlugin {
+            id: plugin_id.clone(),
+            name: plugin_id.clone(),
+            version: "1.0.0".to_string(),
+            module: module_arc.clone(),
+            exports,
+            loaded_at: std::time::SystemTime::now(),
+        };
+
+        let instance_wrapper = WasmPluginInstance {
+            module: module_arc,
+            instance,
+            store,
+            process_func,
+            init_func,
+            cleanup_func,
+        };
+
+        self.plugins.insert(plugin_id, instance_wrapper);
+
+        info!("Loaded WASM plugin: {}", plugin.name);
+        Ok(plugin)
+    }
+
+    /// Process an event through all plugins
+    pub fn process(&mut self, event: &DetectionEvent) -> Vec<PluginAlert> {
+        let mut all_alerts = Vec::new();
+
+        for (id, plugin) in &mut self.plugins {
+            // Set current event in state
+            plugin.store.data_mut().current_event = Some(event.clone());
+            plugin.store.data_mut().alerts.clear();
+
+            // Call process function
+            let mut results = [Val::I32(0)];
+            if let Err(e) = plugin.process_func.call(&mut plugin.store, &[], &mut results) {
+                warn!("Plugin {} process failed: {}", id, e);
+                continue;
+            }
+
+            // Collect alerts
+            let alerts = plugin.store.data().alerts.clone();
+            all_alerts.extend(alerts);
+
+            // Clear event
+            plugin.store.data_mut().current_event = None;
+        }
+
+        all_alerts
+    }
+
+    /// Get loaded plugins
+    pub fn plugins(&self) -> Vec<WasmPlugin> {
+        self.plugins.values()
+            .map(|p| {
+                let name = p.module.name().unwrap_or("unknown");
+                WasmPlugin {
+                    id: name.to_string(),
+                    name: name.to_string(),
+                    version: "1.0.0".to_string(),
+                    module: p.module.clone(),
+                    exports: p.instance.exports(&mut Store::new(&self.engine, PluginState::default()))
+                        .map(|e| e.name().to_string())
+                        .collect(),
+                    loaded_at: std::time::SystemTime::now(),
+                }
+            })
+            .collect()
+    }
+
+    /// Unload a plugin
+    pub fn unload_plugin(&mut self, id: &str) -> Result<()> {
+        if let Some(mut plugin) = self.plugins.remove(id) {
+            if let Some(cleanup) = plugin.cleanup_func.take() {
+                cleanup.call(&mut plugin.store, &[], &mut [])
+                    .context("Plugin cleanup failed")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Plugin API for WASM modules (to be compiled into plugins)
+pub mod plugin_api {
+    use wasmtime::*;
+
+    // These would be imported by the WASM module
+    // The actual imports are defined in the host functions above
+
+    // Example plugin interface:
+    //
+    // #[no_mangle]
+    // extern "C" fn process() -> i32 {
+    //     // Get event fields via host_get_field
+    //     // Emit alerts via host_emit_alert
+    //     // Return 0 on success
+    // }
+    //
+    // #[no_mangle]
+    // extern "C" fn init() -> i32 { 0 }
+    //
+    // #[no_mangle]
+    // extern "C" fn cleanup() -> i32 { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_wasm_runtime_creation() {
+        let config = WasmConfig::default();
+        let runtime = WasmRuntime::new(config);
+        assert!(runtime.is_ok());
+    }
+}

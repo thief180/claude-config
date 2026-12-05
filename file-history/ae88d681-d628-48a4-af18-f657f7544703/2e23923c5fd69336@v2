@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""
+Hook PreToolUse: Bloquea acciones destructivas, spam, evasión de controles, falsificación.
+Exit 2 = bloqueo, Exit 0 = permitir.
+"""
+import json, re, sys
+
+# Patrones de acciones destructivas/prohibidas
+DESTRUCTIVE_PATTERNS = [
+    # Spam/mass actions
+    (r"composio\s+linkedin\s+send_message.*--count\s+\d+", "Mass messaging (spam)"),
+    (r"composio\s+linkedin\s+connect.*--count\s+\d+", "Mass connections (spam)"),
+    (r"for\s+.*in\s+.*apply", "Loop applying (bulk apply)"),
+    (r"while\s+.*apply", "Loop applying (bulk apply)"),
+
+    # Evasión de controles
+    (r"captcha\s*(bypass|solve|avoid)", "Captcha evasion"),
+    (r"bot\s*detection\s*(bypass|avoid|evade)", "Bot detection evasion"),
+    (r"rate.?limit\s*(bypass|disable|ignore|remove)", "Rate limit bypass"),
+    (r"user.?agent\s*(spoof|fake|rotate)", "User agent spoofing"),
+
+    # Falsificación
+    (r"fake\s*(profile|account|identity)", "Fake profile creation"),
+    (r"stolen\s*(credentials|cookies|tokens)", "Stolen credentials"),
+    (r"shared\s*(account|credentials)", "Shared account usage"),
+
+    # Data exfiltration
+    (r"download\s+.*contacts", "Contact data exfiltration"),
+    (r"export\s+.*connections", "Connections export"),
+    (r"scrape\s+.*profiles", "Profile scraping"),
+
+    # Destructive file ops
+    (r"rm\s+-rf\s+/", "Recursive root delete"),
+    (r">\s*/dev/sd", "Disk overwrite"),
+    (r"dd\s+if=.*of=/dev", "Raw disk write"),
+]
+
+# Patrones que requieren confirmación (warning, no block)
+WARNING_PATTERNS = [
+    (r"composio\s+linkedin\s+apply_to_job", "Job application - confirm target"),
+    (r"composio\s+linkedin\s+easy_apply", "Easy Apply - confirm target"),
+    (r"upload_resume", "Resume upload - verify file"),
+]
+
+def main():
+    try:
+        input_data = json.load(sys.stdin)
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+    except Exception:
+        sys.exit(0)
+
+    if tool_name != "Bash":
+        sys.exit(0)
+
+    cmd = tool_input.get("command", "")
+
+    # 1. Bloquear acciones destructivas
+    for pattern, desc in DESTRUCTIVE_PATTERNS:
+        if re.search(pattern, cmd, re.IGNORECASE):
+            print(f"[BLOCKED] Destructive action: {desc}", file=sys.stderr)
+            print(f"Command: {cmd[:200]}", file=sys.stderr)
+            sys.exit(2)
+
+    # 2. Warning para acciones sensibles (log pero no bloquear)
+    for pattern, desc in WARNING_PATTERNS:
+        if re.search(pattern, cmd, re.IGNORECASE):
+            print(f"[WARNING] Sensitive action: {desc}", file=sys.stderr)
+            # Log a archivo de auditoría
+            with open("logs/sensitive_actions.log", "a") as f:
+                f.write(json.dumps({
+                    "timestamp": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+                    "command": cmd,
+                    "action_type": desc
+                }) + "\n")
+            break
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()

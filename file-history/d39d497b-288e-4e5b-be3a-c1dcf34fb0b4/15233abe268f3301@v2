@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""
+Claude Fallback Proxy - Python Version
+No compilation needed, runs directly with Python 3.8+
+
+Forwards requests to primary proxy (Alysha's at 127.0.0.1:8080).
+On 429/500/502/503/504/529, retries via fallback models (Gemini/Groq/OpenRouter at 127.0.0.1:8082).
+"""
+
+import asyncio
+import json
+import logging
+import random
+import time
+import os
+from dataclasses import dataclass, field
+from typing import Optional, Dict, List
+from urllib.parse import urljoin
+
+import aiohttp
+from aiohttp import web
+
+# ─── Config ──────────────────────────────────────────────────────────────
+LISTEN_HOST = os.getenv("FALLBACK_LISTEN_HOST", "0.0.0.0")
+LISTEN_PORT = int(os.getenv("FALLBACK_LISTEN_PORT", "8083"))
+PRIMARY_URL = os.getenv("FALLBACK_PRIMARY_URL", "http://127.0.0.1:8080")
+FALLBACK_URL = os.getenv("FALLBACK_FALLBACK_URL", "http://127.0.0.1:8082")
+
+RETRY_CODES = {429, 500, 502, 503, 504, 529}
+MAX_ATTEMPTS = int(os.getenv("FALLBACK_MAX_ATTEMPTS", "3"))
+BASE_DELAY = float(os.getenv("FALLBACK_BASE_DELAY", "0.5"))
+MAX_DELAY = float(os.getenv("FALLBACK_MAX_DELAY", "30"))
+JITTER = float(os.getenv("FALLBACK_JITTER", "0.1"))
+REQUEST_TIMEOUT = int(os.getenv("FALLBACK_TIMEOUT", "120"))
+
+# Model endpoints (relative to FALLBACK_URL)
+MODEL_ENDPOINTS = [
+    {"name": "gemini", "path": "/v1/models/gemini-1.5-pro:generateContent", "priority": 1},
+    {"name": "groq", "path": "/v1/chat/completions", "priority": 2},
+    {"name": "openrouter", "path": "/v1/chat/completions", "priority": 3},
+]
+
+# ─── Logging ─────────────────────────────────────────────────────────────
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
+log = logging.getLogger("claude-fallback-proxy")
+
+# ─── State ───────────────────────────────────────────────────────────────
+@dataclass
+class ModelHealth:
+    name: str
+    healthy: bool = True
+    consecutive_failures: int = 0
+    consecutive_successes: int = 0
+    avg_latency_ms: float = 0.0
+    last_check: float = 0.0
+
+@dataclass
+class ProxyStats:
+    total_requests: int = 0
+    fallback_requests: int = 0
+    fallback_successes: int = 0
+    fallback_failures: int = 0
+    total_latency_ms: float = 0.0
+    start_time: float = field(default_factory=time.time)
+    models: Dict[str, ModelHealth] = field(default_factory=dict)
+
+    def __post_init__(self):
+        for m in MODEL_ENDPOINTS:
+            self.models[m["name"]] = ModelHealth(m["name"])
+
+stats = ProxyStats()
+
+# ─── Helpers ─────────────────────────────────────────────────────────────
+def calc_delay(attempt: int) -> float:
+    """Exponential backoff with jitter."""
+    delay = min(BASE_DELAY * (2 ** (attempt - 1)), MAX_DELAY)
+    jitter_factor = 1.0 + (random.random() * 2 - 1) * JITTER
+    return delay * jitter_factor
+
+async def check_model_health(session: aiohttp.ClientSession, model: ModelHealth) -> bool:
+    """Check if a fallback model is healthy."""
+    endpoint = next(m for m in MODEL_ENDPOINTS if m["name"] == model.name)
+    url = urljoin(FALLBACK_URL, endpoint["path"])
+    try:
+        start = time.time()
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            latency = (time.time() - start) * 1000
+            model.avg_latency_ms = 0.3 * latency + 0.7 * model.avg_latency_ms
+            model.last_check = time.time()
+            if resp.status < 500:
+                model.healthy = True
+                model.consecutive_failures = 0
+                return True
+            else:
+                model.healthy = False
+                return False
+    except Exception:
+        model.healthy = False
+        return False
+
+async def health_check_loop(session: aiohttp.ClientSession):
+    """Background task to check model health periodically."""
+    while True:
+        await asyncio.sleep(60)
+        for model in stats.models.values():
+            await check_model_health(session, model)
+            status = "Healthy" if model.healthy else "Unhealthy"
+            log.info(f"Model {model.name}: {status} (latency: {model.avg_latency_ms:.0f}ms)")
+
+def select_model() -> Optional[str]:
+    """Select best available model (priority strategy)."""
+    healthy = [(m.name, m) for m in stats.models.values() if m.healthy]
+    if not healthy:
+        # Fall back to degraded models
+        healthy = [(m.name, m) for m in stats.models.values() if m.consecutive_failures < 3]
+    if not healthy:
+        return None
+    # Sort by priority then latency
+    healthy.sort(key=lambda x: (next(m["priority"] for m in MODEL_ENDPOINTS if m["name"] == x[0]), x[1].avg_latency_ms))
+    return healthy[0][0]
+
+async def forward_request(
+    session: aiohttp.ClientSession,
+    method: str,
+    url: str,
+    headers: Dict,
+    body: bytes,
+    request_id: str
+) -> tuple[int, bytes, Dict]:
+    """Forward request and return status, body, headers."""
+    # Filter hop-by-hop headers
+    filtered_headers = {
+        k: v for k, v in headers.items()
+        if k.lower() not in {"connection", "keep-alive", "proxy-authenticate",
+                             "proxy-authorization", "te", "trailers",
+                             "transfer-encoding", "upgrade", "host"}
+    }
+    filtered_headers["X-Request-ID"] = request_id
+
+    timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+    async with session.request(method, url, headers=filtered_headers, data=body, timeout=timeout) as resp:
+        resp_body = await resp.read()
+        resp_headers = dict(resp.headers)
+        return resp.status, resp_body, resp_headers
+
+# ─── Request Handler ─────────────────────────────────────────────────────
+async def handle_request(request: web.Request) -> web.Response:
+    request_id = f"req-{int(time.time() * 1000)}-{random.randint(1000,9999)}"
+    start_time = time.time()
+    path = request.path_qs
+    method = request.method
+    body = await request.read()
+    headers = dict(request.headers)
+
+    stats.total_requests += 1
+
+    # Try primary proxy first
+    primary_url = urljoin(PRIMARY_URL, path)
+    log.info(f"[{request_id}] {method} {path} -> Primary")
+
+    async with aiohttp.ClientSession() as session:
+        try:
+            status, resp_body, resp_headers = await forward_request(
+                session, method, primary_url, headers, body, request_id
+            )
+
+            latency = (time.time() - start_time) * 1000
+            stats.total_latency_ms += latency
+
+            if status not in RETRY_CODES:
+                log.info(f"[{request_id}] Primary OK: {status} ({latency:.0f}ms)")
+                return web.Response(
+                    status=status,
+                    body=resp_body,
+                    headers=resp_headers
+                )
+
+            log.warning(f"[{request_id}] Primary returned {status}, trying fallback...")
+
+        except Exception as e:
+            log.warning(f"[{request_id}] Primary error: {e}, trying fallback...")
+
+        # Fallback logic
+        stats.fallback_requests += 1
+
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            model_name = select_model()
+            if not model_name:
+                log.error(f"[{request_id}] No healthy fallback models!")
+                break
+
+            endpoint = next(m for m in MODEL_ENDPOINTS if m["name"] == model_name)
+            fallback_url = urljoin(FALLBACK_URL, endpoint["path"])
+
+            log.info(f"[{request_id}] Fallback attempt {attempt}/{MAX_ATTEMPTS} via {model_name}")
+            fallback_start = time.time()
+
+            try:
+                status, resp_body, resp_headers = await forward_request(
+                    session, method, fallback_url, headers, body, request_id
+                )
+                fallback_latency = (time.time() - fallback_start) * 1000
+
+                model = stats.models[model_name]
+
+                if status < 400:
+                    model.consecutive_successes += 1
+                    model.consecutive_failures = 0
+                    model.healthy = True
+                    stats.fallback_successes += 1
+                    total_latency = (time.time() - start_time) * 1000
+                    stats.total_latency_ms += total_latency
+                    log.info(f"[{request_id}] Fallback OK via {model_name} ({fallback_latency:.0f}ms)")
+                    return web.Response(
+                        status=status,
+                        body=resp_body,
+                        headers=resp_headers
+                    )
+                elif status in RETRY_CODES and attempt < MAX_ATTEMPTS:
+                    model.consecutive_failures += 1
+                    model.consecutive_successes = 0
+                    if model.consecutive_failures >= 3:
+                        model.healthy = False
+                    log.warning(f"[{request_id}] Fallback {model_name} returned {status}, retrying...")
+                else:
+                    model.consecutive_failures += 1
+                    model.consecutive_successes = 0
+                    if model.consecutive_failures >= 3:
+                        model.healthy = False
+                    log.error(f"[{request_id}] Fallback {model_name} returned non-retryable {status}")
+
+            except Exception as e:
+                model = stats.models[model_name]
+                model.consecutive_failures += 1
+                model.consecutive_successes = 0
+                if model.consecutive_failures >= 3:
+                    model.healthy = False
+                log.warning(f"[{request_id}] Fallback {model_name} error: {e}")
+
+            # Wait before next attempt
+            if attempt < MAX_ATTEMPTS:
+                delay = calc_delay(attempt)
+                log.info(f"[{request_id}] Waiting {delay:.1f}s before next attempt...")
+                await asyncio.sleep(delay)
+
+        # All attempts failed
+        stats.fallback_failures += 1
+        total_latency = (time.time() - start_time) * 1000
+        stats.total_latency_ms += total_latency
+
+        return web.Response(
+            status=502,
+            text=json.dumps({
+                "error": "All fallback models failed",
+                "code": 502,
+                "request_id": request_id
+            }),
+            content_type="application/json"
+        )
+
+# ─── Health/Stats Endpoints ──────────────────────────────────────────────
+async def health(request: web.Request) -> web.Response:
+    return web.json_response({
+        "status": "healthy",
+        "service": "claude-fallback-proxy",
+        "version": "0.1.0-python"
+    })
+
+async def readiness(request: web.Request) -> web.Response:
+    healthy_models = sum(1 for m in stats.models.values() if m.healthy)
+    ready = healthy_models > 0 or stats.total_requests < 100
+    return web.json_response({
+        "ready": ready,
+        "healthy_models": healthy_models,
+        "total_models": len(stats.models)
+    }, status=200 if ready else 503)
+
+async def stats_endpoint(request: web.Request) -> web.Response:
+    uptime = time.time() - stats.start_time
+    return web.json_response({
+        "uptime_seconds": int(uptime),
+        "total_requests": stats.total_requests,
+        "fallback_requests": stats.fallback_requests,
+        "fallback_successes": stats.fallback_successes,
+        "fallback_failures": stats.fallback_failures,
+        "fallback_success_rate": (
+            stats.fallback_successes / stats.fallback_requests
+            if stats.fallback_requests > 0 else 0
+        ),
+        "avg_latency_ms": (
+            stats.total_latency_ms / stats.total_requests
+            if stats.total_requests > 0 else 0
+        ),
+        "models": {
+            name: {
+                "healthy": m.healthy,
+                "consecutive_failures": m.consecutive_failures,
+                "avg_latency_ms": round(m.avg_latency_ms, 1)
+            }
+            for name, m in stats.models.items()
+        }
+    })
+
+# ─── Main ────────────────────────────────────────────────────────────────
+async def init_app() -> web.Application:
+    app = web.Application()
+
+    # Routes
+    app.router.add_get("/health", health)
+    app.router.add_get("/ready", readiness)
+    app.router.add_get("/stats", stats_endpoint)
+    app.router.add_route("*", "/{tail:.*}", handle_request)
+
+    # Startup: begin health checks
+    async def on_startup(app: web.Application):
+        session = aiohttp.ClientSession()
+        app["health_session"] = session
+        asyncio.create_task(health_check_loop(session))
+        log.info(f"Proxy started on http://{LISTEN_HOST}:{LISTEN_PORT}")
+        log.info(f"Primary: {PRIMARY_URL}")
+        log.info(f"Fallback: {FALLBACK_URL}")
+
+    async def on_cleanup(app: web.Application):
+        await app["health_session"].close()
+
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+
+    return app
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("Claude Fallback Proxy (Python)")
+    print("=" * 60)
+    print(f"Listening: http://{LISTEN_HOST}:{LISTEN_PORT}")
+    print(f"Primary:   {PRIMARY_URL}")
+    print(f"Fallback:  {FALLBACK_URL}")
+    print(f"Models:    {', '.join(m['name'] for m in MODEL_ENDPOINTS)}")
+    print(f"Retry on:  {sorted(RETRY_CODES)}")
+    print(f"Max attempts: {MAX_ATTEMPTS}")
+    print("=" * 60)
+    print("Configure Claude Code:")
+    print(f"  $env:ANTHROPIC_BASE_URL = 'http://127.0.0.1:{LISTEN_PORT}'")
+    print("=" * 60)
+
+    web.run_app(init_app(), host=LISTEN_HOST, port=LISTEN_PORT)

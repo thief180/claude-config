@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""
+JSON schema validation for pre-commit hook.
+Validates JSON files against their respective schemas.
+"""
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    from jsonschema import Draft7Validator, ValidationError, validate
+except ImportError:
+    print("ERROR: jsonschema not installed. Run: pip install jsonschema")
+    sys.exit(1)
+
+
+# Schema mapping by file pattern
+SCHEMA_MAP = {
+    "content_schema.json": "schemas/content_schema.json",
+    "analytics_schema.json": "schemas/analytics_schema.json",
+}
+
+# Evidence file patterns -> schema
+EVIDENCE_SCHEMAS = {
+    "evidence/processed/content/": "schemas/content_schema.json",
+    "evidence/processed/analytics/": "schemas/analytics_schema.json",
+    "evidence/processed/compliance/": "schemas/content_schema.json",  # Reuse content schema for compliance reports
+}
+
+
+def load_schema(schema_path: Path) -> dict[str, Any]:
+    """Load JSON schema from file."""
+    with open(schema_path) as f:
+        return json.load(f)
+
+
+def get_schema_for_file(filepath: Path, project_root: Path) -> Path | None:
+    """Determine which schema to use for a given file."""
+    # Check direct mapping
+    for pattern, schema in SCHEMA_MAP.items():
+        if pattern in str(filepath):
+            return project_root / schema
+
+    # Check evidence directory patterns
+    for pattern, schema in EVIDENCE_SCHEMAS.items():
+        if pattern in str(filepath):
+            return project_root / schema
+
+    return None
+
+
+def validate_file(filepath: Path, schema_path: Path) -> tuple[bool, list[str]]:
+    """Validate a JSON file against a schema."""
+    errors = []
+
+    try:
+        with open(filepath) as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        return False, [f"Invalid JSON: {e}"]
+
+    try:
+        schema = load_schema(schema_path)
+        validator = Draft7Validator(schema)
+
+        for error in validator.iter_errors(data):
+            path = " -> ".join(str(p) for p in error.absolute_path)
+            errors.append(f"{path}: {error.message}" if path else error.message)
+
+    except ValidationError as e:
+        errors.append(f"Validation error: {e.message}")
+    except Exception as e:
+        errors.append(f"Schema validation failed: {e}")
+
+    return len(errors) == 0, errors
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("Usage: validate_json_schemas.py <file1.json> [file2.json ...]")
+        return 1
+
+    project_root = Path(__file__).parent.parent
+    all_passed = True
+
+    for arg in sys.argv[1:]:
+        filepath = Path(arg)
+        if not filepath.exists():
+            print(f"❌ {arg}: File not found")
+            all_passed = False
+            continue
+
+        schema_path = get_schema_for_file(filepath, project_root)
+        if not schema_path:
+            print(f"⚠️  {arg}: No schema mapping found, skipping")
+            continue
+
+        if not schema_path.exists():
+            print(f"❌ {arg}: Schema file not found: {schema_path}")
+            all_passed = False
+            continue
+
+        passed, errors = validate_file(filepath, schema_path)
+        if passed:
+            print(f"✅ {arg}")
+        else:
+            print(f"❌ {arg} (schema: {schema_path.name})")
+            for error in errors:
+                print(f"   {error}")
+            all_passed = False
+
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

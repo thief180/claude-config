@@ -1,0 +1,30 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - JWT_SECRET=${JWT_SECRET}
+      - HF_TOKEN=${HF_TOKEN}
+      - PORT=3000
+      - FCC_CLAUDE_CMD=fcc-claude
+      - FCC_CONFIG_DIR=/home/nodejs/.free-claude-code
+      - HOME=/home/nodejs
+      # - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}  # Descomenta si free-claude-code lo necesita
+    volumes:
+      - ./data:/app/data
+      - ./public:/app/public
+      - fcc-config:/home/nodejs/.free-claude-code
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  fcc-config:

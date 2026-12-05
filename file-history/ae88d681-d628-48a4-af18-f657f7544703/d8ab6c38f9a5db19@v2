@@ -1,0 +1,39 @@
+# {{name}}
+{{location}} | {{email}} | {{phone}} | {{linkedin}} | {{github}}
+
+## Professional Summary
+{{tailored_summary}}
+
+## Core Competencies
+{{categorized_skills}}
+
+## Professional Experience
+{{#each experience}}
+### {{role}} | {{company}} | {{location}} | {{start_date}} – {{end_date}}
+{{#each tailored_bullets}}
+- {{this}}
+{{/each}}
+**Technologies:** {{technologies}}
+{{/each}}
+
+## Projects
+{{#each relevant_projects}}
+### {{name}}
+{{description}} | **Stack:** {{tech_stack}} {{#if url}}| [Live Demo]({{url}}){{/if}}
+{{/each}}
+
+## Education
+{{#each education}}
+**{{degree}} in {{field}}** | {{institution}} | {{end_date}}
+{{#if honors}}Honors: {{#each honors}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}
+{{/each}}
+
+## Certifications
+{{#each certifications}}
+- **{{name}}** | {{issuer}} | {{date}}{{#if credential_id}} | ID: {{credential_id}}{{/if}}
+{{/each}}
+
+## Languages
+{{#each languages}}
+- {{language}}: {{proficiency}}
+{{/each}}

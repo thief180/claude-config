@@ -1,0 +1,83 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@kbeauty/auth';
+import { prisma } from '@kbeauty/database';
+import { subMonths, startOfMonth, endOfMonth } from 'date-fns';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(request: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const now = new Date();
+    const lastMonthStart = startOfMonth(subMonths(now, 1));
+    const lastMonthEnd = endOfMonth(subMonths(now, 1));
+    const thisMonthStart = startOfMonth(now);
+    const thisMonthEnd = endOfMonth(now);
+
+    // Current month stats
+    const [currentOrders, currentRevenue, currentCustomers, currentAOV] = await Promise.all([
+      prisma.order.count({
+        where: { createdAt: { gte: thisMonthStart, lte: thisMonthEnd } },
+      }),
+      prisma.order.aggregate({
+        where: { createdAt: { gte: thisMonthStart, lte: thisMonthEnd } },
+        _sum: { totalAmount: true },
+      }),
+      prisma.user.count({
+        where: { role: 'CUSTOMER', createdAt: { gte: thisMonthStart, lte: thisMonthEnd } },
+      }),
+      prisma.order.aggregate({
+        where: { createdAt: { gte: thisMonthStart, lte: thisMonthEnd } },
+        _avg: { totalAmount: true },
+      }),
+    ]);
+
+    // Last month stats for comparison
+    const [lastOrders, lastRevenue, lastCustomers, lastAOV] = await Promise.all([
+      prisma.order.count({
+        where: { createdAt: { gte: lastMonthStart, lte: lastMonthEnd } },
+      }),
+      prisma.order.aggregate({
+        where: { createdAt: { gte: lastMonthStart, lte: lastMonthEnd } },
+        _sum: { totalAmount: true },
+      }),
+      prisma.user.count({
+        where: { role: 'CUSTOMER', createdAt: { gte: lastMonthStart, lte: lastMonthEnd } },
+      }),
+      prisma.order.aggregate({
+        where: { createdAt: { gte: lastMonthStart, lte: lastMonthEnd } },
+        _avg: { totalAmount: true },
+      }),
+    ]);
+
+    const calculateChange = (current: number, previous: number) => {
+      if (previous === 0) return current > 0 ? 100 : 0;
+      return ((current - previous) / previous) * 100;
+    };
+
+    return NextResponse.json({
+      totalOrders: currentOrders,
+      totalRevenue: Number(currentRevenue._sum.totalAmount || 0),
+      totalCustomers: currentCustomers,
+      avgOrderValue: Number(currentAOV._avg.totalAmount || 0),
+      ordersChange: Math.round(calculateChange(currentOrders, lastOrders) * 100) / 100,
+      revenueChange: Math.round(calculateChange(
+        Number(currentRevenue._sum.totalAmount || 0),
+        Number(lastRevenue._sum.totalAmount || 0)
+      ) * 100) / 100,
+      customersChange: Math.round(calculateChange(currentCustomers, lastCustomers) * 100) / 100,
+      aovChange: Math.round(calculateChange(
+        Number(currentAOV._avg.totalAmount || 0),
+        Number(lastAOV._avg.totalAmount || 0)
+      ) * 100) / 100,
+    });
+  } catch (error) {
+    console.error('Dashboard stats error:', error);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}

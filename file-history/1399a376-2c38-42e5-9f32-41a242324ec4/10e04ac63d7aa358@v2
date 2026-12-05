@@ -1,0 +1,251 @@
+# ADR-002: Deployment Model
+
+**Status:** Accepted  
+**Date:** 2026-11-25  
+**Deciders:** Architecture Team  
+**Tags:** deployment, edge, endpoint, cloud-hybrid, kubernetes, openwrt
+
+## Context
+
+NetShield debe operar en tres modelos de despliegue distintos con requisitos operacionales, de conectividad y de confianza diferentes. La arquitectura debe soportar todos desde un mismo código base (configuration-driven).
+
+## Decision
+
+### Tres Perfiles de Despliegue
+
+#### 1. Edge Router / Gateway (OpenWrt, Linux Appliance)
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      EDGE NODE                                  │
+│  ┌───────────────────────────────────────────────────────────┐  │
+│  │                  NetShield Engine (Rust)                   │  │
+│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────────────┐  │  │
+│  │  │ AF_XDP  │ │ Parsers │ │ Rules   │ │ Response        │  │  │
+│  │  │ Capture │ │ (Zeek)  │ │ (Sigma) │ │ (Drop/Reset/    │  │  │
+│  │  │         │ │         │ │         │ │  Quarantine)    │  │  │
+│  │  └────┬────┘ └────┬────┘ └────┬────┘ └────────┬────────┘  │  │
+│  └───────┼───────────┼───────────┼──────────────┼────────────┘  │
+│          │           │           │              │               │
+│  ┌───────┴───────────┴───────────┴──────────────┴────────────┐  │
+│  │                    Agent Control Plane                      │  │
+│  │  mTLS Client → Controller Cluster (gRPC streaming)         │  │
+│  │  SPIFFE ID: spiffe://netshield/edge/<site-id>              │  │
+│  │  Telemetry: OTel → Controller (metrics, logs, traces)      │  │
+│  │  Config: Pull-based (gRPC stream), signed, versioned       │  │
+│  └────────────────────────────────────────────────────────────┘  │
+│                              │                                    │
+│              ┌───────────────┼───────────────┐                    │
+│              ▼               ▼               ▼                    │
+│        ┌──────────┐   ┌────────────┐ ┌──────────┐               │
+│        │  WiFi    │   │  Local     │ │  Threat  │               │
+│        │  Module  │   │  Hardening │ │  Intel   │               │
+│        │ (Radio)  │   │ (eBPF)     │ │ Collector│               │
+│        └──────────┘   └────────────┘ └──────────┘               │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+**Características:**
+- **Hardware**: x86_64, ARM64, MIPS (OpenWrt), commodity NIC (Intel X710, Ice Lake, E810)
+- **OS**: OpenWrt 23.05+ (musl), Ubuntu 22.04+/24.04, Debian 12+, RHEL 9+
+- **Conectividad**: Siempre online hacia controller (WAN dedicada o management VLAN)
+- **Persistencia**: Config en overlayfs (OpenWrt) / /etc/netshield (Linux), rule cache en tmpfs + disk backup
+- **Recursos**: 2-8 CPU cores, 2-8 GB RAM, 4-16 GB storage
+- **HA**: VRRP/keepalived para VIP, config sync via controller, state sync (flows, baselines) opcional
+
+#### 2. Endpoint Agent (Linux, Windows, macOS)
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      ENDPOINT                                   │
+│  ┌───────────────────────────────────────────────────────────┐  │
+│  │                    NetShield Agent (Go)                    │  │
+│  │  ┌─────────────┐ ┌─────────────┐ ┌─────────────────────┐  │  │
+│  │  │ eBPF Manager│ │ Telemetry   │ │ Local Detection     │  │  │
+│  │  │ (Programs,  │ │ Collector   │ │ (Rules + Baseliner) │  │  │
+│  │  │  Maps,      │ │ (OTel)      │ │                     │  │  │
+│  │  │  CO-RE)     │ │             │ │                     │  │  │
+│  │  └──────┬──────┘ └──────┬──────┘ └──────────┬──────────┘  │  │
+│  └─────────┼───────────────┼────────────────────┼────────────┘  │
+│            │               │                    │               │
+│  ┌─────────┴───────────────┴────────────────────┴────────────┐  │
+│  │                  Kernel eBPF Programs                       │  │
+│  │  XDP: ARP/NDP inspection, DDoS mitigation                  │  │
+│  │  TC: DHCP snooping, traffic classification                 │  │
+│  │  kprobe/uprobe: execve, open, connect, ptrace, memfd       │  │
+│  │  tracepoint: sched, net, syscalls                          │  │
+│  └────────────────────────────────────────────────────────────┘  │
+│                              │                                    │
+│              ┌───────────────┼───────────────┐                    │
+│              ▼               ▼               ▼                    │
+│        ┌──────────┐   ┌────────────┐ ┌──────────┐               │
+│        │ Canary   │   │  Hardening │ │  Plugin  │               │
+│        │ Tokens   │   │  Actions   │ │  Host    │               │
+│        └──────────┘   └────────────┘ └──────────┘               │
+└─────────────────────────────────────────────────────────────────┘
+                              │ mTLS (SPIFFE)
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                    CONTROLLER (Remote)                          │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+**Características por OS:**
+
+| OS | eBPF Support | Alternativa | Packaging | Privilegios |
+|----|--------------|-------------|-----------|-------------|
+| **Linux** | Native (kernel 5.10+, BTF/CO-RE) | — | deb, rpm, apk, tar.gz, container | CAP_SYS_ADMIN, CAP_BPF, CAP_PERFMON |
+| **Windows** | eBPF for Windows (preview) | ETW + WFP + Kernel Callbacks | MSI, winget, chocolatey, container | Admin, SeDebugPrivilege |
+| **macOS** | No nativo | EndpointSecurity + Network Extension | pkg, Homebrew, container | Full Disk Access, Network Extension entitlement |
+
+**Modos de Operación:**
+- **Managed**: Conectado a controller (mTLS), config pull, telemetry push
+- **Standalone**: Sin controller, config local (file/etcd), local alerting, queue para sync posterior
+- **Air-gapped**: Standalone + USB/physical media para rule updates, log export
+
+#### 3. Cloud-Hybrid Controller (Kubernetes)
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    CONTROL PLANE (k8s)                          │
+│  ┌───────────────────────────────────────────────────────────┐  │
+│  │                  Controller Deployment                      │  │
+│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────────────┐  │  │
+│  │  │  API    │ │  Agent  │ │ Policy  │ │  Config         │  │  │
+│  │  │  Server │ │ Manager │ │ Engine  │ │ Manager         │  │  │
+│  │  │ (gRPC/  │ │         │ │ (OPA)   │ │                 │  │  │
+│  │  │  REST)  │ │         │ │         │ │                 │  │  │
+│  │  └────┬────┘ └────┬────┘ └────┬────┘ └────────┬────────┘  │  │
+│  └───────┼───────────┼───────────┼──────────────┼────────────┘  │
+│          │           │           │              │               │
+│  ┌───────┴───────────┴───────────┴──────────────┴────────────┐  │
+│  │                    Data Layer                                │  │
+│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────────────┐  │  │
+│  │  │ etcd    │ │ PostgreSQL│ │ Kafka   │ │ Object Storage  │  │  │
+│  │  │ (Config,│ │ (Alerts,  │ │ (Telemetry,│ │ (PCAPs,        │  │  │
+│  │  │  State) │ │  Hunts)   │ │  Flows)   │ │  Rules, SBOM)  │  │  │
+│  │  └─────────┘ └─────────┘ └─────────┘ └─────────────────┘  │  │
+│  └────────────────────────────────────────────────────────────┘  │
+│                              │                                    │
+│  ┌───────────────────────────┼───────────────────────────────┐  │
+│  │         Supporting Services                                  │  │
+│  │  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────────┐  │  │
+│  │  │ SPIRE    │ │  OIDC    │ │  Vault   │ │  Cert-Manager│  │  │
+│  │  │ Server   │ │  Provider│ │  (Secrets)│ │  (mTLS)      │  │  │
+│  │  └──────────┘ └──────────┘ └──────────┘ └──────────────┘  │  │
+│  └────────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+              ┌───────────────┼───────────────┐
+              ▼               ▼               ▼
+        ┌──────────┐   ┌────────────┐ ┌──────────┐
+        │ Dashboard│   │  Threat    │ │  MSP     │
+        │ (React)  │   │  Intel     │ │  Portal  │
+        └──────────┘   └────────────┘ └──────────┘
+```
+
+**Características:**
+- **Orchestration**: Kubernetes 1.28+ (EKS, GKE, AKS, self-managed, k3s, Talos)
+- **HA**: 3+ controller replicas (Raft leader election), etcd cluster 3/5 nodes
+- **Networking**: CNI (Cilium preferido para eBPF datapath), Service Mesh opcional (Istio/Linkerd)
+- **Storage**: etcd (config/state), PostgreSQL 15+ (alerts/hunts), Kafka/Redpanda (telemetry), S3/MinIO (blobs)
+- **Identity**: SPIRE Server (3+ replicas), OIDC (Entra ID, Okta, Keycloak), Vault (secrets)
+- **Multi-tenancy**: Namespace isolation, RBAC per tenant, resource quotas, network policies
+- **GitOps**: ArgoCD/Flux para controller config, policies, rule sets
+
+### Data Story (Flujo de Datos Unificado)
+
+```
+┌─────────────┐    ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    ┌─────────────┐
+│   CAPTURE   │───▶│   PARSING   │───▶│  DETECTION  │───▶│  RESPONSE   │───▶│  TELEMETRY  │
+│  (AF_XDP/   │    │  (Zeek-style│    │  (Sigma/    │    │  (Observa-  │    │  (OTel:     │
+│   eBPF/     │    │  protocol   │    │  YARA/DSL)  │    │  tional +   │    │   metrics,  │
+│   ETW/ES)   │    │  parsers)   │    │              │    │  Disruptive)│    │   logs,     │
+└─────────────┘    └─────────────┘    └─────────────┘    └─────────────┘    │   traces)   │
+                                                                             └─────────────┘
+        │                │                  │                  │                │
+        ▼                ▼                  ▼                  ▼                ▼
+   Packets/         Structured         Rule matches,       Actions:         Metrics:
+   Syscalls/        events:            anomaly scores,     - Log only       - Counter
+   Frames           - L2-L4            ML advisory         - Alert          - Histogram
+   WiFi frames      - L7 (DNS,         (isolation forest)  - Drop/Reset     - Gauge
+                     HTTP, TLS)                                    - Quarantine   Logs:
+                                                                     - Process kill  - Structured
+                                                                       (JSON)
+                                                                     Traces:
+                                                                       - Span per
+                                                                         packet/
+                                                                         flow
+                                                                         processing
+```
+
+**Límites de Retención (Configurables):**
+| Tipo de Dato | Retención Default | Máximo | Storage Tier |
+|--------------|-------------------|--------|--------------|
+| Raw PCAP (troubleshooting) | 7 días | 30 días | Hot (NVMe) → Cold (S3) |
+| Flow Records (NetFlow/IPFIX) | 30 días | 1 año | Warm (SSD) → Cold (S3) |
+| Alerts + Enrichment | 90 días | 7 años (compliance) | Warm (PostgreSQL) → Cold (S3/Glacier) |
+| Telemetry Metrics | 13 meses | 5 años | Prometheus/Thanos/Mimir |
+| Traces | 7 días | 30 días | Tempo/Jaeger → S3 |
+| Audit Logs | 7 años | Indefinido | Immutable (WORM) |
+| Baselines / Profiles | Versionado (git-like) | Indefinido | etcd/PostgreSQL |
+
+### Matriz de Compatibilidad
+
+| Componente | Linux (x86/ARM) | Windows | macOS | OpenWrt | k8s (Controller) |
+|------------|-----------------|---------|-------|---------|------------------|
+| Engine (AF_XDP) | ✅ Full | ❌ | ❌ | ✅ (kernel 5.15+) | — |
+| Agent (Go) | ✅ Full | ✅ Full | ✅ Full | — | — |
+| eBPF Programs | ✅ CO-RE | ⚠️ Preview | ❌ (ES) | ✅ CO-RE | — |
+| WiFi Module | ✅ (mt76, ath, iwl, rtl) | ❌ | ❌ | ✅ | — |
+| Local Hardening | ✅ Full | ✅ Partial | ✅ Partial | ✅ (XDP/TC) | — |
+| Controller | — | — | — | — | ✅ (Go) |
+| Dashboard | — | — | — | — | ✅ (React/Go) |
+| Threat Intel | — | — | — | — | ✅ (Go) |
+
+**Leyenda:** ✅ = Full support | ⚠️ = Partial/Preview | ❌ = Not supported (alternative used) | — = N/A
+
+## Alternatives Considered
+
+| Opción | Rechazada Por |
+|--------|---------------|
+| **Solo Cloud (SaaS)** | Latencia, data residency, air-gapped reqs, control plane single point of failure |
+| **Solo On-Prem (Appliance)** | Operational burden, no centralized management, no threat intel sharing, scaling limits |
+| **VM-only (no k8s)** | Operational complexity, no self-healing, no GitOps, scaling manual |
+| **Agentless (SPAN/TAP only)** | No endpoint visibility, no local hardening, no canaries, no eBPF syscall monitoring |
+| **Sidecar per Agent** | Resource overhead, deployment complexity, version skew |
+
+## Consequences
+
+### Positive
+- ✅ **Flexibilidad**: Un binario, múltiples perfiles via config
+- ✅ **Resiliencia**: Standalone mode, air-gapped support, local detection
+- ✅ **Escalabilidad**: Controller k8s horizontal scaling, agent sharding
+- ✅ **Operational Consistency**: Same APIs, same rules, same telemetry across profiles
+- ✅ **Data Sovereignty**: Edge/on-prem processing, cloud-only para management/intel
+
+### Negative / Trade-offs
+- ⚠️ **Complexidad de testing**: Matrix OS × kernel × arch × profile → CI pipeline extenso
+- ⚠️ **Feature parity gaps**: Windows/macOS eBPF limitado → abstraction layer + alternative impls
+- ⚠️ **Config drift risk**: 3 perfiles → GitOps + drift detection obligatorio
+- ⚠️ **Version skew**: Agents vs Controller → semver compatibility matrix, graceful degradation
+
+### Risks
+- 🔴 **OpenWrt musl vs glibc** → Rust musl target, test en hardware real (no solo QEMU)
+- 🔴 **Windows eBPF maturity** → Preview, fallback a ETW/WFP, document gaps claramente
+- 🔴 **macOS entitlements** → Network Extension + EndpointSecurity requieren Apple Developer Program, notarization
+- 🔴 **k8s operational burden** → Offer managed option (hosted controller) + k3s/Talos para on-prem simple
+
+## Implementation Phases
+
+| Fase | Despliegue | Entregable |
+|------|------------|------------|
+| **MVP** | Edge (Linux) + Endpoint (Linux) + Controller (k3s single-node) | 1 sensor tipo, 5 detecciones, deploy seguro |
+| **v1.0** | + OpenWrt, + Windows Agent, + Controller HA (3-node), + Dashboard | Multi-OS, HA, UI |
+| **v1.5** | + macOS Agent, + MSP multi-tenant, + Air-gapped mode | Enterprise ready |
+| **v2.0** | + Cloud-hosted controller option, + WiFi 6E/7, + Plugin marketplace | Platform |
+
+## References
+
+- ADR-001: Stack Selection
+- ADR-003: Zero Trust Architecture
+- ADR-004: Control Plane Security
+- THREAT_MODEL.md: Deployment profiles & trust zones
+- PRODUCT_SCOPE.md: Customer profiles & exit criteria

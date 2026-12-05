@@ -1,0 +1,591 @@
+//! PMKID/SAE analysis: WPA3, PMKID capture, SAE authentication analysis
+
+use anyhow::Result;
+use macaddr::MacAddr6;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info};
+
+use crate::monitor::{WifiFrame, RadiotapParsed};
+
+/// PMKID/SAE analyzer
+pub struct PmkidSaeAnalyzer {
+    config: PmkidSaeConfig,
+    pmkid_cache: Arc<RwLock<HashMap<String, PmkidEntry>>>,
+    sae_sessions: Arc<RwLock<HashMap<String, SaeSession>>>,
+    handshake_cache: Arc<RwLock<HashMap<String, HandshakeEntry>>>,
+}
+
+/// PMKID cache entry
+#[derive(Debug, Clone)]
+struct PmkidEntry {
+    pmkid: [u8; 16],
+    bssid: String,
+    ssid: String,
+    captured_at: SystemTime,
+    source_mac: String,
+    target_mac: String,
+    association_id: Option<u16>,
+}
+
+/// SAE (Simultaneous Authentication of Equals) session tracking
+#[derive(Debug, Clone)]
+struct SaeSession {
+    initiator_mac: String,
+    responder_mac: String,
+    ssid: String,
+    group: u16,
+    commit_sent: bool,
+    confirm_sent: bool,
+    scalar: Vec<u8>,
+    element: Vec<u8>,
+    anti_clogging_token: Option<Vec<u8>>,
+    started_at: SystemTime,
+    last_update: SystemTime,
+    side_channel_suspected: bool,
+    commit_timing_samples: Vec<u64>,
+}
+
+/// Handshake entry for 4-way handshake tracking
+#[derive(Debug, Clone)]
+struct HandshakeEntry {
+    bssid: String,
+    client_mac: String,
+    msg1_seen: bool,
+    msg2_seen: bool,
+    msg3_seen: bool,
+    msg4_seen: bool,
+    anonce: Option<Vec<u8>>,
+    snonce: Option<Vec<u8>>,
+    pmkid: Option<[u8; 16]>,
+    started_at: SystemTime,
+}
+
+/// PMKID/SAE configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PmkidSaeConfig {
+    pub enabled: bool,
+    pub capture_pmkid: bool,
+    pub analyze_sae: bool,
+    pub privacy_mode: bool,
+    pub capture_full_handshake: bool,
+    pub mac_hashing: bool,
+    pub probe_retention_secs: u64,
+    pub side_channel_threshold_ms: u64,
+}
+
+impl Default for PmkidSaeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            capture_pmkid: true,
+            analyze_sae: true,
+            privacy_mode: true,
+            capture_full_handshake: false,
+            mac_hashing: false,
+            probe_retention_secs: 3600,
+            side_channel_threshold_ms: 50,
+        }
+    }
+}
+
+impl PmkidSaeAnalyzer {
+    /// Create a new PMKID/SAE analyzer
+    pub fn new(config: PmkidSaeConfig) -> Self {
+        info!("Initializing PMKID/SAE analyzer");
+        Self {
+            config,
+            pmkid_cache: Arc::new(RwLock::new(HashMap::new())),
+            sae_sessions: Arc::new(RwLock::new(HashMap::new())),
+            handshake_cache: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Process a WiFi frame for PMKID/SAE analysis
+    pub async fn process_frame(&self, frame: &WifiFrame) -> Result<Vec<PmkidSaeAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled {
+            return Ok(alerts);
+        }
+
+        // Process EAPOL frames for PMKID capture and 4-way handshake
+        if frame.frame_type == Some(2) {
+            alerts.extend(self.process_eapol(frame).await?);
+        }
+
+        // Process SAE authentication frames
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(11) {
+            alerts.extend(self.process_sae_auth(frame).await?);
+        }
+
+        // Process association request for AKM suite detection
+        if frame.frame_type == Some(0) && frame.frame_subtype == Some(0) {
+            self.check_akm_suite(frame).await;
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process EAPOL frames for PMKID and handshake analysis
+    async fn process_eapol(&self, frame: &WifiFrame) -> Result<Vec<PmkidSaeAlert>> {
+        let mut alerts = Vec::new();
+
+        if let (Some(src), Some(dst)) = (&frame.src_mac, &frame.dst_mac) {
+            let key = format!("{}-{}", src, dst);
+
+            // Parse EAPOL frame
+            if let Some(eapol) = self.parse_eapol(&frame.frame) {
+                match eapol.frame_type {
+                    EapolFrameType::Key => {
+                        // Check for PMKID in EAPOL-Key
+                        if self.config.capture_pmkid {
+                            alerts.extend(self.process_eapol_key(&key, src, dst, &eapol, frame).await?);
+                        }
+
+                        // Track 4-way handshake
+                        if self.config.capture_full_handshake {
+                            self.track_handshake(&key, src, dst, &eapol, frame).await;
+                        }
+                    }
+                    EapolFrameType::Start => {
+                        // EAPOL-Start indicates new authentication attempt
+                        self.init_handshake(&key, src, dst).await;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process EAPOL-Key frame for PMKID
+    async fn process_eapol_key(
+        &self,
+        key: &str,
+        src: &MacAddr6,
+        dst: &MacAddr6,
+        eapol: &ParsedEapol,
+        frame: &WifiFrame,
+    ) -> Result<Vec<PmkidSaeAlert>> {
+        let mut alerts = Vec::new();
+
+        // Extract PMKID from Key Data field
+        if let Some(pmkid) = self.extract_pmkid(&eapol.key_data) {
+            let entry = PmkidEntry {
+                pmkid,
+                bssid: dst.to_string(),
+                ssid: self.get_ssid_for_bssid(&dst.to_string()).await.unwrap_or_default(),
+                captured_at: frame.timestamp,
+                source_mac: src.to_string(),
+                target_mac: dst.to_string(),
+                association_id: None,
+            };
+
+            let cache_key = format!("{}-{}", dst, src);
+            self.pmkid_cache.write().await.insert(cache_key.clone(), entry);
+
+            // Hash MACs if privacy mode
+            let (display_src, display_dst) = if self.config.mac_hashing {
+                (self.hash_mac(&src.to_string()), self.hash_mac(&dst.to_string()))
+            } else {
+                (src.to_string(), dst.to_string())
+            };
+
+            alerts.push(PmkidSaeAlert {
+                alert_type: PmkidSaeAlertType::PmkidCaptured,
+                bssid: display_dst,
+                ssid: entry.ssid.clone(),
+                client_mac: display_src,
+                channel: frame.channel,
+                timestamp: frame.timestamp,
+                details: format!("PMKID captured for BSSID {} from client {}", display_dst, display_src),
+                pmkid: Some(pmkid),
+                mitre_technique: Some("T1556.002".to_string()), // Password Hash Extraction
+            });
+        }
+
+        Ok(alerts)
+    }
+
+    /// Extract PMKID from EAPOL-Key Data field
+    fn extract_pmkid(&self, key_data: &[u8]) -> Option<[u8; 16]> {
+        // Key Data format: Type (1) | Length (1) | Value (Length)
+        // PMKID KDE type = 4 (RSN KDE)
+        let mut offset = 0;
+        while offset + 1 < key_data.len() {
+            let kde_type = key_data[offset];
+            let kde_len = key_data[offset + 1] as usize;
+            if kde_type == 4 && kde_len >= 16 && offset + 2 + kde_len <= key_data.len() {
+                let mut pmkid = [0u8; 16];
+                pmkid.copy_from_slice(&key_data[offset + 2..offset + 2 + 16]);
+                return Some(pmkid);
+            }
+            offset += 2 + kde_len;
+        }
+        None
+    }
+
+    /// Initialize handshake tracking
+    async fn init_handshake(&self, key: &str, src: &MacAddr6, dst: &MacAddr6) {
+        let mut cache = self.handshake_cache.write().await;
+        cache.entry(key.to_string()).or_insert(HandshakeEntry {
+            bssid: dst.to_string(),
+            client_mac: src.to_string(),
+            msg1_seen: false,
+            msg2_seen: false,
+            msg3_seen: false,
+            msg4_seen: false,
+            anonce: None,
+            snonce: None,
+            pmkid: None,
+            started_at: SystemTime::now(),
+        });
+    }
+
+    /// Track 4-way handshake messages
+    async fn track_handshake(
+        &self,
+        key: &str,
+        src: &MacAddr6,
+        dst: &MacAddr6,
+        eapol: &ParsedEapol,
+        frame: &WifiFrame,
+    ) {
+        let mut cache = self.handshake_cache.write().await;
+        if let Some(entry) = cache.get_mut(key) {
+            // Determine message number from Key Information field
+            let key_info = eapol.key_info;
+            let is_pairwise = (key_info & 0x0008) != 0;
+            let is_install = (key_info & 0x0040) != 0;
+            let is_ack = (key_info & 0x0080) != 0;
+            let is_mic = (key_info & 0x0100) != 0;
+            let is_secure = (key_info & 0x0200) != 0;
+            let is_error = (key_info & 0x0400) != 0;
+            let is_request = (key_info & 0x0800) != 0;
+
+            // Simplified message detection
+            if !entry.msg1_seen && is_ack && !is_mic && is_pairwise {
+                entry.msg1_seen = true;
+                entry.anonce = Some(eapol.key_nonce.clone());
+            } else if entry.msg1_seen && !entry.msg2_seen && !is_ack && is_mic && is_pairwise {
+                entry.msg2_seen = true;
+                entry.snonce = Some(eapol.key_nonce.clone());
+            } else if entry.msg2_seen && !entry.msg3_seen && is_ack && is_mic && is_pairwise && is_install {
+                entry.msg3_seen = true;
+                // Check for PMKID in msg3
+                entry.pmkid = self.extract_pmkid(&eapol.key_data);
+            } else if entry.msg3_seen && !entry.msg4_seen && !is_ack && is_mic && is_pairwise {
+                entry.msg4_seen = true;
+                // Handshake complete
+            }
+        }
+    }
+
+    /// Process SAE authentication frames
+    async fn process_sae_auth(&self, frame: &WifiFrame) -> Result<Vec<PmkidSaeAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.analyze_sae {
+            return Ok(alerts);
+        }
+
+        if let (Some(src), Some(dst)) = (&frame.src_mac, &frame.dst_mac) {
+            let key = format!("{}-{}", src, dst);
+            let auth_frame = self.parse_sae_auth(&frame.frame)?;
+
+            let mut sessions = self.sae_sessions.write().await;
+            let session = sessions.entry(key.clone()).or_insert_with(|| SaeSession {
+                initiator_mac: src.to_string(),
+                responder_mac: dst.to_string(),
+                ssid: self.get_ssid_for_bssid(&dst.to_string()).await.unwrap_or_default(),
+                group: auth_frame.group,
+                commit_sent: false,
+                confirm_sent: false,
+                scalar: Vec::new(),
+                element: Vec::new(),
+                anti_clogging_token: None,
+                started_at: frame.timestamp,
+                last_update: frame.timestamp,
+                side_channel_suspected: false,
+                commit_timing_samples: Vec::new(),
+            });
+
+            session.last_update = frame.timestamp;
+
+            // Check auth sequence
+            match auth_frame.sequence {
+                1 => { // Commit
+                    session.commit_sent = true;
+                    session.group = auth_frame.group;
+                    session.scalar = auth_frame.scalar.clone();
+                    session.element = auth_frame.element.clone();
+                    session.anti_clogging_token = auth_frame.anti_clogging_token.clone();
+
+                    // Side-channel detection: measure commit processing time
+                    if let Some(started) = sessions.get(&key).map(|s| s.started_at) {
+                        if let Ok(elapsed) = frame.timestamp.duration_since(started) {
+                            session.commit_timing_samples.push(elapsed.as_millis() as u64);
+                            if elapsed.as_millis() > self.config.side_channel_threshold_ms as u128 {
+                                session.side_channel_suspected = true;
+                                alerts.push(PmkidSaeAlert {
+                                    alert_type: PmkidSaeAlertType::SaeSideChannel,
+                                    bssid: dst.to_string(),
+                                    ssid: session.ssid.clone(),
+                                    client_mac: src.to_string(),
+                                    channel: frame.channel,
+                                    timestamp: frame.timestamp,
+                                    details: format!(
+                                        "SAE side-channel suspected: Commit processing took {}ms (threshold: {}ms)",
+                                        elapsed.as_millis(), self.config.side_channel_threshold_ms
+                                    ),
+                                    pmkid: None,
+                                    mitre_technique: Some("T1557".to_string()),
+                                });
+                            }
+                        }
+                    }
+                }
+                2 => { // Confirm
+                    session.confirm_sent = true;
+
+                    // Check for downgrade attack (SAE to PSK)
+                    if session.group == 19 || session.group == 20 || session.group == 21 {
+                        // SAE groups - check if AP also supports legacy
+                    }
+                }
+                _ => {}
+            }
+
+            // Check for SAE replay attack
+            if session.commit_sent && session.confirm_sent {
+                // Verify confirm matches commit
+                // In real implementation, verify cryptographic binding
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Check AKM suite in association request
+    async fn check_akm_suite(&self, frame: &WifiFrame) {
+        // Parse RSN IE for AKM suites
+        // SAE AKM = 00-0F-AC:8
+        // SAE with SHA-256 = 00-0F-AC:12
+        // SAE with SHA-384 = 00-0F-AC:13
+    }
+
+    /// Get SSID for BSSID from monitor module
+    async fn get_ssid_for_bssid(&self, bssid: &str) -> Option<String> {
+        // Would query monitor's AP database
+        None
+    }
+
+    /// Hash MAC address for privacy
+    fn hash_mac(&self, mac: &str) -> String {
+        use sha2::{Sha256, Digest};
+        let mut hasher = Sha256::new();
+        hasher.update(mac.as_bytes());
+        format!("{:x}", hasher.finalize())[..16].to_string()
+    }
+
+    /// Parse EAPOL frame
+    fn parse_eapol(&self, frame: &[u8]) -> Option<ParsedEapol> {
+        if frame.len() < 4 { return None; }
+
+        let version = frame[0];
+        let frame_type = frame[1];
+        let length = u16::from_be_bytes([frame[2], frame[3]]) as usize;
+
+        if frame.len() < 4 + length { return None; }
+
+        let payload = &frame[4..4+length];
+
+        match frame_type {
+            1 => Some(ParsedEapol { frame_type: EapolFrameType::Start, ..Default::default() }),
+            2 => Some(ParsedEapol { frame_type: EapolFrameType::Logoff, ..Default::default() }),
+            3 => self.parse_eapol_key_frame(payload),
+            _ => None,
+        }
+    }
+
+    /// Parse EAPOL-Key frame
+    fn parse_eapol_key_frame(&self, payload: &[u8]) -> Option<ParsedEapol> {
+        if payload.len() < 95 { return None; } // Minimum EAPOL-Key size
+
+        let descriptor = payload[0];
+        let key_info = u16::from_be_bytes([payload[1], payload[2]]);
+        let key_length = u16::from_be_bytes([payload[3], payload[4]]);
+        let replay_counter = &payload[5..13];
+        let key_nonce = payload[13..45].to_vec();
+        let key_iv = payload[45..61].to_vec();
+        let key_rsc = &payload[61..69];
+        let key_id = &payload[69..77];
+        let key_mic = payload[77..93].to_vec();
+        let key_data_length = u16::from_be_bytes([payload[93], payload[94]]) as usize;
+
+        let key_data = if payload.len() >= 95 + key_data_length {
+            payload[95..95+key_data_length].to_vec()
+        } else {
+            Vec::new()
+        };
+
+        Some(ParsedEapol {
+            frame_type: EapolFrameType::Key,
+            key_info,
+            key_nonce,
+            key_data,
+            ..Default::default()
+        })
+    }
+
+    /// Parse SAE authentication frame
+    fn parse_sae_auth(&self, frame: &[u8]) -> Result<SaeAuthFrame> {
+        // 802.11 header (24) + Authentication algorithm (2) + Transaction seq (2) + Status code (2) + SAE fields
+        if frame.len() < 30 {
+            anyhow::bail!("Frame too short for SAE auth");
+        }
+
+        let algorithm = u16::from_le_bytes([frame[24], frame[25]]);
+        let sequence = u16::from_le_bytes([frame[26], frame[27]]);
+        let status = u16::from_le_bytes([frame[28], frame[29]]);
+
+        if algorithm != 3 {
+            anyhow::bail!("Not SAE authentication (algorithm={})", algorithm);
+        }
+
+        let mut offset = 30;
+        let mut group = 0u16;
+        let mut scalar = Vec::new();
+        let mut element = Vec::new();
+        let mut anti_clogging_token = None;
+
+        // Parse SAE fields
+        while offset + 1 < frame.len() {
+            let field_type = frame[offset];
+            let field_len = frame[offset + 1] as usize;
+
+            match field_type {
+                1 => { // Finite Cyclic Group
+                    if field_len >= 2 && offset + 2 + field_len <= frame.len() {
+                        group = u16::from_le_bytes([frame[offset + 2], frame[offset + 3]]);
+                    }
+                }
+                2 => { // Commit (scalar + element)
+                    if offset + 2 + field_len <= frame.len() {
+                        let data = &frame[offset + 2..offset + 2 + field_len];
+                        // Scalar and element length depends on group
+                        let half = data.len() / 2;
+                        scalar = data[..half].to_vec();
+                        element = data[half..].to_vec();
+                    }
+                }
+                3 => { // Anti-clogging token
+                    if offset + 2 + field_len <= frame.len() {
+                        anti_clogging_token = Some(frame[offset + 2..offset + 2 + field_len].to_vec());
+                    }
+                }
+                _ => {}
+            }
+            offset += 2 + field_len;
+        }
+
+        Ok(SaeAuthFrame {
+            algorithm,
+            sequence,
+            status,
+            group,
+            scalar,
+            element,
+            anti_clogging_token,
+        })
+    }
+}
+
+/// Parsed EAPOL frame
+#[derive(Debug, Default)]
+struct ParsedEapol {
+    frame_type: EapolFrameType,
+    key_info: u16,
+    key_nonce: Vec<u8>,
+    key_data: Vec<u8>,
+}
+
+/// EAPOL frame types
+#[derive(Debug, Default, PartialEq)]
+enum EapolFrameType {
+    #[default]
+    Unknown,
+    Start,
+    Logoff,
+    Key,
+    EncapsulatedAsf,
+}
+
+/// SAE authentication frame
+#[derive(Debug)]
+struct SaeAuthFrame {
+    algorithm: u16,
+    sequence: u16,
+    status: u16,
+    group: u16,
+    scalar: Vec<u8>,
+    element: Vec<u8>,
+    anti_clogging_token: Option<Vec<u8>>,
+}
+
+/// PMKID/SAE alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PmkidSaeAlertType {
+    PmkidCaptured,
+    SaeDowngradeAttack,
+    SaeSideChannel,
+    SaeReplayAttack,
+    HandshakeComplete,
+}
+
+/// PMKID/SAE alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PmkidSaeAlert {
+    pub alert_type: PmkidSaeAlertType,
+    pub bssid: String,
+    pub ssid: String,
+    pub client_mac: String,
+    pub channel: u32,
+    pub timestamp: SystemTime,
+    pub details: String,
+    pub pmkid: Option<[u8; 16]>,
+    pub mitre_technique: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_pmkid_sae_analyzer_creation() {
+        let config = PmkidSaeConfig::default();
+        let analyzer = PmkidSaeAnalyzer::new(config);
+        assert!(analyzer.config.enabled);
+    }
+
+    #[tokio::test]
+    async fn test_pmkid_extraction() {
+        let config = PmkidSaeConfig::default();
+        let analyzer = PmkidSaeAnalyzer::new(config);
+
+        // Build KDE with PMKID
+        let mut key_data = Vec::new();
+        key_data.push(4); // PMKID KDE type
+        key_data.push(16); // Length
+        key_data.extend_from_slice(&[0x11; 16]); // PMKID
+
+        let pmkid = analyzer.extract_pmkid(&key_data);
+        assert!(pmkid.is_some());
+        assert_eq!(pmkid.unwrap(), [0x11; 16]);
+    }
+}

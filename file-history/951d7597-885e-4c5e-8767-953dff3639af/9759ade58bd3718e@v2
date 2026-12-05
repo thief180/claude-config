@@ -1,0 +1,250 @@
+//! Rogue AP detection: evil twin, KRACK, beacon/auth flood detection
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::RwLock;
+use tracing::{debug, info, warn};
+
+use crate::monitor::{WifiFrame, RadiotapParsed};
+
+/// Rogue AP detector
+pub struct RogueApDetector {
+    config: RogueApConfig,
+    ap_database: Arc<RwLock<HashMap<String, ApInfo>>>,
+    client_associations: Arc<RwLock<HashMap<String, ClientAssociation>>>,
+    krack_state: Arc<RwLock<HashMap<String, KrackState>>>,
+}
+
+/// Access point information
+#[derive(Debug, Clone)]
+struct ApInfo {
+    bssid: String,
+    ssid: String,
+    channel: u32,
+    signal_dbm: i32,
+    first_seen: SystemTime,
+    last_seen: SystemTime,
+    capabilities: ApCapabilities,
+    vendor_ies: Vec<u8>,
+}
+
+/// AP capabilities
+#[derive(Debug, Clone, Default)]
+struct ApCapabilities {
+    privacy: bool,
+    short_preamble: bool,
+    spectrum_mgmt: bool,
+    qos: bool,
+    short_slot_time: bool,
+    apsd: bool,
+    radio_measurement: bool,
+    dsss_ofdm: bool,
+    delayed_block_ack: bool,
+    immediate_block_ack: bool,
+}
+
+/// Client association tracking
+#[derive(Debug, Clone)]
+struct ClientAssociation {
+    client_mac: String,
+    ap_bssid: String,
+    ssid: String,
+    associated_at: SystemTime,
+    signal_dbm: i32,
+}
+
+/// KRACK replay detection state
+#[derive(Debug, Clone, Default)]
+struct KrackState {
+    replay_counters: HashMap<u8, u64>,
+    nonces: HashMap<u8, Vec<u8>>,
+    last_handshake: Option<SystemTime>,
+}
+
+/// Rogue AP detection configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RogueApConfig {
+    pub enabled: bool,
+    pub evil_twin_threshold: f32,
+    pub krack_detection: bool,
+    pub flood_threshold: u32,
+    pub flood_window_secs: u32,
+}
+
+impl Default for RogueApConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            evil_twin_threshold: 0.8,
+            krack_detection: true,
+            flood_threshold: 100,
+            flood_window_secs: 60,
+        }
+    }
+}
+
+impl RogueApDetector {
+    /// Create a new rogue AP detector
+    pub fn new(config: RogueApConfig) -> Self {
+        info!("Initializing Rogue AP detector");
+        Self {
+            config,
+            ap_database: Arc::new(RwLock::new(HashMap::new())),
+            client_associations: Arc::new(RwLock::new(HashMap::new())),
+            krack_state: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Process a WiFi frame for rogue AP detection
+    pub async fn process_frame(&self, frame: &WifiFrame) -> Result<Vec<RogueApAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.enabled {
+            return Ok(alerts);
+        }
+
+        // Extract frame info
+        if let Some(radiotap) = &frame.radiotap_parsed {
+            // Process beacon frames for evil twin detection
+            if frame.frame_type == Some(0) && frame.frame_subtype == Some(8) {
+                alerts.extend(self.process_beacon(frame, radiotap).await?);
+            }
+
+            // Process authentication/association frames for flood detection
+            if frame.frame_type == Some(0) && (frame.frame_subtype == Some(11) || frame.frame_subtype == Some(0)) {
+                alerts.extend(self.process_auth_assoc(frame).await?);
+            }
+
+            // Process EAPOL frames for KRACK detection
+            if frame.frame_type == Some(2) {
+                alerts.extend(self.process_eapol(frame).await?);
+            }
+        }
+
+        Ok(alerts)
+    }
+
+    /// Process beacon frame for evil twin detection
+    async fn process_beacon(&self, frame: &WifiFrame, radiotap: &RadiotapParsed) -> Result<Vec<RogueApAlert>> {
+        let mut alerts = Vec::new();
+
+        // Extract SSID from beacon
+        let ssid = self.extract_ssid(&frame.frame);
+        let bssid = frame.bssid.as_ref().map(|m| m.to_string()).unwrap_or_default();
+
+        // Check for evil twin: same SSID, different BSSID
+        let mut ap_db = self.ap_database.write().await;
+        if let Some(existing) = ap_db.get(&ssid) {
+            if existing.bssid != bssid {
+                // Potential evil twin - check signal strength correlation
+                let signal_diff = (existing.signal_dbm - frame.signal_dbm.unwrap_or(0)).abs();
+                if signal_diff < 10 && self.config.evil_twin_threshold > 0.5 {
+                    alerts.push(RogueApAlert {
+                        alert_type: RogueApAlertType::EvilTwin,
+                        ssid: ssid.clone(),
+                        bssid: bssid.clone(),
+                        existing_bssid: existing.bssid.clone(),
+                        channel: frame.channel,
+                        signal_dbm: frame.signal_dbm.unwrap_or(0),
+                        confidence: self.config.evil_twin_threshold,
+                        timestamp: SystemTime::now(),
+                        details: format!("Evil twin detected: SSID '{}' on BSSID {} and {}", ssid, existing.bssid, bssid),
+                    });
+                }
+            }
+        }
+
+        // Update or insert AP info
+        ap_db.insert(ssid.clone(), ApInfo {
+            bssid: bssid.clone(),
+            ssid: ssid.clone(),
+            channel: frame.channel,
+            signal_dbm: frame.signal_dbm.unwrap_or(0),
+            first_seen: SystemTime::now(),
+            last_seen: SystemTime::now(),
+            capabilities: ApCapabilities::default(),
+            vendor_ies: Vec::new(),
+        });
+
+        Ok(alerts)
+    }
+
+    /// Process authentication/association frames for flood detection
+    async fn process_auth_assoc(&self, frame: &WifiFrame) -> Result<Vec<RogueApAlert>> {
+        let mut alerts = Vec::new();
+
+        // Track frame rates per source
+        let src = frame.src_mac.as_ref().map(|m| m.to_string()).unwrap_or_default();
+        // In real implementation, track rates over time window
+
+        Ok(alerts)
+    }
+
+    /// Process EAPOL frames for KRACK detection
+    async fn process_eapol(&self, frame: &WifiFrame) -> Result<Vec<RogueApAlert>> {
+        let mut alerts = Vec::new();
+
+        if !self.config.krack_detection {
+            return Ok(alerts);
+        }
+
+        // Check for replay counter reuse
+        // In real implementation, parse EAPOL key frames
+
+        Ok(alerts)
+    }
+
+    /// Extract SSID from beacon/probe response frame
+    fn extract_ssid(&self, frame: &[u8]) -> String {
+        // Simplified SSID extraction from 802.11 frame
+        // In real implementation, parse tagged parameters
+        if frame.len() > 36 {
+            // SSID is typically at offset 36 in beacon frames
+            let ssid_len = frame[37] as usize;
+            if ssid_len > 0 && frame.len() >= 38 + ssid_len {
+                return String::from_utf8_lossy(&frame[38..38+ssid_len]).to_string();
+            }
+        }
+        "unknown".to_string()
+    }
+}
+
+/// Rogue AP alert types
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RogueApAlertType {
+    EvilTwin,
+    KrackReplay,
+    BeaconFlood,
+    AuthFlood,
+    DeauthFlood,
+}
+
+/// Rogue AP alert
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RogueApAlert {
+    pub alert_type: RogueApAlertType,
+    pub ssid: String,
+    pub bssid: String,
+    pub existing_bssid: String,
+    pub channel: u32,
+    pub signal_dbm: i32,
+    pub confidence: f32,
+    pub timestamp: SystemTime,
+    pub details: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_rogue_ap_detector_creation() {
+        let config = RogueApConfig::default();
+        let detector = RogueApDetector::new(config);
+        assert!(detector.config.enabled);
+    }
+}

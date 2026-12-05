@@ -1,0 +1,328 @@
+//! Approval system for disruptive response actions
+
+use anyhow::Result;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::{RwLock, mpsc, oneshot};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::types::{ApprovalConfig, ApprovalRequest, Approval, ApprovalStatus, ResponseAction, ActionStatus};
+
+/// Approval manager
+pub struct ApprovalManager {
+    config: ApprovalConfig,
+    pending: Arc<RwLock<HashMap<String, ApprovalRequest>>>,
+    history: Arc<RwLock<Vec<ApprovalRequest>>>,
+    notifier: mpsc::Sender<ApprovalNotification>,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+/// Approval notification
+#[derive(Debug, Clone)]
+pub enum ApprovalNotification {
+    Requested(ApprovalRequest),
+    Approved(String), // request_id
+    Denied(String),
+    Expired(String),
+    Executed(String),
+}
+
+impl ApprovalManager {
+    pub fn new(config: ApprovalConfig) -> (Self, mpsc::Receiver<ApprovalNotification>) {
+        let (tx, rx) = mpsc::channel(100);
+        let manager = Self {
+            config,
+            pending: Arc::new(RwLock::new(HashMap::new())),
+            history: Arc::new(RwLock::new(Vec::new())),
+            notifier: tx,
+            shutdown_tx: None,
+        };
+        (manager, rx)
+    }
+
+    /// Request approval for an action
+    pub async fn request_approval(&self, action: ResponseAction) -> Result<String> {
+        let request = ApprovalRequest::new(action, &self.config);
+        let request_id = request.id.clone();
+        let action_type = request.action.action_type;
+
+        // Check if action requires approval
+        if !request.action.requires_approval(&self.config) {
+            return Err(anyhow::anyhow!("Action does not require approval"));
+        }
+
+        // Store pending request
+        self.pending.write().await.insert(request_id.clone(), request.clone());
+
+        // Notify
+        let _ = self.notifier.send(ApprovalNotification::Requested(request)).await;
+
+        info!("Approval requested for action: {:?} (ID: {})", action_type, request_id);
+        Ok(request_id)
+    }
+
+    /// Submit an approval decision
+    pub async fn submit_approval(&self, request_id: &str, approver: &str, approved: bool, reason: Option<String>) -> Result<()> {
+        let mut pending = self.pending.write().await;
+
+        let request = pending.get_mut(request_id)
+            .ok_or_else(|| anyhow::anyhow!("Approval request not found: {}", request_id))?;
+
+        if request.is_expired() {
+            request.status = ApprovalStatus::Expired;
+            let _ = self.notifier.send(ApprovalNotification::Expired(request_id.to_string())).await;
+            return Err(anyhow::anyhow!("Approval request expired"));
+        }
+
+        if request.status != ApprovalStatus::Pending {
+            return Err(anyhow::anyhow!("Approval request already decided"));
+        }
+
+        // Verify approver is authorized
+        if !self.config.approvers.contains(&approver.to_string()) {
+            return Err(anyhow::anyhow!("Approver not authorized: {}", approver));
+        }
+
+        // Add approval
+        let approval = Approval {
+            approver: approver.to_string(),
+            approved,
+            reason,
+            timestamp: SystemTime::now(),
+        };
+        request.add_approval(approval);
+
+        // Check if quorum reached
+        if request.has_quorum(&self.config) {
+            request.status = if approved { ApprovalStatus::Approved } else { ApprovalStatus::Denied };
+
+            // Move to history
+            let completed = pending.remove(request_id).unwrap();
+            self.history.write().await.push(completed.clone());
+
+            // Notify
+            let notification = if approved {
+                ApprovalNotification::Approved(request_id.to_string())
+            } else {
+                ApprovalNotification::Denied(request_id.to_string())
+            };
+            let _ = self.notifier.send(notification).await;
+
+            info!("Approval {} for request: {} (by {})",
+                if approved { "granted" } else { "denied" }, request_id, approver);
+        }
+
+        Ok(())
+    }
+
+    /// Get a pending approval request
+    pub async fn get_request(&self, request_id: &str) -> Option<ApprovalRequest> {
+        self.pending.read().await.get(request_id).cloned()
+    }
+
+    /// Get all pending approval requests
+    pub async fn get_pending(&self) -> Vec<ApprovalRequest> {
+        self.pending.read().await.values().cloned().collect()
+    }
+
+    /// Get approval history
+    pub async fn get_history(&self, limit: Option<usize>) -> Vec<ApprovalRequest> {
+        let history = self.history.read().await;
+        match limit {
+            Some(n) => history.iter().rev().take(n).cloned().collect(),
+            None => history.clone(),
+        }
+    }
+
+    /// Cancel an approval request
+    pub async fn cancel_request(&self, request_id: &str) -> Result<()> {
+        let mut pending = self.pending.write().await;
+        if pending.remove(request_id).is_some() {
+            info!("Approval request cancelled: {}", request_id);
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("Approval request not found: {}", request_id))
+        }
+    }
+
+    /// Clean up expired requests
+    pub async fn cleanup_expired(&self) {
+        let mut pending = self.pending.write().await;
+        let mut history = self.history.write().await;
+
+        let expired: Vec<_> = pending.iter()
+            .filter(|(_, req)| req.is_expired())
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        for id in expired {
+            if let Some(mut req) = pending.remove(&id) {
+                req.status = ApprovalStatus::Expired;
+                history.push(req.clone());
+                let _ = self.notifier.send(ApprovalNotification::Expired(id.clone())).await;
+                warn!("Approval request expired: {}", id);
+            }
+        }
+    }
+
+    /// Start background cleanup task
+    pub fn start_cleanup_task(&mut self) -> tokio::task::JoinHandle<()> {
+        let pending = self.pending.clone();
+        let notifier = self.notifier.clone();
+        let config = self.config.clone();
+
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                interval.tick().await;
+                let mut pending_guard = pending.write().await;
+                let now = SystemTime::now();
+
+                let expired: Vec<_> = pending_guard.iter()
+                    .filter(|(_, req)| now > req.expires_at)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+
+                for id in expired {
+                    if let Some(mut req) = pending_guard.remove(&id) {
+                        req.status = ApprovalStatus::Expired;
+                        let _ = notifier.send(ApprovalNotification::Expired(id.clone())).await;
+                        warn!("Approval request expired: {}", id);
+                    }
+                }
+            }
+        })
+    }
+
+    /// Shutdown the approval manager
+    pub async fn shutdown(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Approval UI integration trait
+#[async_trait::async_trait]
+pub trait ApprovalUi: Send + Sync {
+    /// Show approval request to user
+    async fn show_request(&self, request: &ApprovalRequest) -> Result<()>;
+
+    /// Get user decision
+    async fn get_decision(&self, request_id: &str) -> Result<Option<bool>>;
+}
+
+/// Console-based approval UI (for testing/CLI)
+pub struct ConsoleApprovalUi;
+
+#[async_trait::async_trait]
+impl ApprovalUi for ConsoleApprovalUi {
+    async fn show_request(&self, request: &ApprovalRequest) -> Result<()> {
+        println!("\n=== APPROVAL REQUEST ===");
+        println!("ID: {}", request.id);
+        println!("Action: {:?}", request.action.action_type);
+        println!("Target: {:?}", request.action.target);
+        println!("Severity: {:?}", request.action.parameters.get("severity"));
+        println!("Mitre: {:?}", request.action.parameters.get("mitre_techniques"));
+        println!("Expires: {:?}", request.expires_at);
+        println!("========================\n");
+        Ok(())
+    }
+
+    async fn get_decision(&self, request_id: &str) -> Result<Option<bool>> {
+        use std::io::{self, Write};
+        print!("Approve request {}? (y/n): ", request_id);
+        io::stdout().flush()?;
+
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+
+        match input.trim().to_lowercase().as_str() {
+            "y" | "yes" => Ok(Some(true)),
+            "n" | "no" => Ok(Some(false)),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// Webhook-based approval (for integration with external systems)
+pub struct WebhookApprovalUi {
+    client: reqwest::Client,
+    webhook_url: String,
+    secret: String,
+}
+
+impl WebhookApprovalUi {
+    pub fn new(webhook_url: String, secret: String) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            webhook_url,
+            secret,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ApprovalUi for WebhookApprovalUi {
+    async fn show_request(&self, request: &ApprovalRequest) -> Result<()> {
+        let payload = serde_json::json!({
+            "type": "approval_request",
+            "request": request,
+            "timestamp": SystemTime::now(),
+        });
+
+        let mut req = self.client.post(&self.webhook_url)
+            .json(&payload)
+            .header("X-Netsword-Signature", self.sign_payload(&payload)?);
+
+        req.send().await?;
+        Ok(())
+    }
+
+    async fn get_decision(&self, _request_id: &str) -> Result<Option<bool>> {
+        // Webhook is fire-and-forget, decision comes via callback
+        Ok(None)
+    }
+}
+
+impl WebhookApprovalUi {
+    fn sign_payload(&self, payload: &serde_json::Value) -> Result<String> {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes())?;
+        mac.update(&serde_json::to_vec(payload)?);
+        Ok(hex::encode(mac.finalize().into_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_approval_manager() {
+        let config = ApprovalConfig::default();
+        let (manager, _rx) = ApprovalManager::new(config);
+
+        let action = ResponseAction::new(
+            crate::types::ActionType::BlockIp,
+            crate::types::ActionTarget::Ip("192.168.1.100".parse().unwrap()),
+        );
+
+        let request_id = manager.request_approval(action).await.unwrap();
+        assert!(!request_id.is_empty());
+
+        // Submit approval
+        manager.submit_approval(&request_id, "admin", true, Some("Confirmed malicious".to_string())).await.unwrap();
+
+        let request = manager.get_request(&request_id).await;
+        assert!(request.is_none()); // Moved to history
+
+        let history = manager.get_history(Some(10)).await;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].status, crate::types::ApprovalStatus::Approved);
+    }
+}

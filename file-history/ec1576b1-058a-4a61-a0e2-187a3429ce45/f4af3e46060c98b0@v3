@@ -1,0 +1,245 @@
+# Perfume Marketing Automation — Makefile
+# Common commands for development, testing, deployment
+
+.PHONY: help setup dev test lint validate schema evidence deploy schedule analyze clean
+
+# Default target
+help:
+	@echo "Perfume Marketing Automation — Available Commands:"
+	@echo ""
+	@echo "Setup & Development:"
+	@echo "  make setup        - Full environment setup (run once)"
+	@echo "  make dev          - Start local dev stack (docker-compose)"
+	@echo "  make dev-down     - Stop local dev stack"
+	@echo "  make dev-logs     - View dev stack logs"
+	@echo ""
+	@echo "Testing & Quality:"
+	@echo "  make test         - Run all tests with coverage"
+	@echo "  make test-unit    - Run unit tests only"
+	@echo "  make test-integration - Run integration tests only"
+	@echo "  make lint         - Run ruff + mypy (strict)"
+	@echo "  make format       - Auto-format with ruff"
+	@echo "  make typecheck    - Run mypy --strict"
+	@echo ""
+	@echo "Validation:"
+	@echo "  make validate     - Validate repo structure integrity"
+	@echo "  make schema       - Validate JSON schemas"
+	@echo "  make evidence     - Verify evidence chain integrity"
+	@echo "  make compliance   - Run compliance checks"
+	@echo ""
+	@echo "Deployment:"
+	@echo "  make deploy       - Deploy to production (K8s/GKE)"
+	@echo "  make deploy-staging - Deploy to staging"
+	@echo "  make build        - Build Docker images"
+	@echo "  make push         - Push Docker images"
+	@echo ""
+	@echo "Scheduling & Operations:"
+	@echo "  make schedule     - Install cron schedules"
+	@echo "  make schedule-list - List installed cron jobs"
+	@echo "  make analyze      - Run analytics pipeline"
+	@echo "  make backup       - Backup database"
+	@echo "  make restore      - Restore database"
+	@echo ""
+	@echo "Maintenance:"
+	@echo "  make clean        - Clean build artifacts"
+	@echo "  make clean-all    - Clean everything (including docker volumes)"
+	@echo "  make doctor       - Health check all services"
+
+# =============================================================================
+# SETUP & DEVELOPMENT
+# =============================================================================
+
+setup: .env pyproject.toml
+	@echo "🔧 Running full environment setup..."
+	./scripts/setup.sh
+	@echo "✅ Setup complete. Run 'make dev' to start the stack."
+
+.env: .env.example
+	@echo "📝 Creating .env from template..."
+	cp .env.example .env
+	@echo "⚠️  Edit .env with your credentials before running 'make dev'"
+
+dev: .env
+	@echo "🐳 Starting local development stack..."
+	docker-compose -f docker/docker-compose.yml up -d --build
+	@echo "✅ Dev stack running. Services:"
+	@echo "   - API: http://localhost:8000"
+	@echo "   - PostgreSQL: localhost:5432"
+	@echo "   - Redis: localhost:6379"
+	@echo "   - Grafana: http://localhost:3000"
+	@echo "   - Prometheus: http://localhost:9090"
+
+dev-down:
+	@echo "🛑 Stopping local development stack..."
+	docker-compose -f docker/docker-compose.yml down
+
+dev-logs:
+	docker-compose -f docker/docker-compose.yml logs -f
+
+dev-shell:
+	docker-compose -f docker/docker-compose.yml exec api bash
+
+# =============================================================================
+# TESTING & QUALITY
+# =============================================================================
+
+test: test-unit test-integration
+
+test-unit:
+	@echo "🧪 Running unit tests..."
+	pytest tests/unit -v --cov=src --cov-report=term-missing --cov-report=html:htmlcov
+
+test-integration:
+	@echo "🔗 Running integration tests..."
+	pytest tests/integration -v --cov=src --cov-append
+
+test-e2e:
+	@echo "🌐 Running E2E tests..."
+	pytest tests/e2e -v
+
+lint:
+	@echo "🔍 Running linting (ruff + mypy)..."
+	ruff check src tests
+	ruff format --check src tests
+	mypy --strict src
+
+format:
+	@echo "✨ Auto-formatting with ruff..."
+	ruff check --fix src tests
+	ruff format src tests
+
+typecheck:
+	@echo "🔬 Running strict type checking..."
+	mypy --strict src
+
+# =============================================================================
+# VALIDATION
+# =============================================================================
+
+validate:
+	@echo "✅ Validating repository structure..."
+	python scripts/validate_structure.py
+
+schema:
+	@echo "📋 Validating JSON schemas..."
+	python -m jsonschema -i schemas/content_schema.json schemas/content_schema.json
+	python -m jsonschema -i schemas/analytics_schema.json schemas/analytics_schema.json
+	@echo "✅ All schemas valid"
+
+evidence:
+	@echo "🔗 Verifying evidence chain integrity..."
+	python -m src.evidence.verify_chain
+
+compliance:
+	@echo "🛡️  Running compliance checks..."
+	python -m src.validators.compliance_check
+
+# =============================================================================
+# DEPLOYMENT
+# =============================================================================
+
+build:
+	@echo "🏗️  Building Docker images..."
+	docker build -t perfume-marketing/api:latest -f docker/Dockerfile .
+	docker build -t perfume-marketing/worker:latest -f docker/Dockerfile.worker .
+
+push: build
+	@echo "📤 Pushing Docker images..."
+	docker push perfume-marketing/api:latest
+	docker push perfume-marketing/worker:latest
+
+deploy-staging: push
+	@echo "🚀 Deploying to staging..."
+	kubectl apply -k k8s/overlays/staging
+	kubectl rollout status deployment/perfume-api -n perfume-staging
+	kubectl rollout status deployment/perfume-worker -n perfume-staging
+
+deploy: push
+	@echo "🚀 Deploying to production..."
+	kubectl apply -k k8s/overlays/production
+	kubectl rollout status deployment/perfume-api -n perfume-prod
+	kubectl rollout status deployment/perfume-worker -n perfume-prod
+
+rollback:
+	@echo "⏪ Rolling back deployment..."
+	kubectl rollout undo deployment/perfume-api -n perfume-prod
+	kubectl rollout undo deployment/perfume-worker -n perfume-prod
+
+# =============================================================================
+# SCHEDULING & OPERATIONS
+# =============================================================================
+
+schedule:
+	@echo "📅 Installing cron schedules..."
+	python scripts/install_schedules.py
+
+schedule-list:
+	@echo "📋 Installed cron schedules:"
+	crontab -l | grep -v "^#" || echo "No schedules installed"
+
+schedule-remove:
+	@echo "🗑️  Removing all cron schedules..."
+	crontab -l | grep -v "perfume-marketing" | crontab -
+
+analyze:
+	@echo "📊 Running analytics pipeline..."
+	python -m src.analytics.pipeline
+
+backup:
+	@echo "💾 Backing up database..."
+	docker-compose -f docker/docker-compose.yml exec postgres pg_dump -U postgres perfume_marketing > backups/backup_$(date +%Y%m%d_%H%M%S).sql
+
+restore:
+	@echo "🔄 Restoring database (specify BACKUP_FILE=...)"
+	@test -n "$(BACKUP_FILE)" || (echo "Usage: make restore BACKUP_FILE=backups/backup_20240101_000000.sql" && exit 1)
+	docker-compose -f docker/docker-compose.yml exec -T postgres psql -U postgres perfume_marketing < $(BACKUP_FILE)
+
+# =============================================================================
+# MAINTENANCE
+# =============================================================================
+
+clean:
+	@echo "🧹 Cleaning build artifacts..."
+	rm -rf __pycache__ .pytest_cache .mypy_cache .ruff_cache htmlcov .coverage
+	find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+	find . -type f -name "*.pyc" -delete 2>/dev/null || true
+
+clean-all: clean
+	@echo "🧹 Cleaning everything including Docker volumes..."
+	docker-compose -f docker/docker-compose.yml down -v --remove-orphans
+	docker system prune -f
+
+doctor:
+	@echo "🏥 Health checking all services..."
+	@echo "Checking API..."
+	@curl -sf http://localhost:8000/health > /dev/null && echo "  ✅ API healthy" || echo "  ❌ API unhealthy"
+	@echo "Checking PostgreSQL..."
+	@docker-compose -f docker/docker-compose.yml exec postgres pg_isready -U postgres > /dev/null 2>&1 && echo "  ✅ PostgreSQL healthy" || echo "  ❌ PostgreSQL unhealthy"
+	@echo "Checking Redis..."
+	@docker-compose -f docker/docker-compose.yml exec redis redis-cli ping > /dev/null 2>&1 && echo "  ✅ Redis healthy" || echo "  ❌ Redis unhealthy"
+	@echo "Checking Grafana..."
+	@curl -sf http://localhost:3000/api/health > /dev/null && echo "  ✅ Grafana healthy" || echo "  ❌ Grafana unhealthy"
+	@echo "Checking Prometheus..."
+	@curl -sf http://localhost:9090/-/healthy > /dev/null && echo "  ✅ Prometheus healthy" || echo "  ❌ Prometheus unhealthy"
+
+# =============================================================================
+# CI HELPERS (used by GitHub Actions)
+# =============================================================================
+
+ci-lint: lint
+ci-test: test
+ci-validate: validate schema
+ci-build: build
+
+# =============================================================================
+# VARIABLES
+# =============================================================================
+
+PYTHON := python3
+PIP := pip3
+DOCKER := docker
+COMPOSE := docker-compose -f docker/docker-compose.yml
+KUBECTL := kubectl
+PYTEST := pytest
+RUFF := ruff
+MYPY := mypy

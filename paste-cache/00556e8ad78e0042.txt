@@ -1,0 +1,367 @@
+┌──(thief180㉿kali)-[~]
+└─$ nmap -sn 192.168.1.0/24
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 05:27 -0300
+Nmap scan report for 192.168.1.24
+Host is up (0.045s latency).
+MAC Address: 32:E7:A6:7A:E2:B2 (Unknown)
+Nmap scan report for 192.168.1.26
+Host is up (0.0013s latency).
+MAC Address: 94:E6:F7:88:A1:5D (Intel Corporate)
+Nmap scan report for 192.168.1.30
+Host is up (0.097s latency).
+MAC Address: 0C:6B:02:29:95:A5 (Unknown)
+Nmap scan report for 192.168.1.254
+Host is up (0.0042s latency).
+MAC Address: E4:82:10:19:DC:99 (Huawei Technologies)
+Nmap scan report for 192.168.1.29
+Host is up.
+Nmap scan report for 192.168.1.117
+Host is up.
+Nmap done: 256 IP addresses (6 hosts up) scanned in 12.97 seconds
+
+──(thief180㉿kali)-[~]
+└─$ nmap -sS -T4 -A 192.168.1.0/24
+Starting Nmap 7.99 ( https://nmap.org ) at 2026-11-19 05:28 -0300
+Stats: 0:00:51 elapsed; 250 hosts completed (4 up), 4 undergoing Script Scan
+NSE Timing: About 0.00% done
+Stats: 0:00:56 elapsed; 250 hosts completed (4 up), 4 undergoing Script Scan
+NSE Timing: About 98.73% done; ETC: 05:29 (0:00:00 remaining)
+Stats: 0:00:59 elapsed; 250 hosts completed (4 up), 4 undergoing Script Scan
+NSE Timing: About 99.37% done; ETC: 05:29 (0:00:00 remaining)
+Stats: 0:00:59 elapsed; 250 hosts completed (4 up), 4 undergoing Script Scan
+NSE Timing: About 99.37% done; ETC: 05:29 (0:00:00 remaining)
+Stats: 0:00:59 elapsed; 250 hosts completed (4 up), 4 undergoing Script Scan
+NSE Timing: About 99.37% done; ETC: 05:29 (0:00:00 remaining)
+Nmap scan report for 192.168.1.24
+Host is up (0.031s latency).
+All 1000 scanned ports on 192.168.1.24 are in ignored states.
+Not shown: 1000 closed tcp ports (reset)
+MAC Address: 32:E7:A6:7A:E2:B2 (Unknown)
+Too many fingerprints match this host to give specific OS details
+Network Distance: 1 hop
+
+TRACEROUTE
+HOP RTT      ADDRESS
+1   30.61 ms 192.168.1.24
+
+Nmap scan report for 192.168.1.26
+Host is up (0.00052s latency).
+All 1000 scanned ports on 192.168.1.26 are in ignored states.
+Not shown: 1000 filtered tcp ports (no-response)
+MAC Address: 94:E6:F7:88:A1:5D (Intel Corporate)
+Too many fingerprints match this host to give specific OS details
+Network Distance: 1 hop
+
+TRACEROUTE
+HOP RTT     ADDRESS
+1   0.52 ms 192.168.1.26
+
+Nmap scan report for 192.168.1.30
+Host is up (0.0075s latency).
+Not shown: 999 closed tcp ports (reset)
+PORT     STATE SERVICE         VERSION
+9091/tcp open  xmltec-xmlmail?
+MAC Address: 0C:6B:02:29:95:A5 (Unknown)
+Device type: phone
+Running: Google Android 5.X, Linux 3.X
+OS CPE: cpe:/o:google:android:5 cpe:/o:linux:linux_kernel:3.10
+OS details: Android 5 (Linux 3.10)
+Network Distance: 1 hop
+
+TRACEROUTE
+HOP RTT     ADDRESS
+1   7.46 ms 192.168.1.30
+
+Nmap scan report for 192.168.1.254
+Host is up (0.0023s latency).
+Not shown: 994 closed tcp ports (reset)
+PORT     STATE    SERVICE   VERSION
+21/tcp   filtered ftp
+22/tcp   filtered ssh
+23/tcp   filtered telnet
+53/tcp   open     domain    (generic dns response: no error)
+| fingerprint-strings: 
+|   DNS-SD-TCP: 
+|     _services
+|     _dns-sd
+|     _udp
+|     local
+|_    root-servers
+80/tcp   filtered http
+8022/tcp filtered oa-system
+1 service unrecognized despite returning data. If you know the service/version, please submit the following fingerprint at https://nmap.org/cgi-bin/submit.cgi?new-service :
+SF-Port53-TCP:V=7.99%I=7%D=11/19%Time=6AFEB356%P=x86_64-pc-linux-gnu%r(DNS
+SF:-SD-TCP,10F,"\x01\r\0\0\x80\x80\0\x01\0\0\0\r\0\0\t_services\x07_dns-sd
+SF:\x04_udp\x05local\0\0\x0c\0\x01\0\0\x02\0\x01\0\x05\x02\x1f\0\x14\x01l\
+SF:x0croot-servers\x03net\0\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x01d\xc0
+SF:;\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x01j\xc0;\xc0\.\0\x02\0\x01\0\x
+SF:05\x02\x1f\0\x04\x01a\xc0;\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x01g\x
+SF:c0;\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x01b\xc0;\xc0\.\0\x02\0\x01\0
+SF:\x05\x02\x1f\0\x04\x01e\xc0;\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x01c
+SF:\xc0;\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x01f\xc0;\xc0\.\0\x02\0\x01
+SF:\0\x05\x02\x1f\0\x04\x01i\xc0;\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x0
+SF:1m\xc0;\xc0\.\0\x02\0\x01\0\x05\x02\x1f\0\x04\x01h\xc0;\xc0\.\0\x02\0\x
+SF:01\0\x05\x02\x1f\0\x04\x01k\xc0;");
+MAC Address: E4:82:10:19:DC:99 (Huawei Technologies)
+No exact OS matches for host (If you know what OS is running on it, see https://nmap.org/submit/ ).
+TCP/IP fingerprint:
+OS:SCAN(V=7.99%E=4%D=11/19%OT=53%CT=1%CU=35969%PV=Y%DS=1%DC=D%G=Y%M=E48210%
+OS:TM=6AFEB376%P=x86_64-pc-linux-gnu)SEQ(SP=100%GCD=1%ISR=10C%TI=Z%CI=Z%II=
+OS:I%TS=A)SEQ(SP=104%GCD=2%ISR=10A%TI=Z%CI=Z%II=I%TS=A)SEQ(SP=106%GCD=1%ISR
+OS:=109%TI=Z%CI=Z%II=I%TS=A)SEQ(SP=107%GCD=1%ISR=10B%TI=Z%CI=Z%II=I%TS=A)SE
+OS:Q(SP=107%GCD=1%ISR=10D%TI=Z%CI=Z%II=I%TS=A)OPS(O1=M5B4ST11NW2%O2=M5B4ST1
+OS:1NW2%O3=M5B4NNT11NW2%O4=M5B4ST11NW2%O5=M5B4ST11NW2%O6=M5B4ST11)WIN(W1=A9
+OS:B0%W2=A9B0%W3=A9B0%W4=A9B0%W5=A9B0%W6=A9B0)ECN(R=Y%DF=Y%T=40%W=A564%O=M5
+OS:B4NNSNW2%CC=Y%Q=)T1(R=Y%DF=Y%T=40%S=O%A=S+%F=AS%RD=0%Q=)T2(R=N)T3(R=N)T4
+OS:(R=Y%DF=Y%T=40%W=0%S=A%A=Z%F=R%O=%RD=0%Q=)T5(R=Y%DF=Y%T=40%W=0%S=Z%A=S+%
+OS:F=AR%O=%RD=0%Q=)T6(R=Y%DF=Y%T=40%W=0%S=A%A=Z%F=R%O=%RD=0%Q=)T7(R=Y%DF=Y%
+OS:T=40%W=0%S=Z%A=S+%F=AR%O=%RD=0%Q=)U1(R=Y%DF=N%T=40%IPL=164%UN=0%RIPL=G%R
+OS:ID=G%RIPCK=G%RUCK=G%RUD=G)IE(R=Y%DFI=N%T=40%CD=S)
+
+Network Distance: 1 hop
+
+TRACEROUTE
+HOP RTT     ADDRESS
+1   2.27 ms 192.168.1.254
+
+Stats: 0:01:11 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 1.50% done; ETC: 05:33 (0:03:17 remaining)
+Stats: 0:01:12 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 2.50% done; ETC: 05:32 (0:02:36 remaining)
+Stats: 0:01:12 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 3.00% done; ETC: 05:31 (0:02:09 remaining)
+Stats: 0:01:13 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 3.50% done; ETC: 05:32 (0:02:18 remaining)
+Stats: 0:01:13 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 4.00% done; ETC: 05:31 (0:02:00 remaining)
+Stats: 0:01:51 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 41.00% done; ETC: 05:31 (0:01:02 remaining)
+Stats: 0:01:52 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 41.50% done; ETC: 05:31 (0:01:02 remaining)
+Stats: 0:01:52 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 42.00% done; ETC: 05:31 (0:01:01 remaining)
+Stats: 0:02:17 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 66.00% done; ETC: 05:31 (0:00:36 remaining)
+Stats: 0:02:17 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 66.50% done; ETC: 05:31 (0:00:35 remaining)
+Stats: 0:02:32 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 81.00% done; ETC: 05:31 (0:00:20 remaining)
+Stats: 0:02:33 elapsed; 254 hosts completed (5 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 81.50% done; ETC: 05:31 (0:00:19 remaining)
+Nmap scan report for 192.168.1.29
+Host is up (0.000075s latency).
+All 1000 scanned ports on 192.168.1.29 are in ignored states.
+Not shown: 1000 filtered tcp ports (no-response)
+Too many fingerprints match this host to give specific OS details
+Network Distance: 0 hops
+
+Stats: 0:03:07 elapsed; 255 hosts completed (6 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 11.00% done; ETC: 05:33 (0:01:45 remaining)
+Stats: 0:03:09 elapsed; 255 hosts completed (6 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 13.00% done; ETC: 05:33 (0:01:40 remaining)
+Stats: 0:03:20 elapsed; 255 hosts completed (6 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 23.50% done; ETC: 05:33 (0:01:25 remaining)
+Stats: 0:03:38 elapsed; 255 hosts completed (6 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 41.00% done; ETC: 05:33 (0:01:03 remaining)
+Stats: 0:03:58 elapsed; 255 hosts completed (6 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 61.00% done; ETC: 05:33 (0:00:41 remaining)
+Stats: 0:04:22 elapsed; 255 hosts completed (6 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 84.00% done; ETC: 05:33 (0:00:17 remaining)
+Stats: 0:04:22 elapsed; 255 hosts completed (6 up), 1 undergoing SYN Stealth Scan
+SYN Stealth Scan Timing: About 84.50% done; ETC: 05:33 (0:00:16 remaining)
+Nmap scan report for 192.168.1.117
+Host is up (0.000048s latency).
+All 1000 scanned ports on 192.168.1.117 are in ignored states.
+Not shown: 1000 filtered tcp ports (no-response)
+Too many fingerprints match this host to give specific OS details
+Network Distance: 0 hops
+
+OS and Service detection performed. Please report any incorrect results at https://nmap.org/submit/ .
+Nmap done: 256 IP addresses (6 hosts up) scanned in 281.70 seconds
+
+
+
+Nmap scan report for 192.168.1.1
+Host is up (0.045s latency).
+Not shown: 992 filtered tcp ports (no-response)
+PORT     STATE  SERVICE
+22/tcp   open   ssh
+53/tcp   open   domain
+80/tcp   open   http
+|_http-stored-xss: Couldn't find any stored XSS vulnerabilities.
+|_http-dombased-xss: Couldn't find any DOM based XSS.
+|_http-aspnet-debug: ERROR: Script execution failed (use -d to debug)
+|_http-csrf: Couldn't find any CSRF vulnerabilities.
+| http-phpmyadmin-dir-traversal: 
+|   VULNERABLE:
+|   phpMyAdmin grab_globals.lib.php subform Parameter Traversal Local File Inclusion
+|     State: VULNERABLE (Exploitable)
+|     IDs:  CVE:CVE-2005-3299
+|       PHP file inclusion vulnerability in grab_globals.lib.php in phpMyAdmin 2.6.4 and 2.6.4-pl1 allows remote attackers to include local files via the $__redirect parameter, possibly involving the subform array.
+|       
+|     Disclosure date: 2005-10-nil
+|     Extra information:
+|       ../../../../../etc/passwd :
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|               <div class="logo">
+|       <svg width="220px" height="27px" viewBox="0 0 220 27" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+|           <g id="Starlink_Logo_Text" fill="#FFFFFF" fill-rule="nonzero">
+|               <path d="M0,18.1681682 L4.62462462,18.1681682 C4.78978979,19.6546547 5.28528529,20.6456456 5.94594595,21.1411411 C6.60660661,21.8018018 7.76276276,21.966967 9.24924925,21.966967 C12.0570571,21.966967 13.3783784,20.8108108 13.3783784,18.6636637 C13.3783784,17.6726727 13.048048,16.8468468 12.5525526,16.3513514 C12.0570571,15.8558559 11.0660661,15.5255255 9.90990991,15.1951952 L7.43243243,14.8648649 C2.80780781,14.039039 0.495495495,11.7267267 0.495495495,7.76276276 C0.495495495,5.45045045 1.32132132,3.46846847 2.80780781,2.14714715 C4.45945946,0.825825826 6.44144144,0 9.08408408,0 C11.5615616,0 13.5435435,0.660660661 15.03003,1.98198198 C16.5165165,3.3033033 17.3423423,5.28528529 17.5075075,7.5975976 L12.8828829,7.5975976 C12.8828829,6.27627628 12.3873874,5.45045045 11.7267267,4.95495495 C11.0660661,4.45945946 10.0750751,4.12912913 8.91891892,4.12912913 C7.5975976,4.12912913 6.77177177,4.45945946 6.11111111,4.95495495 C5.45045045,5.45045045 5.12012012,6.27627628 5.12012012,7.43243243 C5.12012012,8.25825826 5.45045045,9.08408408 5.94594595,9.57957958 C6.44144144,10.0750751 7.43243243,10.4054054 8.58858859,10.7357357 L11.2312312,11.2312312 C15.6906907,12.0570571 17.8378378,14.3693694 17.8378378,18.4984985 C17.8378378,21.1411411 17.012012,23.1231231 15.3603604,24.4444444 C13.7087087,25.7657658 11.5615616,26.4264264 8.75375375,26.4264264 C5.94594595,26.4264264 3.7987988,25.7657658 2.31231231,24.4444444 C0.990990991,22.7927928 0.165165165,20.8108108 0,18.1681682 Z" id="letter-s"></path>
+|               <polygon id="letter-t" points="40.4654655 4.62462462 40.4654655 26.0960961 35.5105105 26.0960961 35.5105105 4.62462462 28.9039039 4.62462462 28.9039039 0.33033033 46.9069069 0.33033033 46.9069069 4.62462462"></polygon>
+|               <path d="M60.9459459,20.975976 L59.4594595,25.9309309 L54.3393393,25.9309309 L63.4234234,0.33033033 L67.3873874,0.33033033 L76.4714715,25.9309309 L71.3513514,25.9309309 L69.8648649,20.975976 L60.9459459,20.975976 Z M65.4054054,7.1021021 L62.2672673,17.012012 L68.5435435,17.012012 L65.4054054,7.1021021 Z" id="letter-a"></path>
+|               <path d="M92.987988,15.6906907 L92.987988,26.0960961 L88.1981982,26.0960961 L88.1981982,0.495495495 L97.9429429,0.495495495 C100.42042,0.495495495 102.402402,1.15615616 103.888889,2.47747748 C105.375375,3.7987988 106.201201,5.78078078 106.201201,8.09309309 C106.201201,9.74474474 105.870871,11.2312312 105.045045,12.3873874 C104.219219,13.5435435 103.063063,14.3693694 101.741742,15.03003 L107.357357,26.2612613 L101.741742,26.2612613 L96.951952,15.8558559 L92.987988,15.8558559 L92.987988,15.6906907 Z M97.6126126,11.5615616 C98.7687688,11.5615616 99.5945946,11.2312312 100.255255,10.5705706 C100.915916,9.90990991 101.246246,9.08408408 101.246246,7.92792793 C101.246246,6.93693694 100.915916,6.11111111 100.255255,5.45045045 C99.5945946,4.78978979 98.7687688,4.45945946 97.6126126,4.45945946 L92.987988,4.45945946 L92.987988,11.3963964 L97.6126126,11.3963964 L97.6126126,11.5615616 Z" id="letter-r"></path>
+|               <polygon id="letter-l" points="124.204204 0.33033033 124.204204 21.8018018 135.435435 21.8018018 135.435435 26.0960961 119.414414 26.0960961 119.414414 0.495495495 124.204204 0.495495495"></polygon>
+|               <polygon id="letter-i" points="152.942943 0.33033033 152.942943 26.0960961 148.153153 26.0960961 148.153153 0.495495495 152.942943 0.495495495"></polygon>
+|               <polygon id="letter-n" points="186.141141 26.0960961 181.351351 26.0960961 171.936937 10.0750751 171.936937 26.0960961 166.816817 26.0960961 166.816817 0.495495495 171.606607 0.495495495 181.021021 16.5165165 181.021021 0.495495495 185.810811 0.495495495 185.810811 26.0960961"></polygon>
+|               <polygon id="letter-k" points="204.63964 18.8288288 204.63964 25.9309309 199.84985 25.9309309 199.84985 0.33033033 204.63964 0.33033033 204.63964 12.2222222 213.558559 0.33033033 219.339339 0.33033033 211.081081 10.5705706 220 25.9309309 214.384384 25.9309309 208.108108 14.5345345"></polygon>
+|           </g>
+|       </svg>
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|   
+|     References:
+|       http://www.exploit-db.com/exploits/1244/
+|_      https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2005-3299
+|_http-vuln-cve2017-1001000: ERROR: Script execution failed (use -d to debug)
+| http-vuln-cve2010-0738: 
+|_  /jmx-console/: Authentication was not required
+443/tcp  closed https
+9000/tcp open   cslistener
+9001/tcp open   tor-orport
+|_ssl-ccs-injection: No reply from server (TIMEOUT)
+9002/tcp open   dynamid
+9003/tcp open   unknown
+MAC Address: 74:24:9F:53:76:14 (Tibro)
+
+Nmap scan report for 192.168.1.79
+Host is up (0.13s latency).
+All 1000 scanned ports on 192.168.1.79 are in ignored states.
+Not shown: 1000 closed tcp ports (reset)
+MAC Address: D0:16:B4:51:20:5A (Huawei Technologies)
+
+Nmap scan report for 192.168.1.90
+Host is up (0.14s latency).
+Not shown: 998 closed tcp ports (reset)
+PORT     STATE    SERVICE
+7/tcp    filtered echo
+6100/tcp open     synchronet-db
+MAC Address: 92:06:A0:CC:88:52 (Unknown)
+
+Nmap scan report for 192.168.1.160
+Host is up (0.13s latency).
+All 1000 scanned ports on 192.168.1.160 are in ignored states.
+Not shown: 1000 closed tcp ports (reset)
+MAC Address: F4:1A:B0:53:98:09 (Shenzhen Xingguodu Technology)
+
+Nmap scan report for 192.168.1.167
+Host is up (0.084s latency).
+Not shown: 999 closed tcp ports (reset)
+PORT  STATE    SERVICE
+7/tcp filtered echo
+MAC Address: 42:63:48:2F:33:9B (Unknown)
+
+Nmap scan report for 192.168.1.172
+Host is up (0.14s latency).
+Not shown: 995 closed tcp ports (reset)
+PORT     STATE SERVICE
+7000/tcp open  afs3-fileserver
+8001/tcp open  vcom-tunnel
+8002/tcp open  teradataordbms
+|_ssl-ccs-injection: No reply from server (TIMEOUT)
+8080/tcp open  http-proxy
+| http-slowloris-check: 
+|   VULNERABLE:
+|   Slowloris DOS attack
+|     State: LIKELY VULNERABLE
+|     IDs:  CVE:CVE-2007-6750
+|       Slowloris tries to keep many connections to the target web server open and hold
+|       them open as long as possible.  It accomplishes this by opening connections to
+|       the target web server and sending a partial request. By doing so, it starves
+|       the http server's resources causing Denial Of Service.
+|       
+|     Disclosure date: 2009-09-17
+|     References:
+|       http://ha.ckers.org/slowloris/
+|_      https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2007-6750
+|_http-vuln-cve2014-3704: ERROR: Script execution failed (use -d to debug)
+9080/tcp open  glrpc
+MAC Address: 80:8A:BD:33:AF:3A (Samsung Electronics)
+
+Nmap scan report for 192.168.1.181
+Host is up (0.14s latency).
+All 1000 scanned ports on 192.168.1.181 are in ignored states.
+Not shown: 1000 closed tcp ports (reset)
+MAC Address: A0:4F:E4:1B:82:6D (PAX Computer Technology(Shenzhen))
+
+Nmap scan report for 192.168.1.189
+Host is up (0.13s latency).
+Not shown: 995 closed tcp ports (reset)
+PORT     STATE SERVICE
+5555/tcp open  freeciv
+8008/tcp open  http
+|_http-vuln-cve2014-3704: ERROR: Script execution failed (use -d to debug)
+|_http-csrf: Couldn't find any CSRF vulnerabilities.
+|_http-aspnet-debug: ERROR: Script execution failed (use -d to debug)
+|_http-stored-xss: Couldn't find any stored XSS vulnerabilities.
+|_http-dombased-xss: Couldn't find any DOM based XSS.
+8009/tcp open  ajp13
+8443/tcp open  https-alt
+|_http-vuln-cve2014-3704: ERROR: Script execution failed (use -d to debug)
+|_http-aspnet-debug: ERROR: Script execution failed (use -d to debug)
+9000/tcp open  cslistener
+MAC Address: 50:E4:78:45:13:9F (Sichuan AI-Link Technology)
+
+Nmap scan report for 192.168.1.232
+Host is up (0.086s latency).
+Not shown: 997 closed tcp ports (reset)
+PORT     STATE SERVICE
+80/tcp   open  http
+|_http-vuln-cve2014-3704: ERROR: Script execution failed (use -d to debug)
+|_http-csrf: Couldn't find any CSRF vulnerabilities.
+|_http-aspnet-debug: ERROR: Script execution failed (use -d to debug)
+|_http-dombased-xss: Couldn't find any DOM based XSS.
+|_http-stored-xss: Couldn't find any stored XSS vulnerabilities.
+554/tcp  open  rtsp
+8000/tcp open  http-alt
+|_http-vuln-cve2014-3704: ERROR: Script execution failed (use -d to debug)
+|_http-aspnet-debug: ERROR: Script execution failed (use -d to debug)
+MAC Address: 24:28:FD:23:37:3D (Hangzhou Hikvision Digital Technology)
+
+Nmap done: 256 IP addresses (9 hosts up) scanned in 256.02 seconds

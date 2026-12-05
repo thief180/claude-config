@@ -1,0 +1,399 @@
+import { AlertStatistics, AlertSeverity, AlertStatus } from '../types';
+import {
+  AlertTriangle, AlertCircle, Info, Shield, Tag, Clock, TrendingUp, TrendingDown,
+  Minus, Users, Target, Zap, Brain, Download, RefreshCw, ChevronDown, ChevronUp,
+  CheckCircle, XCircle,
+} from 'lucide-react';
+import { useState } from 'react';
+
+interface AlertStatisticsProps {
+  statistics: AlertStatistics | null;
+  detailed?: boolean;
+}
+
+const severityColors: Record<AlertSeverity, { bg: string; text: string; icon: string }> = {
+  critical: { bg: 'bg-red-100 dark:bg-red-900/30', text: 'text-red-800 dark:text-red-400', icon: 'text-red-600 dark:text-red-400' },
+  high: { bg: 'bg-orange-100 dark:bg-orange-900/30', text: 'text-orange-800 dark:text-orange-400', icon: 'text-orange-600 dark:text-orange-400' },
+  medium: { bg: 'bg-yellow-100 dark:bg-yellow-900/30', text: 'text-yellow-800 dark:text-yellow-400', icon: 'text-yellow-600 dark:text-yellow-400' },
+  low: { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-800 dark:text-green-400', icon: 'text-green-600 dark:text-green-400' },
+  info: { bg: 'bg-blue-100 dark:bg-blue-900/30', text: 'text-blue-800 dark:text-blue-400', icon: 'text-blue-600 dark:text-blue-400' },
+};
+
+const statusColors: Record<AlertStatus, { bg: string; text: string }> = {
+  new: { bg: 'bg-blue-100 dark:bg-blue-900/30', text: 'text-blue-800 dark:text-blue-400' },
+  acknowledged: { bg: 'bg-purple-100 dark:bg-purple-900/30', text: 'text-purple-800 dark:text-purple-400' },
+  investigating: { bg: 'bg-amber-100 dark:bg-amber-900/30', text: 'text-amber-800 dark:text-amber-400' },
+  resolved: { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-800 dark:text-green-400' },
+  false_positive: { bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-800 dark:text-slate-400' },
+  suppressed: { bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-800 dark:text-slate-400' },
+};
+
+const severityOrder: AlertSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
+const statusOrder: AlertStatus[] = ['new', 'acknowledged', 'investigating', 'resolved', 'false_positive', 'suppressed'];
+
+export function AlertStatistics({ statistics, detailed = false }: AlertStatisticsProps) {
+  const [expanded, setExpanded] = useState(detailed);
+
+  if (!statistics) {
+    return (
+      <div className="bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg p-4" role="status" aria-label="Statistics loading">
+        <div className="flex items-center justify-center py-8">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" aria-hidden="true"></div>
+          <span className="sr-only">Loading statistics...</span>
+        </div>
+      </div>
+    );
+  }
+
+  const totalAlerts = statistics.total;
+  const criticalHigh = (statistics.bySeverity.critical || 0) + (statistics.bySeverity.high || 0);
+  const openAlerts = (statistics.byStatus.new || 0) + (statistics.byStatus.acknowledged || 0) + (statistics.byStatus.investigating || 0);
+
+  return (
+    <div className={`bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg ${!detailed ? 'mb-4' : ''}`} role="region" aria-label="Alert statistics">
+      {/* Summary Bar - Always visible */}
+      <div className="p-4 border-b border-slate-200 dark:border-dark-border">
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
+          <StatCard
+            label="Total Alerts"
+            value={totalAlerts.toLocaleString()}
+            icon={AlertTriangle}
+            iconColor="text-primary-600 dark:text-primary-400"
+            trend={statistics.trends?.total}
+          />
+          <StatCard
+            label="Critical + High"
+            value={criticalHigh.toLocaleString()}
+            icon={AlertCircle}
+            iconColor="text-red-600 dark:text-red-400"
+            trend={statistics.trends?.criticalHigh}
+            variant="critical"
+          />
+          <StatCard
+            label="Open"
+            value={openAlerts.toLocaleString()}
+            icon={Shield}
+            iconColor="text-amber-600 dark:text-amber-400"
+            trend={statistics.trends?.open}
+            variant="warning"
+          />
+          <StatCard
+            label="Resolved (24h)"
+            value={statistics.resolvedLast24h?.toLocaleString() || '0'}
+            icon={CheckCircle}
+            iconColor="text-green-600 dark:text-green-400"
+            trend={statistics.trends?.resolved}
+            variant="success"
+          />
+          <StatCard
+            label="False Positives"
+            value={(statistics.byStatus.false_positive || 0).toLocaleString()}
+            icon={XCircle}
+            iconColor="text-slate-600 dark:text-slate-400"
+            variant="neutral"
+          />
+          <StatCard
+            label="MTTR"
+            value={statistics.mttr ? formatDuration(statistics.mttr) : '—'}
+            icon={Clock}
+            iconColor="text-purple-600 dark:text-purple-400"
+            variant="neutral"
+          />
+        </div>
+
+        {detailed && (
+          <button
+            onClick={() => setExpanded(!expanded)}
+            className="mt-4 flex items-center gap-2 text-sm text-primary-600 dark:text-primary-400 hover:underline"
+            aria-expanded={expanded}
+          >
+            {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {expanded ? 'Show Less' : 'Show Detailed Statistics'}
+          </button>
+        )}
+      </div>
+
+      {/* Detailed Statistics - Collapsible */}
+      {detailed && expanded && (
+        <div className="p-4 space-y-6 animate-in">
+          {/* Severity Distribution */}
+          <StatSection title="Severity Distribution" icon={AlertTriangle} iconColor="text-primary-600">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+              {severityOrder.map(sev => {
+                const count = statistics.bySeverity[sev] || 0;
+                const percentage = totalAlerts > 0 ? ((count / totalAlerts) * 100).toFixed(1) : '0';
+                const colors = severityColors[sev];
+                return (
+                  <div key={sev} className={`p-3 rounded-lg border ${colors.bg} dark:border-transparent`}>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-medium capitalize {colors.text}">{sev}</span>
+                      <span className="text-xs {colors.text}">{count}</span>
+                    </div>
+                    <div className="h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{ width: `${percentage}%`, backgroundColor: colors.icon.replace('text-', 'bg-').replace('dark:text-', 'dark:bg-') }}
+                      />
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 text-right">{percentage}%</div>
+                  </div>
+                );
+              })}
+            </div>
+          </StatSection>
+
+          {/* Status Distribution */}
+          <StatSection title="Status Distribution" icon={Shield} iconColor="text-blue-600">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+              {statusOrder.map(status => {
+                const count = statistics.byStatus[status] || 0;
+                const percentage = totalAlerts > 0 ? ((count / totalAlerts) * 100).toFixed(1) : '0';
+                const colors = statusColors[status];
+                return (
+                  <div key={status} className={`p-3 rounded-lg border ${colors.bg} dark:border-transparent`}>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-medium capitalize {colors.text}">{status.replace('_', ' ')}</span>
+                      <span className="text-xs {colors.text}">{count}</span>
+                    </div>
+                    <div className="h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{ width: `${percentage}%`, backgroundColor: colors.text.replace('text-', 'bg-').replace('dark:text-', 'dark:bg-') }}
+                      />
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 text-right">{percentage}%</div>
+                  </div>
+                );
+              })}
+            </div>
+          </StatSection>
+
+          {/* Top MITRE Tactics */}
+          {statistics.byTactic && Object.keys(statistics.byTactic).length > 0 && (
+            <StatSection title="Top MITRE Tactics" icon={Target} iconColor="text-red-600">
+              <div className="space-y-2">
+                {Object.entries(statistics.byTactic)
+                  .sort(([, a], [, b]) => b - a)
+                  .slice(0, 10)
+                  .map(([tactic, count]) => {
+                    const percentage = totalAlerts > 0 ? ((count / totalAlerts) * 100).toFixed(1) : '0';
+                    return (
+                      <div key={tactic} className="flex items-center gap-3">
+                        <span className="w-40 text-sm font-medium text-slate-700 dark:text-slate-300 capitalize truncate">{tactic.replace('-', ' ')}</span>
+                        <div className="flex-1 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-red-500 dark:bg-red-400 transition-all duration-500"
+                            style={{ width: `${percentage}%` }}
+                          />
+                        </div>
+                        <span className="w-16 text-sm font-mono text-slate-600 dark:text-slate-400 text-right">{count} ({percentage}%)</span>
+                      </div>
+                    );
+                  })}
+              </div>
+            </StatSection>
+          )}
+
+          {/* Top Rules */}
+          {statistics.topRules && statistics.topRules.length > 0 && (
+            <StatSection title="Top Triggering Rules" icon={Zap} iconColor="text-amber-600">
+              <div className="space-y-2">
+                {statistics.topRules.slice(0, 10).map((rule, i) => (
+                  <div key={rule.ruleId} className="flex items-center gap-3 p-2 bg-slate-50 dark:bg-slate-800/50 rounded-lg">
+                    <span className="w-6 text-sm font-mono text-slate-500 dark:text-slate-400 text-center">{i + 1}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="font-mono text-sm text-slate-900 dark:text-white truncate">{rule.ruleId}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{rule.ruleName}</div>
+                    </div>
+                    <div className="w-16 text-sm font-mono text-slate-600 dark:text-slate-400 text-right">{rule.count}</div>
+                    <div className="w-16 text-xs text-slate-500 dark:text-slate-400 text-right">
+                      {totalAlerts > 0 ? ((rule.count / totalAlerts) * 100).toFixed(1) : '0'}%
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </StatSection>
+          )}
+
+          {/* Top Sources */}
+          {statistics.topSources && statistics.topSources.length > 0 && (
+            <StatSection title="Top Alert Sources" icon={Brain} iconColor="text-purple-600">
+              <div className="space-y-2">
+                {statistics.topSources.slice(0, 10).map((source, i) => (
+                  <div key={source.source} className="flex items-center gap-3 p-2 bg-slate-50 dark:bg-slate-800/50 rounded-lg">
+                    <span className="w-6 text-sm font-mono text-slate-500 dark:text-slate-400 text-center">{i + 1}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="font-medium text-sm text-slate-900 dark:text-white truncate">{source.source}</div>
+                    </div>
+                    <div className="w-16 text-sm font-mono text-slate-600 dark:text-slate-400 text-right">{source.count}</div>
+                    <div className="w-16 text-xs text-slate-500 dark:text-slate-400 text-right">
+                      {totalAlerts > 0 ? ((source.count / totalAlerts) * 100).toFixed(1) : '0'}%
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </StatSection>
+          )}
+
+          {/* Time Series */}
+          {statistics.timeSeries && statistics.timeSeries.length > 0 && (
+            <StatSection title="Alert Volume (Last 24h)" icon={TrendingUp} iconColor="text-green-600">
+              <div className="h-48 relative">
+                <SimpleChart data={statistics.timeSeries} />
+              </div>
+            </StatSection>
+          )}
+
+          {/* Export Actions */}
+          <div className="pt-4 border-t border-slate-200 dark:border-dark-border flex flex-wrap gap-2">
+            <button className="btn-secondary flex items-center gap-2" aria-label="Export statistics as CSV">
+              <Download className="w-4 h-4" aria-hidden="true" />
+              Export CSV
+            </button>
+            <button className="btn-secondary flex items-center gap-2" aria-label="Export statistics as JSON">
+              <Download className="w-4 h-4" aria-hidden="true" />
+              Export JSON
+            </button>
+            <button className="btn-secondary flex items-center gap-2" aria-label="Refresh statistics">
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              Refresh
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!detailed && (
+        <div className="p-4 border-t border-slate-200 dark:border-dark-border flex items-center justify-between">
+          <span className="text-sm text-slate-500 dark:text-slate-400">
+            {totalAlerts} total alerts · {criticalHigh} critical/high · {openAlerts} open
+          </span>
+          <button className="btn-secondary text-sm" aria-label="View detailed statistics">
+            View Details
+            <ChevronRight className="w-4 h-4 ml-1" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface StatCardProps {
+  label: string;
+  value: string;
+  icon: React.ComponentType<{ className?: string }>;
+  iconColor: string;
+  trend?: { value: number; direction: 'up' | 'down' | 'neutral' };
+  variant?: 'default' | 'critical' | 'warning' | 'success' | 'neutral';
+}
+
+function StatCard({ label, value, icon: Icon, iconColor, trend, variant = 'default' }: StatCardProps) {
+  const variantColors = {
+    default: 'bg-white dark:bg-dark-card',
+    critical: 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800',
+    warning: 'bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800',
+    success: 'bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800',
+    neutral: 'bg-slate-50 dark:bg-slate-800/50',
+  };
+
+  return (
+    <div className={`p-3 rounded-lg ${variantColors[variant]}`}>
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Icon className={`w-5 h-5 ${iconColor}`} aria-hidden="true" />
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</span>
+        </div>
+        {trend && (
+          <span className={`flex items-center gap-1 text-xs font-medium ${trend.direction === 'up' ? 'text-red-600 dark:text-red-400' : trend.direction === 'down' ? 'text-green-600 dark:text-green-400' : 'text-slate-500 dark:text-slate-400'}`}>
+            {trend.direction === 'up' && <TrendingUp className="w-3 h-3" />}
+            {trend.direction === 'down' && <TrendingDown className="w-3 h-3" />}
+            {trend.direction === 'neutral' && <Minus className="w-3 h-3" />}
+            {Math.abs(trend.value)}%
+          </span>
+        )}
+      </div>
+      <div className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">{value}</div>
+    </div>
+  );
+}
+
+interface StatSectionProps {
+  title: string;
+  icon: React.ComponentType<{ className?: string }>;
+  iconColor: string;
+  children: React.ReactNode;
+}
+
+function StatSection({ title, icon: Icon, iconColor, children }: StatSectionProps) {
+  return (
+    <div>
+      <div className="flex items-center gap-2 mb-3">
+        <Icon className={`w-5 h-5 ${iconColor}`} aria-hidden="true" />
+        <h3 className="text-lg font-semibold text-slate-900 dark:text-white">{title}</h3>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function SimpleChart({ data }: { data: Array<{ timestamp: string; count: number }> }) {
+  const maxCount = Math.max(...data.map(d => d.count), 1);
+  const width = '100%';
+  const height = 192; // 48 * 4
+
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${data.length * 12} ${height}`} className="w-full h-full" aria-label="Alert volume over time">
+      <defs>
+        <linearGradient id="chart-gradient" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.4" />
+          <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {/* Area */}
+      <path
+        d={data.map((d, i) => {
+          const x = i * 12;
+          const y = height - (d.count / maxCount) * (height - 20) - 10;
+          return `${i === 0 ? 'M' : 'L'} ${x} ${y}`;
+        }).join(' ')} L ${(data.length - 1) * 12} ${height - 10} L 0 ${height - 10} Z
+        fill="url(#chart-gradient)"
+      />
+      {/* Line */}
+      <path
+        d={data.map((d, i) => {
+          const x = i * 12;
+          const y = height - (d.count / maxCount) * (height - 20) - 10;
+          return `${i === 0 ? 'M' : 'L'} ${x} ${y}`;
+        }).join(' ')}
+        stroke="#3b82f6"
+        strokeWidth="2"
+        fill="none"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {/* Points */}
+      {data.map((d, i) => (
+        <circle
+          key={i}
+          cx={i * 12}
+          cy={height - (d.count / maxCount) * (height - 20) - 10}
+          r={3}
+          fill="#3b82f6"
+          stroke="white"
+          strokeWidth="2"
+        />
+      ))}
+    </svg>
+  );
+}
+
+function formatDuration(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+
+  if (days > 0) return `${days}d ${hours % 24}h`;
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
+  return `${seconds}s`;
+}

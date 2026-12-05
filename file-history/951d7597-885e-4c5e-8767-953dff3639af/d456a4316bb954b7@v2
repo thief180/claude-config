@@ -1,0 +1,291 @@
+import { Alert, AlertTimelineEvent } from '../types';
+import {
+  AlertTriangle, AlertCircle, Info, Clock, ChevronRight, ChevronDown, ChevronUp,
+  User, Tag, Shield, Eye, ExternalLink, Copy, MoreHorizontal,
+} from 'lucide-react';
+import { useState } from 'react';
+
+const severityColors = {
+  critical: 'text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-900/30',
+  high: 'text-orange-600 dark:text-orange-400 bg-orange-100 dark:bg-orange-900/30',
+  medium: 'text-yellow-600 dark:text-yellow-400 bg-yellow-100 dark:bg-yellow-900/30',
+  low: 'text-green-600 dark:text-green-400 bg-green-100 dark:bg-green-900/30',
+  info: 'text-blue-600 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/30',
+};
+
+const eventIcons: Record<AlertTimelineEvent['type'], React.ReactNode> = {
+  created: <AlertCircle className="w-4 h-4 text-blue-600" />,
+  updated: <Info className="w-4 h-4 text-slate-600" />,
+  acknowledged: <Shield className="w-4 h-4 text-purple-600" />,
+  status_changed: <Tag className="w-4 h-4 text-amber-600" />,
+  assigned: <User className="w-4 h-4 text-green-600" />,
+  commented: <Copy className="w-4 h-4 text-primary-600" />,
+  evidence_added: <Eye className="w-4 h-4 text-emerald-600" />,
+};
+
+const eventLabels: Record<AlertTimelineEvent['type'], string> = {
+  created: 'Alert Created',
+  updated: 'Alert Updated',
+  acknowledged: 'Acknowledged',
+  status_changed: 'Status Changed',
+  assigned: 'Assigned',
+  commented: 'Comment Added',
+  evidence_added: 'Evidence Added',
+};
+
+interface AlertTimelineProps {
+  alerts: Alert[];
+  selectedAlert: Alert | null;
+  timeline: AlertTimelineEvent[];
+  onSelectAlert: (alert: Alert | null) => void;
+}
+
+export function AlertTimeline({ alerts, selectedAlert, timeline, onSelectAlert }: AlertTimelineProps) {
+  const [groupedByDate, setGroupedByDate] = useState<Record<string, AlertTimelineEvent[]>>({});
+
+  // Group timeline events by date
+  React.useEffect(() => {
+    const grouped: Record<string, AlertTimelineEvent[]> = {};
+    timeline.forEach(event => {
+      const date = new Date(event.timestamp).toLocaleDateString();
+      if (!grouped[date]) grouped[date] = [];
+      grouped[date].push(event);
+    });
+    setGroupedByDate(grouped);
+  }, [timeline]);
+
+  // Also show alerts as timeline events
+  const alertEvents = alerts.map(alert => ({
+    id: `alert-${alert.id}`,
+    alertId: alert.id,
+    type: 'created' as const,
+    timestamp: alert.firstSeen,
+    details: { severity: alert.severity, rule: alert.ruleName },
+  }));
+
+  const allEvents = [...timeline, ...alertEvents].sort((a, b) =>
+    new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+  );
+
+  const groupedAll = React.useMemo(() => {
+    const grouped: Record<string, typeof allEvents> = {};
+    allEvents.forEach(event => {
+      const date = new Date(event.timestamp).toLocaleDateString(undefined, {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
+      });
+      if (!grouped[date]) grouped[date] = [];
+      grouped[date].push(event);
+    });
+    return grouped;
+  }, [allEvents]);
+
+  const formatTime = (timestamp: string) => {
+    return new Date(timestamp).toLocaleTimeString(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  };
+
+  const formatFullDate = (timestamp: string) => {
+    return new Date(timestamp).toLocaleDateString(undefined, {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    });
+  };
+
+  if (allEvents.length === 0) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-8" role="status">
+        <div className="text-center">
+          <Clock className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-4" aria-hidden="true" />
+          <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">No timeline events</h3>
+          <p className="text-slate-500 dark:text-slate-400">Select an alert or adjust filters to see timeline activity</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto p-4" role="region" aria-label="Alert timeline" tabIndex={0}>
+      <div className="max-w-3xl mx-auto">
+        <div className="relative">
+          {/* Vertical line */}
+          <div className="absolute left-6 top-0 bottom-0 w-0.5 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+
+          {Object.entries(groupedAll).map(([date, events]) => (
+            <div key={date} className="space-y-4">
+              {/* Date header */}
+              <div className="relative flex items-center mb-4">
+                <div className="absolute left-6 w-2 h-2 rounded-full bg-primary-600 border-2 border-white dark:border-dark-bg z-10" aria-hidden="true" />
+                <div className="ml-14 px-3 py-1 bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 text-sm font-medium rounded-full">
+                  {date}
+                </div>
+              </div>
+
+              {/* Events */}
+              <div className="ml-14 space-y-3">
+                {events.map((event, index) => (
+                  <TimelineEvent
+                    key={`${event.id}-${index}`}
+                    event={event}
+                    alerts={alerts}
+                    onSelectAlert={onSelectAlert}
+                    isLast={index === events.length - 1}
+                    formatTime={formatTime}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface TimelineEventProps {
+  event: AlertTimelineEvent & { alertId?: string };
+  alerts: Alert[];
+  onSelectAlert: (alert: Alert | null) => void;
+  isLast: boolean;
+  formatTime: (timestamp: string) => string;
+}
+
+function TimelineEvent({ event, alerts, onSelectAlert, isLast, formatTime }: TimelineEventProps) {
+  const [expanded, setExpanded] = useState(false);
+  const alert = alerts.find(a => a.id === event.alertId);
+  const isAlertEvent = event.id.startsWith('alert-');
+
+  const getSeverityColor = (severity?: string) => {
+    return severityColors[severity as keyof typeof severityColors] || severityColors.info;
+  };
+
+  return (
+    <div className="relative" role="listitem">
+      {/* Connector line */}
+      {!isLast && (
+        <div className="absolute left-6 top-8 bottom-0 w-0.5 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
+      )}
+
+      <div className="ml-14 relative">
+        {/* Event marker */}
+        <div className="absolute left-6 -translate-x-1/2 top-1 flex-shrink-0">
+          <div className="w-3 h-3 rounded-full border-2 border-white dark:border-dark-bg z-10"
+            style={{ backgroundColor: isAlertEvent ? '#ef4444' : '#3b82f6' }}
+            aria-hidden="true"
+          />
+        </div>
+
+        {/* Event card */}
+        <div
+          className="bg-white dark:bg-dark-card border border-slate-200 dark:border-dark-border rounded-lg p-4 hover:shadow-md transition-shadow cursor-pointer"
+          onClick={() => alert && onSelectAlert(alert)}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); alert && onSelectAlert(alert); } }}
+          tabIndex={0}
+          role="button"
+          aria-label={isAlertEvent ? `Alert: ${alert?.title}` : eventLabels[event.type]}
+          aria-expanded={expanded}
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex-shrink-0 mt-0.5" aria-hidden="true">
+              {eventIcons[event.type]}
+            </div>
+
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <h4 className="font-medium text-slate-900 dark:text-white">
+                  {isAlertEvent ? alert?.title : eventLabels[event.type]}
+                </h4>
+                {isAlertEvent && alert && (
+                  <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${getSeverityColor(alert.severity)}`}>
+                    {alert.severity}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-4 mt-1 text-sm text-slate-500 dark:text-slate-400">
+                <span className="flex items-center gap-1">
+                  <Clock className="w-3 h-3" aria-hidden="true" />
+                  {formatTime(event.timestamp)}
+                </span>
+                {event.user && (
+                  <span className="flex items-center gap-1">
+                    <User className="w-3 h-3" aria-hidden="true" />
+                    {event.user}
+                  </span>
+                )}
+                {isAlertEvent && alert && (
+                  <span className="flex items-center gap-1">
+                    <Tag className="w-3 h-3" aria-hidden="true" />
+                    {alert.ruleName}
+                  </span>
+                )}
+              </div>
+
+              {expanded && (
+                <div className="mt-3 pt-3 border-t border-slate-200 dark:border-dark-border space-y-2">
+                  {isAlertEvent && alert && (
+                    <>
+                      <div className="text-sm">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">Description: </span>
+                        <span className="text-slate-600 dark:text-slate-400">{alert.description}</span>
+                      </div>
+                      <div className="text-sm">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">Source: </span>
+                        <span className="text-slate-600 dark:text-slate-400 font-mono">{alert.source}</span>
+                      </div>
+                      <div className="text-sm">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">Source IP: </span>
+                        <span className="text-slate-600 dark:text-slate-400 font-mono">{alert.sourceIp || '—'}</span>
+                      </div>
+                      <div className="text-sm">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">Dest IP: </span>
+                        <span className="text-slate-600 dark:text-slate-400 font-mono">{alert.destIp || '—'}</span>
+                      </div>
+                      <div className="text-sm">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">MITRE Techniques: </span>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {alert.mitreTechniques.map(t => (
+                            <span key={t.id} className="px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 rounded">
+                              <a href={t.url} target="_blank" rel="noopener noreferrer" className="text-primary-600 dark:text-primary-400 hover:underline">
+                                {t.id}: {t.name}
+                              </a>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {!isAlertEvent && (
+                    <div className="text-sm text-slate-600 dark:text-slate-400">
+                      <pre className="whitespace-pre-wrap font-mono text-xs bg-slate-50 dark:bg-slate-800 p-2 rounded">
+                        {JSON.stringify(event.details, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}
+              className="flex-shrink-0 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label={expanded ? 'Collapse event details' : 'Expand event details'}
+            >
+              {expanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+import React from 'react';

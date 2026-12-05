@@ -1,0 +1,161 @@
+# LoL Coach - System Architecture
+
+## Overview
+Data-driven League of Legends coaching system with specialized subagents, live client integration, replay analysis, and structured curriculum.
+
+## High-Level Data Flow
+
+```
+┌─────────────┐     ┌─────────────┐     ┌─────────────────┐
+│   Player    │────▶│  Assessment │────▶│  Phase Router   │
+│  (Replays,  │     │  (VOD Review│     │  (early_game,   │
+│   LCU,      │     │   + Live    │     │   macro,        │
+│   OP.GG)    │     │   1v1)      │     │   itemization,  │
+└─────────────┘     └─────────────┘     │   mental,       │
+                                        │   draft,        │
+                                        │   vod_review)   │
+                                        └────────┬────────┘
+                                                 │
+                    ┌────────────────────────────┼────────────────────────────┐
+                    ▼                            ▼                            ▼
+            ┌───────────────┐            ┌───────────────┐            ┌───────────────┐
+            │ Early Game    │            │ Macro         │            │ Itemization   │
+            │ Coach         │            │ Coach         │            │ Coach         │
+            └───────┬───────┘            └───────┬───────┘            └───────┬───────┘
+                    │                            │                            │
+                    ▼                            ▼                            ▼
+            ┌───────────────┐            ┌───────────────┐            ┌───────────────┐
+            │ Mental        │            │ Draft         │            │ VOD Review    │
+            │ Coach         │            │ Coach         │            │ Coach         │
+            └───────┬───────┘            └───────┬───────┘            └───────┬───────┘
+                    │                            │                            │
+                    └────────────────────────────┼────────────────────────────┘
+                                                 ▼
+                                        ┌───────────────┐
+                                        │ Finding       │
+                                        │ Aggregator    │
+                                        └───────┬───────┘
+                                                │
+                                                ▼
+                                        ┌───────────────┐
+                                        │ Report        │
+                                        │ Generator     │
+                                        └───────┬───────┘
+                                                │
+                                                ▼
+                                        ┌───────────────┐
+                                        │ Action Plan   │
+                                        │ + Progress    │
+                                        │   Tracker     │
+                                        └───────────────┘
+```
+
+## Component Details
+
+### 1. Data Layer (`data/`)
+| File | Purpose | Source |
+|------|---------|--------|
+| `champions.json` | Champion metadata (stats, abilities, scaling) | Data Dragon API |
+| `items.json` | Full item database (stats, passives, actives, build paths) | Data Dragon API |
+| `runes.json` | Keystone + minor rune trees, per-champion recommendations | Data Dragon API |
+| `matchups.csv` | Winrate/difficulty per matchup (5000+ games each) | OP.GG API |
+| `patch.json` | Current version, hotfixes, deprecated items | Data Dragon + Patch Notes |
+
+### 2. Coach Subagents (`coaches/`)
+Each subagent is a specialized prompt with defined tools:
+
+| Coach | Specialty | Input Tools | Output Schema |
+|-------|-----------|-------------|---------------|
+| `early-game-coach` | Laning 0-14 min: CS, trading, wave, level spikes | `lcu.py`, `replay.py`, `porofessor.py` | `cs_diff_per_wave`, `trade_efficiency`, `wave_state_control` |
+| `macro-coach` | Rotations, objectives, vision, shotcalling | `replay.py`, `opgg.py` | `rotation_timing`, `objective_control%`, `side_lane_assignment` |
+| `itemization-coach` | Mythic/legendary paths, situational, runes | `validate-build.py`, `items.json`, `runes.json` | `core_build`, `situational_options`, `powerspike_timings` |
+| `mental-coach` | Tilt detection, focus, pressure, routines | `tilt-detect.py` | `tilt_triggers`, `reset_protocol`, `pre_game_routine` |
+| `draft-coach` | Pick/ban, counterpicks, flex, team comps | `porofessor.py`, `opgg.py`, `patch.json` | `priority_picks`, `ban_targets`, `flex_strategies` |
+| `vod-review-coach` | Replay analysis, error categorization, pro comparison | `replay.py`, `validate-scope.py` | `timestamped_findings`, `pro_benchmark_diff`, `drill_prescriptions` |
+
+### 3. External Integrations (`tools/`)
+
+#### LCU API Wrapper (`tools/lcu.py`)
+- **Endpoints**: `/lol-champ-select/v1/session`, `/lol-gameflow/v1/gameflow-phase`, `/lol-match-history/v1/...`, `/lol-ranked/v1/...`
+- **Access**: Read-only during ranked; read-write in Practice Tool
+- **Rate Limit**: 100 req/min
+- **Fallback**: Porofessor pre-game snapshot
+
+#### Porofessor (`tools/porofessor.py`)
+- Real-time opponent analytics overlay
+- Features: Import runes/builds, opponent winrates, jungle tracking, ward timing
+- Cache TTL: 300s
+
+#### OP.GG (`tools/opgg.py`)
+- Historical trends & macro stats
+- Data: CS/min trend, vision score trend, damage share, kill participation
+- Cache TTL: 3600s
+
+#### Replay Parser (`tools/replay.py`)
+- Parses `.rofl` League replay files
+- Output: JSONL timeline (1 event/line)
+- Events: position, ability_cast, item_purchase, ward_placed, kill, objective, level_up
+
+### 4. Validation Hooks (`.claude/hooks/`)
+| Hook | Trigger | Action | Blocks |
+|------|---------|--------|--------|
+| `validate_scope.py` | PreToolUse (*coach*) | Champion/role/elo/patch in scope.txt | Yes |
+| `validate_patch.py` | PreToolUse (*itemization*) | Items/runes exist in current patch | Yes |
+| `validate_spoilers.py` | PreToolUse (*vod_review*) | Mask pro play results until revealed | Transform |
+| `log_session.py` | PostToolUse (*) | JSONL logging to `logs/operations.jsonl` | No |
+| `validate_opsec_output.py` | PostToolUse (*) | Defang summoner names, IPs, account IDs | No |
+
+### 5. Output & Storage
+
+#### Findings Database (`findings.db` - SQLite)
+```sql
+CREATE TABLE findings (
+    id TEXT PRIMARY KEY,
+    session_id TEXT,
+    timestamp TEXT,
+    coach TEXT,
+    phase TEXT,
+    category TEXT,
+    severity TEXT,
+    title TEXT,
+    description TEXT,
+    evidence_ref TEXT,
+    impact TEXT,
+    drill_name TEXT,
+    drill_description TEXT,
+    status TEXT DEFAULT 'open',
+    created_at TEXT,
+    resolved_at TEXT
+);
+```
+
+#### JSONL Logs (`logs/operations.jsonl`)
+```json
+{"ts": "2026-11-21T10:30:00Z", "coach": "early-game-coach", "phase": "early_game", "technique": "WAVE_MGMT_01", "champion": "Jinx", "elo": "Diamond", "finding_id": "FG-20261121-001", "severity": "high", "msg": "Failed to freeze wave at level 3"}
+```
+
+#### Reports (`reports/`)
+- `session_summary.md` - Per-session findings + drills
+- `progress_report.md` - Weekly radar chart + elo delta + confidence interval
+- `peak_performance_plan.md` - Tournament prep packet
+
+## Session Phases (90 min total)
+
+| Phase | Duration | Coach | Focus |
+|-------|----------|-------|-------|
+| Assessment | 15 min | VOD Review + Mental | Baseline metrics, champion pool, tilt triggers |
+| Fundamentals | 30 min | Early Game | CSing, trading, wave, vision basics |
+| Advanced | 30 min | Macro + Role-specific | Jungle tracking, roaming, objectives, side lanes |
+| Peak Performance | 15 min | Draft + Mental | Draft sim, clutch scenarios, pressure drills |
+
+## Security & Privacy
+- **No PII Storage**: Summoner names hashed, IPs never stored
+- **LCU Read-Only**: During live ranked games
+- **Pro Play Spoilers**: Masked until explicit reveal
+- **API Keys**: Environment variables only, never in code
+
+## Scalability
+- Subagents run in parallel per phase
+- Replay parsing async, cached results
+- Database indexed by session_id, coach, phase, severity
+- Hook overhead < 50ms per tool call

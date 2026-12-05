@@ -1,0 +1,186 @@
+//! AF_XDP capture backend
+
+#[cfg(feature = "xdp")]
+use {
+    anyhow::{anyhow, Result},
+    bytes::BytesMut,
+    netsword_config::CaptureConfig,
+    nix::sys::socket::{socket, AddressFamily, SockType, SockFlag},
+    std::os::fd::AsRawFd,
+    std::sync::Arc,
+    tokio::sync::mpsc,
+    xdp::{Socket, SocketConfig, UmemConfig},
+    crate::{CaptureBackend, PacketMeta, PacketDesc, PacketRing, Umem},
+};
+
+#[cfg(feature = "xdp")]
+pub struct XdpBackend {
+    socket: Option<Socket>,
+    ring: Option<PacketRing>,
+    config: CaptureConfig,
+    interface_index: u32,
+    queue_id: u32,
+}
+
+#[cfg(feature = "xdp")]
+impl XdpBackend {
+    pub fn new(config: &CaptureConfig) -> Result<Self> {
+        let interface_index = get_interface_index(&config.interface)?;
+        let queue_id = config.queue_id;
+
+        Ok(Self {
+            socket: None,
+            ring: None,
+            config: config.clone(),
+            interface_index,
+            queue_id,
+        })
+    }
+
+    fn create_umem(&self) -> Result<Umem> {
+        Umem::new(
+            self.config.num_frames,
+            self.config.frame_size,
+            XDP_HEADROOM,
+        )
+    }
+
+    fn create_socket(&mut self, umem: &mut Umem) -> Result<Socket> {
+        let socket = Socket::new(
+            self.interface_index,
+            self.queue_id,
+            &mut umem.fill_ring,
+            &mut umem.comp_ring,
+            &mut umem.rx,
+            &mut umem.tx,
+            SocketConfig::default(),
+        )?;
+
+        Ok(socket)
+    }
+}
+
+#[cfg(feature = "xdp")]
+#[async_trait::async_trait]
+impl CaptureBackend for XdpBackend {
+    async fn start(&mut self) -> Result<()> {
+        let mut umem = self.create_umem()?;
+
+        // Pre-fill fill ring
+        let addrs: Vec<u64> = umem.free_list.drain(..).collect();
+        umem.fill_ring.produce(&addrs);
+
+        let socket = self.create_socket(&mut umem)?;
+
+        // Bind to interface
+        socket.bind(self.interface_index, self.queue_id)?;
+
+        self.socket = Some(socket);
+        self.ring = Some(PacketRing {
+            umem,
+            rx: std::mem::take(&mut socket.rx),
+            tx: std::mem::take(&mut socket.tx),
+            fill: std::mem::take(&mut socket.fill_ring),
+            comp: std::mem::take(&mut socket.comp_ring),
+        });
+
+        tracing::info!(
+            "AF_XDP socket bound to interface {} queue {}",
+            self.config.interface,
+            self.queue_id
+        );
+
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        if let Some(socket) = self.socket.take() {
+            socket.close()?;
+        }
+        self.ring = None;
+        Ok(())
+    }
+
+    async fn receive(&mut self, buffers: &mut [BytesMut]) -> Result<usize> {
+        let Some(socket) = &self.socket else {
+            return Ok(0);
+        };
+        let Some(ring) = &mut self.ring else {
+            return Ok(0);
+        };
+
+        // Poll for packets
+        let mut descs = vec![PacketDesc::new(); 64];
+        let count = ring.rx.consume(&mut descs);
+
+        if count == 0 {
+            // No packets, try to refill fill ring
+            refill_fill_ring(&mut ring.umem, &mut ring.fill);
+            return Ok(0);
+        }
+
+        // Process received packets
+        let mut received = 0;
+        for i in 0..count {
+            let desc = descs[i];
+            if let Some(frame) = ring.umem.get_frame(desc.addr) {
+                let len = desc.len as usize;
+                if len > 0 && len <= frame.len() {
+                    buffers[received].extend_from_slice(&frame[..len]);
+                    received += 1;
+                    if received >= buffers.len() {
+                        break;
+                    }
+                }
+                // Return frame to free list for reuse
+                ring.umem.free_frame(desc.addr);
+            }
+        }
+
+        // Refill fill ring with freed frames
+        refill_fill_ring(&mut ring.umem, &mut ring.fill);
+
+        // Wake up kernel if needed
+        if ring.fill.needs_wakeup() {
+            socket.wake()?;
+        }
+
+        Ok(received)
+    }
+
+    fn stats(&self) -> crate::CaptureStats {
+        crate::CaptureStats::default()
+    }
+
+    fn interface_index(&self) -> u32 {
+        self.interface_index
+    }
+}
+
+const XDP_HEADROOM: usize = 256;
+
+fn refill_fill_ring(umem: &mut Umem, fill_ring: &mut crate::FillRing) {
+    let addrs: Vec<u64> = umem.free_list.drain(..).collect();
+    if !addrs.is_empty() {
+        fill_ring.produce(&addrs);
+    }
+}
+
+fn get_interface_index(name: &str) -> Result<u32> {
+    use std::fs;
+    let path = format!("/sys/class/net/{}/ifindex", name);
+    let content = fs::read_to_string(path)
+        .map_err(|_| anyhow!("Interface {} not found", name))?;
+    content.trim().parse()
+        .map_err(|_| anyhow!("Invalid ifindex for {}", name))
+}
+
+#[cfg(not(feature = "xdp"))]
+pub struct XdpBackend;
+
+#[cfg(not(feature = "xdp"))]
+impl XdpBackend {
+    pub fn new(_config: &CaptureConfig) -> Result<Self> {
+        Err(anyhow::anyhow!("XDP feature not enabled"))
+    }
+}

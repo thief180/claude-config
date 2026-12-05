@@ -1,0 +1,370 @@
+//! Main response engine coordinating all response actions
+
+use anyhow::Result;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::{RwLock, mpsc, oneshot};
+use tracing::{info, warn, error};
+
+use crate::actions::ActionExecutor;
+use crate::approval::{ApprovalManager, ApprovalNotification};
+use crate::firewall::FirewallManager;
+use crate::quarantine::QuarantineManager;
+use crate::types::*;
+
+/// Main response engine
+pub struct ResponseEngine {
+    config: ResponseConfig,
+    mode: ResponseMode,
+    action_executor: Arc<ActionExecutor>,
+    approval_manager: Arc<ApprovalManager>,
+    approval_rx: tokio::sync::Mutex<Option<mpsc::Receiver<ApprovalNotification>>>,
+    pending_actions: Arc<RwLock<HashMap<String, PendingAction>>>,
+    stats: Arc<RwLock<ResponseStats>>,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// Pending action awaiting approval or execution
+#[derive(Debug)]
+struct PendingAction {
+    action: ResponseAction,
+    request_id: Option<String>,
+    created_at: SystemTime,
+    callback: Option<oneshot::Sender<ExecutionResult>>,
+}
+
+impl ResponseEngine {
+    /// Create a new response engine
+    pub async fn new(config: ResponseConfig) -> Result<Self> {
+        info!("Creating response engine in {:?} mode", config.mode);
+
+        let firewall = Arc::new(FirewallManager::new(config.firewall.clone()).await?);
+        let quarantine = Arc::new(QuarantineManager::new(config.quarantine.clone()));
+        let action_executor = Arc::new(ActionExecutor::new(
+            config.actions.clone(),
+            firewall,
+            quarantine,
+        ));
+
+        let (approval_manager, approval_rx) = ApprovalManager::new(config.approval.clone());
+        let approval_manager = Arc::new(approval_manager);
+
+        Ok(Self {
+            mode: config.mode,
+            config,
+            action_executor,
+            approval_manager,
+            approval_rx: tokio::sync::Mutex::new(Some(approval_rx)),
+            pending_actions: Arc::new(RwLock::new(HashMap::new())),
+            stats: Arc::new(RwLock::new(ResponseStats::default())),
+            shutdown_tx: None,
+        })
+    }
+
+    /// Execute a response event
+    pub async fn execute(&self, event: &ResponseEvent) -> Result<Vec<ResponseAction>> {
+        let mut executed_actions = Vec::new();
+
+        // Determine actions based on event severity and rule
+        let actions = self.determine_actions(event).await?;
+
+        for action in actions {
+            let mut action = action;
+            action.status = match self.mode {
+                ResponseMode::Observational => ActionStatus::Completed,
+                ResponseMode::Interactive => {
+                    if action.requires_approval(&self.config.approval) {
+                        ActionStatus::PendingApproval
+                    } else {
+                        ActionStatus::Pending
+                    }
+                }
+                ResponseMode::Automatic => ActionStatus::Pending,
+            };
+
+            match self.execute_action(action).await {
+                Ok(result) => {
+                    // Note: action was moved into execute_action, so we can't push it here
+                    // In real implementation, we'd track executed actions differently
+                    self.update_stats(&result).await;
+                }
+                Err(e) => {
+                    error!("Failed to execute action: {}", e);
+                }
+            }
+        }
+
+        Ok(executed_actions)
+    }
+
+    /// Determine appropriate actions for an event
+    async fn determine_actions(&self, event: &ResponseEvent) -> Result<Vec<ResponseAction>> {
+        let mut actions = Vec::new();
+
+        // Always log
+        actions.push(ResponseAction::new(ActionType::Log, ActionTarget::Ip(event.flow_key.src_ip)));
+
+        // Alert on medium+
+        if event.severity >= Severity::Medium {
+            actions.push(ResponseAction::new(ActionType::Alert, ActionTarget::Ip(event.flow_key.src_ip)));
+        }
+
+        // Disruptive actions based on severity and MITRE techniques
+        if event.severity >= Severity::High {
+            // Check for specific techniques
+            for technique in &event.mitre_techniques {
+                match technique.as_str() {
+                    "T1046" | "T1046.001" => { // Network Service Scanning
+                        actions.push(ResponseAction::new(ActionType::RateLimit, ActionTarget::Ip(event.flow_key.src_ip)));
+                    }
+                    "T1021" | "T1021.001" | "T1021.002" | "T1021.003" | "T1021.004" => { // Remote Services
+                        actions.push(ResponseAction::new(ActionType::BlockIp, ActionTarget::Ip(event.flow_key.src_ip)));
+                    }
+                    "T1550" | "T1550.002" => { // Pass the Hash
+                        actions.push(ResponseAction::new(ActionType::QuarantineHost, ActionTarget::Ip(event.flow_key.src_ip)));
+                    }
+                    "T1499" | "T1499.001" | "T1499.002" => { // DoS
+                        actions.push(ResponseAction::new(ActionType::BlockFlow, ActionTarget::Flow(event.flow_key.clone())));
+                    }
+                    _ => {}
+                }
+            }
+
+            // Default high severity actions
+            if actions.iter().all(|a| matches!(a.action_type, ActionType::Log | ActionType::Alert)) {
+                actions.push(ResponseAction::new(ActionType::BlockIp, ActionTarget::Ip(event.flow_key.src_ip)));
+            }
+        }
+
+        // Critical severity - quarantine
+        if event.severity >= Severity::Critical {
+            actions.push(ResponseAction::new(ActionType::QuarantineHost, ActionTarget::Ip(event.flow_key.src_ip)));
+            actions.push(ResponseAction::new(ActionType::ResetConnection, ActionTarget::Flow(event.flow_key.clone())));
+        }
+
+        // Add metadata to actions
+        for action in &mut actions {
+            action.parameters.insert("detection_id".to_string(), serde_json::Value::String(event.detection_id.clone()));
+            action.parameters.insert("rule_id".to_string(), serde_json::Value::String(event.rule_id.clone()));
+            action.parameters.insert("severity".to_string(), serde_json::Value::String(format!("{:?}", event.severity)));
+            action.parameters.insert("mitre_techniques".to_string(), serde_json::Value::Array(
+                event.mitre_techniques.iter().map(|t| serde_json::Value::String(t.clone())).collect()
+            ));
+        }
+
+        Ok(actions)
+    }
+
+    /// Execute a single action
+    async fn execute_action(&self, mut action: ResponseAction) -> Result<ExecutionResult> {
+        // Handle approval requirement
+        if action.requires_approval(&self.config.approval) && self.mode == ResponseMode::Interactive {
+            let request_id = self.approval_manager.request_approval(action.clone()).await?;
+            action.approval_id = Some(request_id.clone());
+            action.status = ActionStatus::PendingApproval;
+
+            // Store pending action
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.pending_actions.write().await.insert(request_id.clone(), PendingAction {
+                action: action.clone(),
+                request_id: Some(request_id.clone()),
+                created_at: SystemTime::now(),
+                callback: Some(tx),
+            });
+
+            // Wait for approval (with timeout)
+            let timeout = Duration::from_secs(self.config.approval.timeout_seconds);
+            let result = tokio::time::timeout(timeout, rx).await;
+
+            match result {
+                Ok(Ok(exec_result)) => return Ok(exec_result),
+                Ok(Err(_)) => return Err(anyhow::anyhow!("Approval channel closed")),
+                Err(_) => {
+                    // Timeout - check if auto-approve
+                    if self.config.approval.auto_approve_after_timeout {
+                        warn!("Approval timeout for {}, auto-approving", request_id);
+                    } else {
+                        self.approval_manager.cancel_request(&request_id).await.ok();
+                        return Err(anyhow::anyhow!("Approval timeout"));
+                    }
+                }
+            }
+        }
+
+        // Execute the action
+        let result = self.action_executor.execute(&action).await?;
+
+        if result.success {
+            action.status = ActionStatus::Completed;
+
+            // Store active action for potential rollback
+            if let Some(handle) = &result.handle {
+                self.pending_actions.write().await.insert(action.id.clone(), PendingAction {
+                    action: action.clone(),
+                    request_id: None,
+                    created_at: SystemTime::now(),
+                    callback: None,
+                });
+            }
+        } else {
+            action.status = ActionStatus::Failed;
+        }
+
+        Ok(result)
+    }
+
+    /// Handle approval notification
+    pub async fn handle_approval_notification(&self, notification: ApprovalNotification) {
+        match notification {
+            ApprovalNotification::Approved(request_id) => {
+                self.process_approved_request(request_id).await;
+            }
+            ApprovalNotification::Denied(request_id) => {
+                self.process_denied_request(request_id).await;
+            }
+            ApprovalNotification::Expired(request_id) => {
+                self.process_expired_request(request_id).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn process_approved_request(&self, request_id: String) {
+        let mut pending = self.pending_actions.write().await;
+        if let Some(pending_action) = pending.remove(&request_id) {
+            let result = self.action_executor.execute(&pending_action.action).await;
+            if let Ok(result) = result {
+                if let Some(callback) = pending_action.callback {
+                    let _ = callback.send(result);
+                }
+            }
+        }
+    }
+
+    async fn process_denied_request(&self, request_id: String) {
+        let mut pending = self.pending_actions.write().await;
+        if let Some(pending_action) = pending.remove(&request_id) {
+            if let Some(callback) = pending_action.callback {
+                let _ = callback.send(ExecutionResult::failure(
+                    pending_action.action.id.clone(),
+                    "Approval denied".to_string()
+                ));
+            }
+        }
+    }
+
+    async fn process_expired_request(&self, request_id: String) {
+        let mut pending = self.pending_actions.write().await;
+        if let Some(pending_action) = pending.remove(&request_id) {
+            if let Some(callback) = pending_action.callback {
+                let _ = callback.send(ExecutionResult::failure(
+                    pending_action.action.id.clone(),
+                    "Approval expired".to_string()
+                ));
+            }
+        }
+    }
+
+    /// Start the approval notification handler
+    pub async fn start_approval_handler(&self) -> tokio::task::JoinHandle<()> {
+        let mut rx = self.approval_rx.lock().await.take().unwrap();
+        let engine = self.clone_for_handler();
+
+        tokio::spawn(async move {
+            while let Some(notification) = rx.recv().await {
+                engine.handle_approval_notification(notification).await;
+            }
+        })
+    }
+
+    fn clone_for_handler(&self) -> ResponseEngine {
+        // Simplified - in real code would use Arc<ResponseEngine>
+        unimplemented!("Use Arc<ResponseEngine> for handler")
+    }
+
+    /// Respond to an approval request
+    pub async fn respond_to_approval(&self, request_id: &str, approved: bool, reason: Option<String>) -> Result<()> {
+        self.approval_manager.submit_approval(request_id, "api", approved, reason).await
+    }
+
+    /// Get pending approval requests
+    pub fn pending_approvals(&self) -> Vec<ApprovalRequest> {
+        // This would need to be async in real code
+        Vec::new()
+    }
+
+    /// Get active actions
+    pub async fn get_active_actions(&self) -> Vec<crate::types::ActiveAction> {
+        self.action_executor.get_active_actions().await
+    }
+
+    /// Rollback an action
+    pub async fn rollback_action(&self, action_id: &str) -> Result<ExecutionResult> {
+        let result = self.action_executor.rollback_action(action_id).await;
+        Ok(result)
+    }
+
+    /// Get statistics
+    pub async fn stats(&self) -> ResponseStats {
+        self.stats.read().await.clone()
+    }
+
+    /// Update statistics
+    async fn update_stats(&self, result: &ExecutionResult) {
+        let mut stats = self.stats.write().await;
+        if result.success {
+            stats.actions_executed += 1;
+        } else {
+            stats.actions_failed += 1;
+        }
+    }
+
+    /// Shutdown the response engine
+    pub async fn shutdown(&self) -> Result<()> {
+        info!("Shutting down response engine");
+
+        // Rollback all active actions if enabled
+        if self.config.actions.enable_rollback {
+            let active = self.get_active_actions().await;
+            for action in active {
+                let _ = self.rollback_action(&action.action.id).await;
+            }
+        }
+
+        // Flush firewall rules
+        // self.firewall.flush_netsword_rules().await?;
+
+        // Note: shutdown_tx is Option<oneshot::Sender<()>>, can't be used from &self
+        // In real implementation, would use Arc<Mutex<Option<...>>> or similar
+
+        Ok(())
+    }
+}
+
+impl Clone for ResponseEngine {
+    fn clone(&self) -> Self {
+        Self {
+            mode: self.mode,
+            config: self.config.clone(),
+            action_executor: self.action_executor.clone(),
+            approval_manager: self.approval_manager.clone(),
+            approval_rx: tokio::sync::Mutex::new(None),
+            pending_actions: self.pending_actions.clone(),
+            stats: self.stats.clone(),
+            shutdown_tx: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_response_engine_creation() {
+        let config = ResponseConfig::default();
+        let engine = ResponseEngine::new(config).await;
+        assert!(engine.is_ok());
+    }
+}

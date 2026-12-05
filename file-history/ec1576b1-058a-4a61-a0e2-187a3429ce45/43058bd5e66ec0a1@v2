@@ -1,0 +1,453 @@
+"""
+Attribution Modeling - Multi-touch attribution for perfume marketing
+Tracks customer journey from discovery to purchase across touchpoints
+"""
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+from analytics.performance_tracker import PerformanceTracker
+from content.scheduler.content_calendar import ContentCalendar, PostStatus
+from instagram.client import InstagramGraphClient
+from instagram.rate_limiter import RateLimiter
+
+
+class TouchpointType(str, Enum):
+    ORGANIC_POST = "organic_post"
+    ORGANIC_REEL = "organic_reel"
+    ORGANIC_STORY = "organic_story"
+    ORGANIC_CAROUSEL = "organic_carousel"
+    PAID_AD = "paid_ad"
+    INFLUENCER_POST = "influencer_post"
+    UGC_MENTION = "ugc_mention"
+    PROFILE_VISIT = "profile_visit"
+    WEBSITE_CLICK = "website_click"
+    EMAIL_SIGNUP = "email_signup"
+    PURCHASE = "purchase"
+
+
+class AttributionModel(str, Enum):
+    FIRST_TOUCH = "first_touch"
+    LAST_TOUCH = "last_touch"
+    LINEAR = "linear"
+    TIME_DECAY = "time_decay"
+    POSITION_BASED = "position_based"  # U-shaped: 40% first, 40% last, 20% middle
+    DATA_DRIVEN = "data_driven"
+
+
+@dataclass
+class Touchpoint:
+    id: str
+    user_id: str  # Hashed/anonymized
+    type: TouchpointType
+    timestamp: datetime
+    content_id: str | None = None  # Post ID
+    campaign_id: str | None = None
+    fragrance_id: str | None = None
+    pillar: str | None = None
+    value: float = 0.0  # Attributed revenue value
+    metadata: dict = field(default_factory=dict)
+
+
+class CustomerJourney(BaseModel):
+    user_id: str
+    touchpoints: list[Touchpoint] = Field(default_factory=list)
+    first_touch_at: datetime | None = None
+    last_touch_at: datetime | None = None
+    conversion_at: datetime | None = None
+    conversion_value: float = 0.0
+    converted: bool = False
+    attributed_touchpoints: dict[str, float] = Field(default_factory=dict)  # touchpoint_id -> credit
+
+
+class AttributionResult(BaseModel):
+    model: AttributionModel
+    period_start: datetime
+    period_end: datetime
+    total_conversions: int
+    total_revenue: float
+    touchpoint_credits: dict[TouchpointType, float] = Field(default_factory=dict)
+    content_credits: dict[str, float] = Field(default_factory=dict)  # post_id -> credit
+    campaign_credits: dict[str, float] = Field(default_factory=dict)
+    fragrance_credits: dict[str, float] = Field(default_factory=dict)
+    pillar_credits: dict[str, float] = Field(default_factory=dict)
+    roas_by_channel: dict[str, float] = Field(default_factory=dict)
+
+
+class AttributionEngine:
+    def __init__(
+        self,
+        calendar: ContentCalendar,
+        tracker: PerformanceTracker,
+        client: InstagramGraphClient,
+        rate_limiter: RateLimiter,
+    ):
+        self.calendar = calendar
+        self.tracker = tracker
+        self.client = client
+        self.rate_limiter = rate_limiter
+        self.journeys: dict[str, CustomerJourney] = {}
+        self._touchpoint_buffer: list[Touchpoint] = []
+
+    def record_touchpoint(
+        self,
+        user_id: str,
+        touchpoint_type: TouchpointType,
+        timestamp: datetime | None = None,
+        content_id: str | None = None,
+        campaign_id: str | None = None,
+        fragrance_id: str | None = None,
+        pillar: str | None = None,
+        metadata: dict | None = None,
+    ) -> Touchpoint:
+        """Record a customer touchpoint"""
+        tp = Touchpoint(
+            id=str(uuid.uuid4())[:12],
+            user_id=self._hash_user_id(user_id),
+            type=touchpoint_type,
+            timestamp=timestamp or datetime.utcnow(),
+            content_id=content_id,
+            campaign_id=campaign_id,
+            fragrance_id=fragrance_id,
+            pillar=pillar,
+            metadata=metadata or {},
+        )
+
+        # Add to journey
+        user_hash = tp.user_id
+        if user_hash not in self.journeys:
+            self.journeys[user_hash] = CustomerJourney(user_id=user_hash)
+
+        journey = self.journeys[user_hash]
+        journey.touchpoints.append(tp)
+        journey.touchpoints.sort(key=lambda x: x.timestamp)
+
+        if not journey.first_touch_at or tp.timestamp < journey.first_touch_at:
+            journey.first_touch_at = tp.timestamp
+        journey.last_touch_at = tp.timestamp
+
+        self._touchpoint_buffer.append(tp)
+        return tp
+
+    def record_conversion(
+        self,
+        user_id: str,
+        value: float,
+        timestamp: datetime | None = None,
+        metadata: dict | None = None,
+    ) -> CustomerJourney:
+        """Record a conversion (purchase)"""
+        user_hash = self._hash_user_id(user_id)
+        if user_hash not in self.journeys:
+            self.journeys[user_hash] = CustomerJourney(user_id=user_hash)
+
+        journey = self.journeys[user_hash]
+        journey.converted = True
+        journey.conversion_at = timestamp or datetime.utcnow()
+        journey.conversion_value = value
+
+        # Add purchase touchpoint
+        purchase_tp = Touchpoint(
+            id=str(uuid.uuid4())[:12],
+            user_id=user_hash,
+            type=TouchpointType.PURCHASE,
+            timestamp=journey.conversion_at,
+            value=value,
+            metadata=metadata or {},
+        )
+        journey.touchpoints.append(purchase_tp)
+
+        return journey
+
+    def _hash_user_id(self, user_id: str) -> str:
+        """Hash user ID for privacy"""
+        import hashlib
+        return hashlib.sha256(user_id.encode()).hexdigest()[:16]
+
+    def calculate_attribution(
+        self,
+        model: AttributionModel = AttributionModel.DATA_DRIVEN,
+        period_days: int = 30,
+    ) -> AttributionResult:
+        """Calculate attribution for all journeys in period"""
+        since = datetime.utcnow() - timedelta(days=period_days)
+
+        # Filter journeys with conversions in period
+        converting_journeys = [
+            j for j in self.journeys.values()
+            if j.converted and j.conversion_at and j.conversion_at >= since
+        ]
+
+        if not converting_journeys:
+            return AttributionResult(
+                model=model,
+                period_start=since,
+                period_end=datetime.utcnow(),
+                total_conversions=0,
+                total_revenue=0.0,
+            )
+
+        # Apply attribution model
+        for journey in converting_journeys:
+            credits = self._apply_model(journey, model)
+            journey.attributed_touchpoints = credits
+
+        # Aggregate results
+        result = AttributionResult(
+            model=model,
+            period_start=since,
+            period_end=datetime.utcnow(),
+            total_conversions=len(converting_journeys),
+            total_revenue=sum(j.conversion_value for j in converting_journeys),
+        )
+
+        for journey in converting_journeys:
+            for tp_id, credit in journey.attributed_touchpoints.items():
+                # Find touchpoint
+                tp = next((t for t in journey.touchpoints if t.id == tp_id), None)
+                if not tp:
+                    continue
+
+                # Credit by touchpoint type
+                result.touchpoint_credits[tp.type] = result.touchpoint_credits.get(tp.type, 0) + credit
+
+                # Credit by content
+                if tp.content_id:
+                    result.content_credits[tp.content_id] = result.content_credits.get(tp.content_id, 0) + credit
+
+                # Credit by campaign
+                if tp.campaign_id:
+                    result.campaign_credits[tp.campaign_id] = result.campaign_credits.get(tp.campaign_id, 0) + credit
+
+                # Credit by fragrance
+                if tp.fragrance_id:
+                    result.fragrance_credits[tp.fragrance_id] = result.fragrance_credits.get(tp.fragrance_id, 0) + credit
+
+                # Credit by pillar
+                if tp.pillar:
+                    result.pillar_credits[tp.pillar] = result.pillar_credits.get(tp.pillar, 0) + credit
+
+        # Calculate ROAS by channel (would need ad spend data)
+        for tp_type, credit in result.touchpoint_credits.items():
+            result.roas_by_channel[tp_type.value] = credit  # Placeholder
+
+        return result
+
+    def _apply_model(self, journey: CustomerJourney, model: AttributionModel) -> dict[str, float]:
+        """Apply attribution model to journey"""
+        # Filter non-purchase touchpoints
+        touchpoints = [t for t in journey.touchpoints if t.type != TouchpointType.PURCHASE]
+        if not touchpoints:
+            return {}
+
+        credits = {}
+
+        if model == AttributionModel.FIRST_TOUCH:
+            credits[touchpoints[0].id] = journey.conversion_value
+
+        elif model == AttributionModel.LAST_TOUCH:
+            credits[touchpoints[-1].id] = journey.conversion_value
+
+        elif model == AttributionModel.LINEAR:
+            credit_per_tp = journey.conversion_value / len(touchpoints)
+            for tp in touchpoints:
+                credits[tp.id] = credit_per_tp
+
+        elif model == AttributionModel.TIME_DECAY:
+            # Exponential decay: more recent = more credit
+            now = journey.conversion_at or datetime.utcnow()
+            weights = []
+            for tp in touchpoints:
+                hours_diff = (now - tp.timestamp).total_seconds() / 3600
+                weight = math.exp(-hours_diff / 168)  # Half-life of 1 week
+                weights.append(weight)
+
+            total_weight = sum(weights)
+            for tp, weight in zip(touchpoints, weights):
+                credits[tp.id] = journey.conversion_value * (weight / total_weight)
+
+        elif model == AttributionModel.POSITION_BASED:
+            # U-shaped: 40% first, 40% last, 20% distributed among middle
+            if len(touchpoints) == 1:
+                credits[touchpoints[0].id] = journey.conversion_value
+            elif len(touchpoints) == 2:
+                credits[touchpoints[0].id] = journey.conversion_value * 0.5
+                credits[touchpoints[1].id] = journey.conversion_value * 0.5
+            else:
+                credits[touchpoints[0].id] = journey.conversion_value * 0.4
+                credits[touchpoints[-1].id] = journey.conversion_value * 0.4
+                middle_credit = journey.conversion_value * 0.2 / (len(touchpoints) - 2)
+                for tp in touchpoints[1:-1]:
+                    credits[tp.id] = middle_credit
+
+        elif model == AttributionModel.DATA_DRIVEN:
+            # Simplified data-driven: weight by engagement rates of content
+            weights = []
+            for tp in touchpoints:
+                if tp.content_id and tp.content_id in self.calendar.posts:
+                    post = self.calendar.posts[tp.content_id]
+                    eng_rate = post.metrics.get("engagement_rate", 0.01)
+                    weights.append(max(eng_rate, 0.01))
+                else:
+                    weights.append(0.01)
+
+            total_weight = sum(weights)
+            for tp, weight in zip(touchpoints, weights):
+                credits[tp.id] = journey.conversion_value * (weight / total_weight)
+
+        return credits
+
+    def compare_models(self, period_days: int = 30) -> dict[AttributionModel, AttributionResult]:
+        """Compare all attribution models"""
+        results = {}
+        for model in AttributionModel:
+            results[model] = self.calculate_attribution(model, period_days)
+        return results
+
+    def get_top_converting_content(
+        self,
+        model: AttributionModel = AttributionModel.DATA_DRIVEN,
+        period_days: int = 30,
+        limit: int = 10,
+    ) -> list[dict]:
+        """Get top converting content by attributed revenue"""
+        result = self.calculate_attribution(model, period_days)
+        sorted_content = sorted(
+            result.content_credits.items(),
+            key=lambda x: x[1],
+            reverse=True
+        )
+        top = []
+        for content_id, credit in sorted_content[:limit]:
+            post = self.calendar.posts.get(content_id)
+            top.append({
+                "content_id": content_id,
+                "attributed_revenue": credit,
+                "fragrance_id": post.fragrance_id if post else None,
+                "pillar": post.pillar.value if post else None,
+                "content_type": post.content_type.value if post else None,
+                "published_at": post.published_at.isoformat() if post and post.published_at else None,
+            })
+        return top
+
+    def get_fragrance_attribution(
+        self,
+        model: AttributionModel = AttributionModel.DATA_DRIVEN,
+        period_days: int = 30,
+    ) -> dict[str, dict]:
+        """Get attribution breakdown by fragrance"""
+        result = self.calculate_attribution(model, period_days)
+        fragrance_data = {}
+
+        for frag_id, credit in result.fragrance_credits.items():
+            fragrance_data[frag_id] = {
+                "attributed_revenue": credit,
+                "touchpoint_types": {},
+            }
+
+            # Break down by touchpoint type for this fragrance
+            for journey in self.journeys.values():
+                if not journey.converted:
+                    continue
+                for tp_id, tp_credit in journey.attributed_touchpoints.items():
+                    tp = next((t for t in journey.touchpoints if t.id == tp_id), None)
+                    if tp and tp.fragrance_id == frag_id:
+                        fragrance_data[frag_id]["touchpoint_types"][tp.type.value] = \
+                            fragrance_data[frag_id]["touchpoint_types"].get(tp.type.value, 0) + tp_credit
+
+        return fragrance_data
+
+    async def sync_from_insights(self, days_back: int = 7) -> int:
+        """Sync touchpoints from Instagram Insights (profile visits, website clicks)"""
+        # This would fetch from Instagram API
+        # For now, simulate with post performance data
+        synced = 0
+        posts = [
+            p for p in self.calendar.posts.values()
+            if p.status == PostStatus.PUBLISHED
+            and p.published_at and p.published_at >= datetime.utcnow() - timedelta(days=days_back)
+        ]
+
+        for post in posts:
+            if not post.metrics:
+                continue
+
+            # Create synthetic touchpoints from post metrics
+            profile_visits = post.metrics.get("profile_visits", 0)
+            website_clicks = post.metrics.get("website_clicks", 0)
+
+            # In reality, would get actual user IDs from webhooks or pixel
+            # Here we create aggregated touchpoints
+            if profile_visits > 0:
+                self.record_touchpoint(
+                    user_id=f"aggregated_{post.id}_profile",
+                    touchpoint_type=TouchpointType.PROFILE_VISIT,
+                    timestamp=post.published_at,
+                    content_id=post.id,
+                    campaign_id=post.campaign_id,
+                    fragrance_id=post.fragrance_id,
+                    pillar=post.pillar.value,
+                    metadata={"count": profile_visits},
+                )
+                synced += 1
+
+            if website_clicks > 0:
+                self.record_touchpoint(
+                    user_id=f"aggregated_{post.id}_website",
+                    touchpoint_type=TouchpointType.WEBSITE_CLICK,
+                    timestamp=post.published_at,
+                    content_id=post.id,
+                    campaign_id=post.campaign_id,
+                    fragrance_id=post.fragrance_id,
+                    pillar=post.pillar.value,
+                    metadata={"count": website_clicks},
+                )
+                synced += 1
+
+        return synced
+
+    def export_journeys(self, format: str = "json") -> str:
+        """Export journeys for external analysis"""
+        import json
+        data = {
+            "exported_at": datetime.utcnow().isoformat(),
+            "journeys": [
+                {
+                    "user_id": j.user_id,
+                    "converted": j.converted,
+                    "conversion_value": j.conversion_value,
+                    "conversion_at": j.conversion_at.isoformat() if j.conversion_at else None,
+                    "touchpoints": [
+                        {
+                            "id": t.id,
+                            "type": t.type.value,
+                            "timestamp": t.timestamp.isoformat(),
+                            "content_id": t.content_id,
+                            "campaign_id": t.campaign_id,
+                            "fragrance_id": t.fragrance_id,
+                            "pillar": t.pillar,
+                            "value": t.value,
+                        }
+                        for t in j.touchpoints
+                    ],
+                    "attributed_touchpoints": j.attributed_touchpoints,
+                }
+                for j in self.journeys.values()
+            ],
+        }
+        return json.dumps(data, indent=2, ensure_ascii=False)
+
+
+import math
+
+if __name__ == "__main__":
+    print("Attribution module loaded.")
+    print("\nExample usage:")
+    print("  engine = AttributionEngine(calendar, tracker, client, rate_limiter)")
+    print("  engine.record_touchpoint('user123', TouchpointType.ORGANIC_REEL, content_id='post_123')")
+    print("  engine.record_conversion('user123', 150.00)")
+    print("  result = engine.calculate_attribution(AttributionModel.DATA_DRIVEN)")
+    print("  print(result.fragrance_credits)")
