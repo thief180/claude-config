@@ -1,0 +1,53 @@
+# Claude Fallback Proxy Configuration
+# Copy this to config.local.toml for local overrides, or use FALLBACK_ environment variables
+
+# Server configuration
+listen_addr = "0.0.0.0:8083"
+
+# Primary proxy (Alysha's free Claude Code proxy)
+primary_proxy_url = "http://127.0.0.1:8080"
+
+# Fallback endpoint (Gemini, Groq, OpenRouter via your local proxy)
+fallback_url = "http://127.0.0.1:8082"
+
+# Request settings
+request_timeout = 120  # seconds
+max_body_size = 52428800  # 50MB
+log_requests = true
+
+# Retry configuration
+[retry]
+# HTTP status codes that trigger fallback retry
+retry_status_codes = [429, 500, 502, 503, 504, 529]
+
+# Maximum fallback attempts per request
+max_fallback_attempts = 3
+
+# Exponential backoff: base_delay * 2^(attempt-1)
+base_delay = 0.5  # seconds (500ms)
+max_delay = 30    # seconds
+
+# Jitter factor (0.0 - 1.0) to prevent thundering herd
+jitter = 0.1
+
+# Also retry on network errors (timeouts, connection refused)
+retry_network_errors = true
+
+# Model selection configuration
+[model_selection]
+# Strategy: "round_robin", "priority", "random", "fastest"
+strategy = "priority"
+
+# Model endpoints to try (in priority order for "priority" strategy)
+# Format: "model_name:/path"
+model_endpoints = [
+    "gemini:/v1/models/gemini-1.5-pro:generateContent",
+    "groq:/v1/chat/completions",
+    "openrouter:/v1/chat/completions",
+]
+
+# Stick to the same model for retries of the same request
+sticky_model = true
+
+# Health check interval for fallback models
+health_check_interval = 60  # seconds
